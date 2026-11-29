@@ -4,22 +4,6 @@ set(PROJECT_VERSION 1.1.0-beta.2)
 
 option(ENABLE_DISASM "Enable disassembler" OFF)
 
-include(ExternalProject)
-
-set(PPC_ROM_HEADER ${CMAKE_BINARY_DIR}/include/ppc_rom.h)
-
-ExternalProject_Add(
-    ppc_rom
-    SOURCE_DIR ${CMAKE_SOURCE_DIR}/src/ppc
-    CMAKE_ARGS 
-        -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/toolchains/ppc-linux-gnu.cmake 
-        -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/include
-    BUILD_IN_SOURCE 0
-    BUILD_ALWAYS TRUE
-    INSTALL_COMMAND "" 
-    BYPRODUCTS ${PPC_ROM_HEADER}
-)
-
 include(cmake/verstring.cmake)
 include(cmake/firmware_download.cmake)
 include(cmake/devicetree.cmake)
@@ -396,8 +380,6 @@ add_custom_command(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-add_dependencies(Emu68.elf ppc_rom)
-
 add_subdirectory(external)
 
 target_link_libraries(Emu68.elf libdeflate_static)
@@ -411,6 +393,13 @@ target_compile_definitions(Emu68.elf PRIVATE
 if(ENABLE_DISASM)
     target_compile_definitions(Emu68.elf PRIVATE EMU68_ENABLE_DISASM=1)
     target_link_libraries(Emu68.elf capstone_static)
+endif()
+
+# Before generating the version.h file, check if the patch version is empty and set it to 0 if it is
+if("${CMAKE_PROJECT_VERSION_PATCH}" STREQUAL "")
+    set(EMU68_VERSION_PATCH 0)
+else()
+    set(EMU68_VERSION_PATCH ${CMAKE_PROJECT_VERSION_PATCH})
 endif()
 
 configure_file(include/version.h.in include/version.h @ONLY)
