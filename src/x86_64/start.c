@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "globals.h"
 #include <stdint.h>
 #include "libdeflate.h"
 #include "config.h"
@@ -74,14 +75,7 @@ static struct MmuPage initial_user_L2[4] __attribute__((used, section(".mmu"), a
 static struct MmuPage initial_physical_L2[4] __attribute__((used, section(".mmu"), aligned(4096)));
 
 static const char bootstrapName[] = "Emu68 runtime/x86_64 LittleEndian";
-void* m68k_jit_phys_base;
-void* ppc_jit_phys_base;
-void* m68k_jit_virt_base;
-void* ppc_jit_virt_base;
-int dcache_mask_bits;
-int disable_scsi;
-int beamcon0_pal_clear;
-int beamcon0_pal_set;
+
 uintptr_t vid_base;
 uintptr_t unicam_base;
 uintptr_t unicam_size;
@@ -180,12 +174,12 @@ void secondary_boot(void)
         error = pcInitSerial();
         if (error) { startupFailure(error); }
     }
-    if (cpu_id == 3 && ppc_enable) { InitPPC(); }
+    if (cpu_id == 3 && globals.ppc_enable) { InitPPC(); }
     // Idle roles also accept native device IRQs. The active PPC role enables
     // them in its execution loop after initializing its masked local timer.
-    if (cpu_id != 3 || !ppc_enable) { __asm__ volatile("sti" : : : "memory"); }
+    if (cpu_id != 3 || !globals.ppc_enable) { __asm__ volatile("sti" : : : "memory"); }
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
-    if (cpu_id == 3 && ppc_enable) { StartupPPC(); }
+    if (cpu_id == 3 && globals.ppc_enable) { StartupPPC(); }
     (void)async_log;
     for (;;) { cpu_wait(); }
 }
@@ -343,7 +337,7 @@ void boot(void *dtree)
     boot_lock = 0;
 
     cpu_caches[0].block_size = cpuCacheBlockSize(); // cpuInit already validated CLFLUSH.
-    dcache_mask_bits = __builtin_ctz(cpu_caches[0].block_size);
+    globals.dcache_mask_bits = __builtin_ctz(cpu_caches[0].block_size);
 
     /* PC framebuffer storage is supplied by firmware or the PCI device. */
     vid_memory = 0;
@@ -418,7 +412,9 @@ void boot(void *dtree)
 
     kprintf("[BOOT] Kernel args (%p)\n", dtree);
 
+#if defined(EMU68_ENABLE_DISASM)
     disasm_init();
+#endif
 
     e = dt_find_node("/memory");
 
@@ -511,42 +507,42 @@ void boot(void *dtree)
         uint32_t m68k_jit_size = dt_get_property_value_u32(dt_find_node("/emu68"), "m68k-jit-size", 0, FALSE) << 20;
         uint32_t ppc_jit_size = dt_get_property_value_u32(dt_find_node("/emu68"), "ppc-jit-size", 0, FALSE) << 20;
 
-        m68k_jit_virt_base = (void*)0xffffffe000000000ULL;
-        mmu_map((uintptr_t)m68k_jit_phys_base, (uintptr_t)m68k_jit_virt_base, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
-        mmu_map((uintptr_t)m68k_jit_phys_base, (uintptr_t)m68k_jit_virt_base | 0x0000001000000000ULL, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+        globals.m68k_jit_virt_base = (void*)0xffffffe000000000ULL;
+        mmu_map((uintptr_t)globals.m68k_jit_phys_base, (uintptr_t)globals.m68k_jit_virt_base, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+        mmu_map((uintptr_t)globals.m68k_jit_phys_base, (uintptr_t)globals.m68k_jit_virt_base | 0x0000001000000000ULL, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
 
-        jit_tlsf = tlsf_init_with_memory((void*)m68k_jit_virt_base, m68k_jit_size);
+        jit_tlsf = tlsf_init_with_memory((void*)globals.m68k_jit_virt_base, m68k_jit_size);
 
         /* If PPC was enabled, create proper MMU map here */
         if (dt_find_property(dt_find_node("/emu68"), "ppc-enable"))
         {
-            ppc_jit_virt_base = (void*)0xffffffe200000000ULL;
-            mmu_map((uintptr_t)ppc_jit_phys_base, (uintptr_t)ppc_jit_virt_base, ppc_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
-            mmu_map((uintptr_t)ppc_jit_phys_base, (uintptr_t)ppc_jit_virt_base | 0x0000001000000000ULL, ppc_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+            globals.ppc_jit_virt_base = (void*)0xffffffe200000000ULL;
+            mmu_map((uintptr_t)globals.ppc_jit_phys_base, (uintptr_t)globals.ppc_jit_virt_base, ppc_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
+            mmu_map((uintptr_t)globals.ppc_jit_phys_base, (uintptr_t)globals.ppc_jit_virt_base | 0x0000001000000000ULL, ppc_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
         }
 
         /* If user requests scsi.device to be disabled, do it now */
         if (dt_find_property(dt_find_node("/emu68"), "disable-scsi"))
         {
-            disable_scsi = 1;
+            globals.scsi_disable = 1;
         }
 
         /* Check if PAL/NTSC overrides are set */
         of_node_t *emu = dt_find_node("/emu68");
         if (dt_find_property(emu, "beamcon0-pal-clear")) {
-            beamcon0_pal_clear = 1;
+            globals.beamcon0_pal_clear = 1;
         }
         else if (dt_find_property(emu, "beamcon0-pal-set")) {
-            beamcon0_pal_set = 1;
+            globals.beamcon0_pal_set = 1;
         }
 
         kprintf("[BOOT] Local memory pools:\n");
         kprintf("[BOOT]    SYS:        %p - %p (size: %5d KiB)\n", &__bootstrap_end, kernel_top_virt - 1, pool_size / 1024);
-        kprintf("[BOOT]    JIT (m68k): %p - %p (size: %5d KiB)\n", m68k_jit_virt_base,
-                    m68k_jit_virt_base + m68k_jit_size - 1, m68k_jit_size / 1024);
-        if (ppc_jit_virt_base) {
-            kprintf("[BOOT]    JIT (ppc):  %p - %p (size: %5d KiB)\n", ppc_jit_virt_base,
-                    ppc_jit_virt_base + ppc_jit_size - 1, ppc_jit_size / 1024);
+        kprintf("[BOOT]    JIT (m68k): %p - %p (size: %5d KiB)\n", globals.m68k_jit_virt_base,
+                    globals.m68k_jit_virt_base + m68k_jit_size - 1, m68k_jit_size / 1024);
+        if (globals.ppc_jit_virt_base) {
+            kprintf("[BOOT]    JIT (ppc):  %p - %p (size: %5d KiB)\n", globals.ppc_jit_virt_base,
+                    globals.ppc_jit_virt_base + ppc_jit_size - 1, ppc_jit_size / 1024);
         }
 
         kprintf("[BOOT] Moving kernel from %p to %p\n", (void*)kernel_old_loc, (void*)kernel_new_loc);

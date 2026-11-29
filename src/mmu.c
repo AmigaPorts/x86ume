@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "globals.h"
 #include "mmu.h"
 #include "support.h"
 #include "tlsf.h"
@@ -18,8 +19,7 @@ extern uint32_t vid_memory;
 extern uintptr_t vid_base;
 extern uintptr_t unicam_base;
 extern uintptr_t unicam_size;
-extern void* m68k_jit_phys_base;
-extern void* ppc_jit_phys_base;
+
 
 // Reserve the original MMU and JIT pools before building host page tables.
 uintptr_t mmuReserveMemory(void)
@@ -67,13 +67,13 @@ uintptr_t mmuReserveMemory(void)
 
                 uint32_t m68k_jit_size = dt_get_property_value_u32(e, "m68k-jit-size", 0, FALSE) << 20;
                 size -= m68k_jit_size;
-                m68k_jit_phys_base = (void *)(addr + size);
+                globals.m68k_jit_phys_base = (void *)(addr + size);
 
                 if (dt_find_property(e, "ppc-enable"))
                 {
                     uint32_t ppc_jit_size = dt_get_property_value_u32(e, "ppc-jit-size", 0, FALSE) << 20;
                     size -= ppc_jit_size;
-                    ppc_jit_phys_base = (void *)(addr + size);
+                    globals.ppc_jit_phys_base = (void *)(addr + size);
                 }
             }
 

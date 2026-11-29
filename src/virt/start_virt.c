@@ -22,8 +22,11 @@
 #include "EmuFeatures.h"
 #include "RegisterAllocator.h"
 
-extern uint64_t mmu_user_L1[512];
-extern uint64_t mmu_user_L2[4*512];
+/* The headless virt platform supplies no framebuffer to standalone programs. */
+void *framebuffer;
+uint32_t pitch;
+uint32_t fb_width;
+uint32_t fb_height;
 
 void platform_init()
 {

@@ -17,11 +17,11 @@ extern "C" {
 
 extern int enable_cache;
 extern int limit_2g;
-extern int zorro_disable;
-extern int ppc_enable;
+
+
 extern int chip_slowdown;
 extern int dbf_slowdown;
-extern int debug_not_implemented;
+
 extern int emu68_icnt;
 extern int emu68_ccrd;
 extern int emu68_irng;

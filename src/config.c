@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "globals.h"
 #include "config.h"
 
 #include "cmdline.h"
@@ -64,7 +65,7 @@ void configureEmu68(void)
         dt_add_property(e, "logo-color", &color, 4);
     }
 
-    if (ppc_enable) {
+    if (globals.ppc_enable) {
         if (!dt_find_property(e, "ppc-enable"))
         {
             dt_add_property(e, "ppc-enable", NULL, 0);

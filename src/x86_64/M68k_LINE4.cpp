@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #define restrict __restrict__
+#include "globals.h"
 #include "emu68/x86_64/M68k_TranslatorContext.hpp"
 
 #include "emu68/x86_64/M68k_CC.hpp"
@@ -17,10 +18,6 @@
 #include "emu68/pc/timer.h"
 #include "emu68/pc/autoconfig.h"
 
-extern "C" {
-extern int debug, disasm;
-extern uint32_t debug_range_min, debug_range_max;
-}
 
 using Emu68::M68k::M68kTranslatorContext;
 using Emu68::M68k::privilegeExit;
@@ -1428,8 +1425,8 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
         }
     } else if (control >= 0xed && control <= 0xef) {
         address = tc.gpr.allocGPR();
-        e.mov64(address, control == 0xed ? reinterpret_cast<uintptr_t>(&debug) :
-            control == 0xee ? reinterpret_cast<uintptr_t>(&debug_range_min) : reinterpret_cast<uintptr_t>(&debug_range_max));
+        e.mov64(address, control == 0xed ? reinterpret_cast<uintptr_t>(&globals.debug) :
+            control == 0xee ? reinterpret_cast<uintptr_t>(&globals.debug_range_min) : reinterpret_cast<uintptr_t>(&globals.debug_range_max));
         if (control != 0xed) {
             if (write) { e.store32(reg, address); } else { e.load32(reg, address); }
         } else {
@@ -1437,13 +1434,13 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
             if (write) {
                 e.mov32(value, reg); e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 3);
                 e.store32(value, address);
-                e.mov64(address, reinterpret_cast<uintptr_t>(&disasm));
+                e.mov64(address, reinterpret_cast<uintptr_t>(&globals.disasm));
                 e.mov32(value, reg); e.shift(Shift::SHR, Width::LONG, value, 2);
-                e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 1); e.store32(value, address);
+                e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 1); e.store8(value, address);
             } else {
                 e.load32(reg, address); e.arithmeticImmediate(Arithmetic::AND, Width::LONG, reg, 3);
-                e.mov64(address, reinterpret_cast<uintptr_t>(&disasm));
-                e.load32(value, address); e.test(Width::LONG, value, value); e.set32(value, NOT_EQUAL);
+                e.mov64(address, reinterpret_cast<uintptr_t>(&globals.disasm));
+                e.load8(value, address);
                 e.shift(Shift::SHL, Width::LONG, value, 2); e.arithmetic(Arithmetic::OR, Width::LONG, reg, value);
             }
         }

@@ -28,7 +28,7 @@ static void property(struct FramebufferTree* tree, unsigned index, const char* n
     const void* value, unsigned size)
 {
     of_property_t* p = &tree->properties[index];
-    *p = (of_property_t) {tree->node.on_properties, (char*)name, (void*)value, size};
+    *p = (of_property_t) {tree->node.on_properties, (char*)name, (void*)value, size, true};
     tree->node.on_properties = p;
 }
 

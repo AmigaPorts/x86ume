@@ -774,6 +774,7 @@ void SYSHandler(uint32_t vector, struct CpuExceptionFrame* ctx)
     if (!readable) { kprintf(" unreadable"); }
     kprintf("\n");
 
+#if defined(EMU68_ENABLE_DISASM)
     // Variable-length instructions require a known boundary to recover the
     // original four preceding/nine displayed instructions. Use the unit's
     // byte extent when RIP belongs to M68k code; otherwise start at RIP.
@@ -795,6 +796,7 @@ void SYSHandler(uint32_t vector, struct CpuExceptionFrame* ctx)
         disasm_print_x86_64_only(start, length, (const void*)rip);
         disasm_close();
     }
+#endif
     static const char* names[16] = {"RAX", "RCX", "RDX", "RBX", "RSP", "RBP", "RSI", "RDI",
         "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"};
     for (unsigned i = 0; i < 16; i += 2) {

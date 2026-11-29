@@ -11,9 +11,12 @@
 #include <tlsf.h>
 #include <support.h>
 #include <stdarg.h>
+#include <stdio.h>
 #include "disasm.h"
 
 extern void *tlsf;
+
+#if defined(EMU68_ENABLE_DISASM) || defined(PISTORM_CLASSIC)
 
 void *my_malloc(size_t size)
 {
@@ -47,7 +50,7 @@ void my_putc(void *data, const char c)
 {
     struct putc_data *p = data;
 
-    if (p->written < p->limit)
+    if (p->limit && p->written < p->limit - 1)
     {
         p->buffer[p->written] = c;
         p->buffer[p->written+1] = 0;
@@ -63,11 +66,37 @@ int my_vsnprintf(char *str, size_t size, const char *format, va_list ap)
     p.limit = size;
     p.written = 0;
 
+    if (size) { str[0] = 0; }
     vkprintf_pc(my_putc, &p, format, ap);
 
     return p.written;
 }
+// Capstone 6 also calls the standard formatting functions directly.
+int snprintf(char *str, size_t size, const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    int length = my_vsnprintf(str, size, format, args);
+    va_end(args);
+    return length;
+}
 
+int fprintf(FILE *stream, const char *format, ...)
+{
+    (void)stream;
+    va_list args, copy;
+    va_start(args, format);
+    va_copy(copy, args);
+    int length = my_vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    vkprintf(format, args);
+    va_end(args);
+    return length;
+}
+
+#endif
+
+#if defined(EMU68_ENABLE_DISASM)
 void disasm_init()
 {
     cs_opt_mem setup;
@@ -94,7 +123,7 @@ void disasm_open()
     cs_err err;
     err = cs_open(CS_ARCH_M68K, CS_MODE_BIG_ENDIAN | CS_MODE_M68K_040, &h_m68k);
 #if defined(__aarch64__)
-    err = cs_open(CS_ARCH_ARM64, CS_MODE_ARM, &h_arm);
+    err = cs_open(CS_ARCH_AARCH64, CS_MODE_ARM, &h_arm);
 #elif defined(__x86_64__)
     err = cs_open(CS_ARCH_X86, CS_MODE_64, &h_arm);
 #else
@@ -300,6 +329,22 @@ void disasm_print_x86_64_only(const void *code_start, size_t code_size, const vo
 }
 #endif
 
+void disasm_print_m68k_only(uint16_t *m68k_addr)
+{
+    cs_insn *insn_m68k;
+    size_t count_m68k = 0;
+
+    count_m68k = cs_disasm(h_m68k, (const uint8_t *)m68k_addr, 20, (uintptr_t)m68k_addr, 1, &insn_m68k);
+
+    for (size_t i=0; i < count_m68k; i++)
+    {
+        kprintf("[JIT] %08x: %7s %s\n", insn_m68k[i].address, insn_m68k[i].mnemonic, insn_m68k[i].op_str);
+    }
+
+    if (count_m68k)
+        cs_free(insn_m68k, count_m68k);
+}
+
 void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, const void *arm_addr, size_t arm_size, const void *arm_start)
 {
     cs_insn *insn_ppc;
@@ -334,3 +379,5 @@ void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, const void *arm_ad
     if (count_arm)
         cs_free(insn_arm, count_arm);
 }
+
+#endif

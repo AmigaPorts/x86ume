@@ -312,7 +312,7 @@ int sc(PPCTranslatorContext* tc, uint32_t opcode)
     Register pc = PPCTranslatorContext::NATIVE_PC;
     e.load32(tmp, ctx, offsetof(PPCState, MSR));
     e.store32(tmp, ctx, offsetof(PPCState, SRR1));
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR));
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR | MSR_EE));
     e.store32(tmp, ctx, offsetof(PPCState, MSR));
     e.mov32(tmp, pc);
     e.swap32(tmp);
@@ -417,11 +417,35 @@ int icbi(PPCTranslatorContext* tc, uint32_t opcode)
     return 1;
 }
 
+int wait(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    unsigned wc = (opcode >> 21) & 3;
+    if ((opcode & 0x039ff801) || wc > 1) { return -1; }
+
+    auto& e = tc->native();
+    if (wc == 0) {
+        auto poll = e.size();
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto ready = e.jump(NOT_EQUAL);
+        e.pause();
+        e.bind(e.jump(), poll);
+        e.bind(ready, e.size());
+        tc->advancePC(4);
+        tc->flushPC();
+        tc->emitStop();
+    } else {
+        e.pause();
+        tc->advancePC(4);
+    }
+    return 1;
+}
+
 int sync(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001ff800) { return -1; }
     switch ((opcode >> 21) & 31) {
-        case 0: synchronizeInstructions(tc); break;
+        case 0:
         case 1: tc->native().memoryFence(); break;
         default: return -1;
     }
@@ -429,21 +453,25 @@ int sync(PPCTranslatorContext* tc, uint32_t opcode)
     return 1;
 }
 
-// Preserve the original address decoding: the rejection mask requires bits
-// 21..25 to be zero, and the address comes from the GPR in bits 16..20. Bits
-// 11..15 do not participate, including when the selected register is r0.
-static Register dataCacheAddress(PPCTranslatorContext* tc, uint32_t opcode)
+static GPR dataCacheAddress(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return nativeRegister(tc->mapGPRForRead((opcode >> 16) & 31));
+    unsigned ra = (opcode >> 16) & 31;
+    GPR index = tc->mapGPRForRead((opcode >> 11) & 31);
+    if (!ra) { return index; }
+
+    GPR base = tc->mapGPRForRead(ra);
+    GPR address = GPR::allocate();
+    tc->native().address(Width::LONG, nativeRegister(address), Address(nativeRegister(base), nativeRegister(index), 0));
+    return address;
 }
 
 int dcbst(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
-    Register base = dataCacheAddress(tc, opcode);
+    GPR base = dataCacheAddress(tc, opcode);
     auto& e = tc->native();
     e.memoryFence();
-    e.flushCacheLine(Address(base));
+    e.flushCacheLine(Address(nativeRegister(base)));
     e.memoryFence();
     tc->advancePC(4);
     return 1;
@@ -452,7 +480,7 @@ int dcbst(PPCTranslatorContext* tc, uint32_t opcode)
 int dcbt(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
-    tc->native().prefetchData(Address(dataCacheAddress(tc, opcode)));
+    tc->native().prefetchData(Address(nativeRegister(dataCacheAddress(tc, opcode))));
     tc->advancePC(4);
     return 1;
 }
@@ -483,11 +511,10 @@ int dcbz(PPCTranslatorContext* tc, uint32_t opcode)
     auto& e = tc->native();
     if (ra) { e.address(Width::LONG, address, Address(base, index, 0)); }
     else { e.mov32(address, index); }
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, address, ~63u);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, address, ~31u);
     e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-    e.memoryFence();
-    for (unsigned offset = 0; offset < 64; offset += 16) { e.storeVector(zero, address, offset); }
-    e.memoryFence();
+    e.storeVector(zero, address);
+    e.storeVector(zero, address, 16);
     tc->advancePC(4);
     return 1;
 }
@@ -501,7 +528,7 @@ int dcbi(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
     SupervisorCheck sc(tc);
-    tc->native().flushCacheLine(Address(dataCacheAddress(tc, opcode)));
+    tc->native().flushCacheLine(Address(nativeRegister(dataCacheAddress(tc, opcode))));
     tc->advancePC(4);
     return 1;
 }

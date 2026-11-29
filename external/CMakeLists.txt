@@ -20,7 +20,7 @@ option(CAPSTONE_PPC_SUPPORT "" ON)
 if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
     option(CAPSTONE_X86_SUPPORT "" ON)
 else()
-    option(CAPSTONE_ARM64_SUPPORT "" ON)
+    option(CAPSTONE_AARCH64_SUPPORT "" ON)
 endif()
 
 set(LIBDEFLATE_BUILD_STATIC_LIB ON CACHE BOOL "Build the static library")
@@ -39,7 +39,10 @@ set(LIBDEFLATE_USE_SHARED_LIB OFF CACHE BOOL
        "Link the libdeflate-gzip and test programs to the shared library instead
        of the static library")
 
-add_subdirectory(capstone EXCLUDE_FROM_ALL)
+if (ENABLE_DISASM)
+    add_subdirectory(capstone EXCLUDE_FROM_ALL)
+endif()
+
 add_subdirectory(libdeflate EXCLUDE_FROM_ALL)
 
 if(CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")

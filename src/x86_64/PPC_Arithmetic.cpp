@@ -78,7 +78,7 @@ static void finishArithmetic(PPCTranslatorContext* tc, bool carry, bool subtract
         ov = GPR::allocate();
         e.set32(nativeRegister(ov), OVERFLOW);
     }
-    if (record) { cr = selectCondition(tc, LESS, true); }
+    if (record) { cr = selectCondition(tc, SIGN, true); }
     if (carry || overflow) {
         Register xer = nativeRegister(tc->mapGPRForReadAndWrite(XERn));
         uint32_t mask = (carry ? 0x20000000u : 0) | (overflow ? 0x40000000u : 0);
@@ -88,9 +88,10 @@ static void finishArithmetic(PPCTranslatorContext* tc, bool carry, bool subtract
             e.arithmetic(Arithmetic::OR, Width::LONG, xer, nativeRegister(ca));
         }
         if (overflow) {
-            // The original OE handlers set SO even when OV is clear.
+            // OV describes this result. SO remains set after any overflow.
             e.shiftLeft32(nativeRegister(ov), 30);
-            e.arithmeticImmediate(Arithmetic::OR, Width::LONG, nativeRegister(ov), 0x80000000u);
+            e.arithmetic(Arithmetic::OR, Width::LONG, xer, nativeRegister(ov));
+            e.shiftLeft32(nativeRegister(ov), 1);
             e.arithmetic(Arithmetic::OR, Width::LONG, xer, nativeRegister(ov));
         }
     }
@@ -137,6 +138,61 @@ int addcx(PPCTranslatorContext* tc, uint32_t opcode) { return arithmeticRegister
 int addex(PPCTranslatorContext* tc, uint32_t opcode) { return arithmeticRegister(tc, opcode, false, true, true); }
 int subfx(PPCTranslatorContext* tc, uint32_t opcode) { return arithmeticRegister(tc, opcode, true, false); }
 int subfcx(PPCTranslatorContext* tc, uint32_t opcode) { return arithmeticRegister(tc, opcode, true, true); }
+
+int subfex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    Register ra = nativeRegister(tc->mapGPRForRead((opcode >> 16) & 31));
+    Register rb = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
+    Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    Register xer = nativeRegister(tc->mapGPRForRead(XERn));
+    GPR tmp = GPR::allocate();
+    Register result = nativeRegister(tmp);
+    auto& e = tc->native();
+    e.mov32(result, ra);
+    e.complement(Width::LONG, result);
+    e.bit(Bit::TEST, Width::LONG, xer, uint8_t(29));
+    e.arithmetic(Arithmetic::ADC, Width::LONG, result, rb);
+    e.mov32(dest, result);
+    finishArithmetic(tc, true, false, opcode & 0x400, opcode & 1);
+    tc->advancePC(4);
+    return 1;
+}
+
+static int extendedImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool complement, uint32_t addend)
+{
+    Register source = nativeRegister(tc->mapGPRForRead((opcode >> 16) & 31));
+    Register xer = nativeRegister(tc->mapGPRForRead(XERn));
+    Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    auto& e = tc->native();
+
+    if (source != dest) { e.mov32(dest, source); }
+    if (complement) { e.complement(Width::LONG, dest); }
+    e.bit(Bit::TEST, Width::LONG, xer, uint8_t(29));
+    e.arithmeticImmediate(Arithmetic::ADC, Width::LONG, dest, addend);
+    finishArithmetic(tc, true, false, opcode & 0x400, opcode & 1);
+    tc->advancePC(4);
+    return 1;
+}
+
+int addzex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return extendedImmediate(tc, opcode, false, 0);
+}
+
+int addmex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return extendedImmediate(tc, opcode, false, UINT32_MAX);
+}
+
+int subfzex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return extendedImmediate(tc, opcode, true, 0);
+}
+
+int subfmex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return extendedImmediate(tc, opcode, true, UINT32_MAX);
+}
 
 static int arithmeticImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool subtract, bool record)
 {
@@ -329,10 +385,10 @@ static int shiftRegister(PPCTranslatorContext* tc, uint32_t opcode, Shift operat
         Register selected = nativeRegister(selected_reg);
         Register mask = nativeRegister(mask_reg);
         // Preserve the original CA calculation: discarded nonzero bits from
-        // nonnegative sources, using the low six count bits for its mask.
+        // negative sources, using the low six count bits for its mask.
         e.mov32(selected, uint32_t(0));
         e.test(Width::LONG, source, source);
-        e.conditionalMove(Width::LONG, selected, source, NOT_SIGN);
+        e.conditionalMove(Width::LONG, selected, source, SIGN);
         e.mov32(mask, uint32_t(1));
         e.shiftCl(Shift::SHL, Width::QUAD, mask);
         e.arithmeticImmediate(Arithmetic::SUB, Width::QUAD, mask, 1);
@@ -345,8 +401,13 @@ static int shiftRegister(PPCTranslatorContext* tc, uint32_t opcode, Shift operat
         e.mov32(dest, count);
         e.negate(Width::LONG, dest);
     } else if (dest != source) { e.mov32(dest, source); }
-    // Native 32-bit shifts/rotates use the same low five count bits as the original.
-    e.shiftCl(operation, Width::LONG, dest);
+    if (operation == Shift::ROL) {
+        e.shiftCl(operation, Width::LONG, dest);
+    } else {
+        e.extend(Width::LONG, Width::QUAD, dest, dest, operation == Shift::SAR);
+        e.shiftCl(operation, Width::QUAD, dest);
+        e.mov32(dest, dest);
+    }
     if (!cached_count) { tc->freeARMRegister(count); }
     bool flags_set = false;
     if (operation == Shift::ROL) {
@@ -354,7 +415,7 @@ static int shiftRegister(PPCTranslatorContext* tc, uint32_t opcode, Shift operat
         unsigned me = (opcode >> 1) & 31;
         if (((me - mb) & 31) != 31) {
             // Retain the original mask, including its mb > me case.
-            unsigned width = mb <= me ? 1 + me - mb : mb - me - 1;
+            unsigned width = 1 + ((me - mb) & 31);
             unsigned rotation = (me + 1) & 31;
             uint32_t mask = (1u << width) - 1;
             mask = (mask >> rotation) | (mask << ((32 - rotation) & 31));
@@ -387,7 +448,7 @@ int srawix(PPCTranslatorContext* tc, uint32_t opcode)
         Register selected = nativeRegister(selected_reg);
         e.mov32(selected, uint32_t(0));
         e.test(Width::LONG, source, source);
-        e.conditionalMove(Width::LONG, selected, source, NOT_SIGN);
+        e.conditionalMove(Width::LONG, selected, source, SIGN);
         e.testImmediate(Width::LONG, selected, (1u << sh) - 1);
         storeShiftCarry(tc, selected);
     } else {
@@ -690,8 +751,7 @@ int mtcrf(PPCTranslatorContext* tc, uint32_t opcode)
     Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
     auto& e = tc->native();
     if (fields == 255) { e.mov32(cr, source); }
-    else if (!fields) { e.mov32(cr, uint32_t(0)); }
-    else {
+    else if (fields) {
         uint32_t mask = 0;
         for (unsigned i = 0; i < 8; ++i) {
             if (fields & (1u << i)) { mask |= 15u << (4 * i); }

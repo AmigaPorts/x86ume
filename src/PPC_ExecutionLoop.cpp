@@ -36,7 +36,7 @@ LRUCache __used__ cache __attribute__((aligned(64)));
 
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096))) 
-#include "ppc_rom.h"
+#include "boards/ppc_rom.h"
 
 Emu68::List<PPCTranslationUnit> ICache[EMU68_HASHSIZE] __attribute__((aligned(256)));
 Emu68::List<TranslationUnitLRU> LRU;
@@ -120,6 +120,39 @@ void saveContext(struct PPCState *ctx)
     __asm__ volatile("stp d%0, d%1, %2"::"i"(REG_FPR12),"i"(REG_FPR13),"m"(ctx->FPR[12]));
     __asm__ volatile("stp d%0, d%1, %2"::"i"(REG_FPR29),"i"(REG_FPR30),"m"(ctx->FPR[29]));
     __asm__ volatile("str d%0, %1"::"i"(REG_FPR31),"m"(ctx->FPR[31]));
+}
+
+static __used__ void PrintContext(struct PPCState *ppc)
+{
+    kprintf("[PPC] PPC Context: ");
+
+    for (int i=0; i < 32; i++) {
+        if (i % 4 == 0)
+            kprintf("\n[PPC] ");
+        kprintf("   r%02d = 0x%08x", i, BE32(ppc->GPR[i]));
+    }
+    kprintf("\n[PPC]\n[PPC] ");
+
+    kprintf("   PC = 0x%08x     LR = 0x%08x ", BE32(ppc->PC), BE32(ppc->LR));
+    kprintf("\n[PPC] ");
+    kprintf("   CR = 0x%08x    CTR = 0x%08x   XER = 0x%08x\n", BE32(ppc->CR), BE32(ppc->CTR), BE32(ppc->XER));
+    
+    kprintf("[PPC]\n[PPC] ");
+
+    for (int i=0; i < 32; i++) {
+        union {
+            double d;
+            uint64_t u64;
+            uint32_t u[2];
+        } u;
+        if ((i != 0) && ((i & 1) == 0))
+            kprintf("\n[PPC] ");
+        u.u64 = ppc->FPR_u64[i];
+        kprintf("   fr%02d = %08x%08x (%f)", i, u.u[0], u.u[1], u.d);
+    }
+    kprintf("\n[PPC]\n[PPC]    SRR0 = 0x%08x   SRR1 = 0x%08x   MSR = 0x%08x\n", BE32(ppc->SRR0), BE32(ppc->SRR1), BE32(ppc->MSR));
+    kprintf("[PPC]    SPRG = { 0x%08x, 0x%08x, 0x%08x, 0x%08x,\n", BE32(ppc->SPRG[0]), BE32(ppc->SPRG[1]), BE32(ppc->SPRG[2]), BE32(ppc->SPRG[3]));
+    kprintf("[PPC]             0x%08x, 0x%08x, 0x%08x, 0x%08x }\n", BE32(ppc->SPRG[4]), BE32(ppc->SPRG[5]), BE32(ppc->SPRG[6]), BE32(ppc->SPRG[7]));
 }
 
 static inline uint32_t * FindUnitQuick()
@@ -368,7 +401,27 @@ extern "C" void StartupPPC()
     /* Init spinlock as busy */
     PPCStart.lock = 1;
 
-    Emu68::PPC::InitContext(&ppc);
+    /* Init PPCState */
+    bzero(&ppc, sizeof(ppc));
+
+    /* Init FPR with NAN */
+    for (int fp=0; fp < 32; fp++) {
+        ppc.FPR_u64[fp] = 0x7fffffffffffffffULL;
+    }
+
+    ppc.MSR = MSR_IP | MSR_RI;
+
+    ppc.JIT_CACHE_TOTAL = Emu68::PPC::jit_ppc.total_size();
+    ppc.JIT_CACHE_FREE = Emu68::PPC::jit_ppc.free_size();
+    ppc.JIT_UNIT_COUNT = 0;
+    ppc.JIT_CONTROL = 0;
+    ppc.JIT_CONTROL |= (EMU68_M68K_INSN_DEPTH & JCCB_INSN_DEPTH_MASK) << JCCB_INSN_DEPTH;
+    ppc.JIT_CONTROL |= (EMU68_BRANCH_INLINE_DISTANCE & JCCB_INLINE_RANGE_MASK) << JCCB_INLINE_RANGE;
+    ppc.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
+    ppc.JIT_CONTROL2 = 0;
+    
+    /* Start at reset vector */
+    ppc.PC = 0xfff00100;
 
     /* Put some start parameters for now, remove later */
     extern uint16_t *framebuffer;

@@ -9,6 +9,7 @@
     AutoConfig board enumeration from src/aarch64/vectors.c. The host fault
     interface uses native memory bytes, so multi-byte writes need conversion.
 */
+#include "globals.h"
 #include "emu68/pc/autoconfig.h"
 #include "boards.h"
 #include "cmdline.h"
@@ -33,7 +34,7 @@ void pcResetAutoConfig(void)
 
 int pcIsAutoConfigAccess(uint64_t address, unsigned size)
 {
-    return boards && !zorro_disable && size && address >= 0xe80000 &&
+    return boards && !globals.zorro_disable && size && address >= 0xe80000 &&
         address < 0xe90000 && size <= 0xe90000 - address;
 }
 

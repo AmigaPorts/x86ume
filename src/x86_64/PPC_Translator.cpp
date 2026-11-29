@@ -9,6 +9,7 @@
 
 #define restrict __restrict__
 
+#include "globals.h"
 #include <emu68/ReturnStack>
 
 #include "PPC.h"
@@ -211,7 +212,10 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
         return_stack.reset();
         auto branches = branchCondition(tc, bo, bi, predicted);
         BranchExit exit(tc, branches);
-        if (predicted) { tc->emitAddImmediate(PC, pc_offset); }
+        if (predicted) {
+            if (update_lr) { tc->native().address(Width::LONG, link, Address(PC, pc_offset)); }
+            tc->emitAddImmediate(PC, pc_offset);
+        }
         else { registerTarget(tc, target, link, pc_offset); }
         tc->emitLocalExit(1);
         exit.finish();
@@ -220,6 +224,7 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
             if (success) { tc->setPC(last_pc); }
             else { tc->emitStop(); }
         } else {
+            if (update_lr) { tc->native().address(Width::LONG, link, Address(PC, pc_offset)); }
             tc->emitAddImmediate(PC, pc_offset);
             tc->setPC(old_pc + 1);
         }
@@ -232,7 +237,27 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
 
 int bcctrx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if ((opcode & 0x0000f800) || ((opcode >> 21) & 20) != 20) { return -1; }
+    unsigned bo = (opcode >> 21) & 31;
+    if ((opcode & 0x0000f800) || !(bo & 4)) { return -1; }
+    if (!(bo & 16)) {
+        uint8_t bi = (opcode >> 16) & 31;
+        int8_t offset = 4;
+        tc->getOffsetPC(&offset);
+        tc->resetOffsetPC();
+        auto& e = tc->native();
+        Register cr = nativeRegister(tc->mapGPRForRead(CRn));
+        Register ctr = nativeRegister(tc->mapGPRForRead(CTRn));
+        GPR taken_reg = GPR::allocate();
+        Register taken = nativeRegister(taken_reg);
+        e.mov32(taken, ctr);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, taken, ~3u);
+        e.address(Width::LONG, PC, Address(PC, offset));
+        if (opcode & 1) { e.mov32(nativeRegister(tc->mapGPRForWrite(LRn)), PC); }
+        e.bit(Bit::TEST, Width::LONG, cr, uint8_t(31 - bi));
+        e.conditionalMove(Width::LONG, PC, taken, bo & 8 ? BELOW : ABOVE_EQUAL);
+        tc->emitStop();
+        return 1;
+    }
     int8_t pc_offset = 4;
     if (opcode & 1) { tc->getOffsetPC(&pc_offset); }
     Register target = nativeRegister(tc->mapGPRForRead(CTRn));
@@ -268,14 +293,25 @@ static int conditionLogic(PPCTranslatorContext* tc, uint32_t opcode, ConditionLo
     uint32_t mask = 1u << (31 - dest);
     Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
     auto& e = tc->native();
+    if (operation == ConditionLogic::ANDC || operation == ConditionLogic::NAND || operation == ConditionLogic::NOR) {
+        GPR temporary = GPR::allocate();
+        Register value = nativeRegister(temporary);
+        e.mov32(value, cr);
+        alignConditionBits(tc, value, right, left);
+        if (operation == ConditionLogic::ANDC) { e.complement(Width::LONG, value); }
+        e.arithmetic(operation == ConditionLogic::NOR ? Arithmetic::OR : Arithmetic::AND, Width::LONG, value, cr);
+        if (operation != ConditionLogic::ANDC) { e.complement(Width::LONG, value); }
+        alignConditionBits(tc, value, left, dest);
+        insertConditionBits(tc, cr, value, mask);
+        tc->advancePC(4);
+        return 1;
+    }
     if (left == right) {
         if (operation == ConditionLogic::EQV || operation == ConditionLogic::ORC) {
             e.arithmeticImmediate(Arithmetic::OR, Width::LONG, cr, mask);
         } else if (operation == ConditionLogic::XOR) {
             e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~mask);
-        } else if (operation == ConditionLogic::NOR) {
-            // The original equal-source shortcut toggles the destination bit.
-            e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, cr, mask);
+
         } else if (dest != left) {
             GPR temporary = GPR::allocate();
             Register value = nativeRegister(temporary);
@@ -284,10 +320,7 @@ static int conditionLogic(PPCTranslatorContext* tc, uint32_t opcode, ConditionLo
             insertConditionBits(tc, cr, value, mask);
         }
     } else {
-        // NEG in the original ANDC/NAND paths leaves the selected low bit
-        // unchanged. Likewise its NOR and XOR paths both insert an OR bit.
-        bool conjunction = operation == ConditionLogic::AND || operation == ConditionLogic::ANDC ||
-            operation == ConditionLogic::NAND;
+        bool conjunction = operation == ConditionLogic::AND;
         bool equivalence = operation == ConditionLogic::EQV;
         bool complement_right = operation == ConditionLogic::ORC;
         Arithmetic combine = conjunction ? Arithmetic::AND : equivalence ? Arithmetic::XOR : Arithmetic::OR;
@@ -408,21 +441,6 @@ int mcrxr(PPCTranslatorContext* tc, uint32_t opcode)
     return 1;
 }
 
-int subfex(PPCTranslatorContext* tc, uint32_t opcode)
-{
-    unsigned dest = (opcode >> 21) & 31;
-    if ((opcode & 0x401) || dest != ((opcode >> 16) & 31) || dest != ((opcode >> 11) & 31)) { return -1; }
-    // Preserve the original's only implemented form: rD = CA ? 0 : -1.
-    Register xer = nativeRegister(tc->mapGPRForRead(XERn));
-    Register result = nativeRegister(tc->mapGPRForWrite(dest));
-    auto& e = tc->native();
-    e.mov32(result, UINT32_MAX);
-    e.bit(Bit::TEST, Width::LONG, xer, uint8_t(29));
-    e.arithmeticImmediate(Arithmetic::ADC, Width::LONG, result, 0);
-    tc->advancePC(4);
-    return 1;
-}
-
 } // namespace Emu68::PPC::Emit
 
 namespace Emu68::PPC {
@@ -437,8 +455,6 @@ extern List<TranslationUnitLRU> LRU;
 extern uint32_t* ppc_entry_point;
 extern uint32_t* ppc_low;
 extern uint32_t* ppc_high;
-extern uint32_t debug_range_min, debug_range_max;
-extern "C" { extern int debug, disasm; }
 int EmitINSN(PPCTranslatorContext* tc);
 
 struct DisasmOut {
@@ -476,9 +492,13 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     uint32_t depth = (control >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
-    bool in_range = address >= debug_range_min && address <= debug_range_max;
-    int debug_level = in_range ? debug : 0;
-    bool print_disasm = in_range && disasm;
+    bool in_range = address >= globals.debug_range_min && address <= globals.debug_range_max;
+    int debug_level = in_range ? globals.debug : 0;
+#if defined(EMU68_ENABLE_DISASM)
+    bool print_disasm = in_range && globals.disasm;
+#else
+    constexpr bool print_disasm = false;
+#endif
     DisasmOut* row = disasm_items;
     if (debug_level) {
         kprintf("[PPC] Creating new translation unit with hash %04x (PPC code @ %p)\n",
@@ -582,7 +602,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     auto* ctx = GET_HOST_CTX();
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
     uint32_t hash = (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
-    int debug_level = address >= debug_range_min && address <= debug_range_max ? debug : 0;
+    int debug_level = address >= globals.debug_range_min && address <= globals.debug_range_max ? globals.debug : 0;
     if (debug_level > 2) {
         kprintf("[PPC] GetTranslationUnit(%08x)\n[PPC] Hash: 0x%04x\n", address, hash);
     }

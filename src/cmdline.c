@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#include "globals.h"
 #include "cmdline.h"
 #include "config.h"
 #include "support.h"
@@ -16,11 +17,11 @@
 
 int enable_cache = 0;
 int limit_2g = 0;
-int zorro_disable = 0;
-int ppc_enable = 0;
+
+
 int chip_slowdown;
 int dbf_slowdown;
-int debug_not_implemented = 0;
+
 int emu68_icnt = EMU68_M68K_INSN_DEPTH;
 int emu68_ccrd = EMU68_CCR_SCAN_DEPTH;
 int emu68_irng = EMU68_BRANCH_INLINE_DISTANCE;
@@ -48,8 +49,8 @@ void parse_cmdline(const char *cmdline)
 {
     const char *tok;
 
-    debug_not_implemented = !!find_token(cmdline, "debug_not_implemented");
-    ppc_enable = !!find_token(cmdline, "ppc_enable");
+    globals.debug_not_implemented = !!find_token(cmdline, "debug_not_implemented");
+    globals.ppc_enable = !!find_token(cmdline, "ppc_enable");
     enable_cache = !!find_token(cmdline, "enable_cache");
     limit_2g = !!find_token(cmdline, "limit_2g");
 
@@ -61,13 +62,10 @@ void parse_cmdline(const char *cmdline)
     else if (force_ps32) force_pistorm_model(PISTORM_MODEL_32);
 #endif
 
-    extern int disasm;
-    extern int debug;
-    extern int DisableFPU;
 
-    DisableFPU = !!find_token(cmdline, "nofpu");
-    debug = !!find_token(cmdline, "debug");
-    disasm = !!find_token(cmdline, "disassemble");
+    globals.fpu_disable = !!find_token(cmdline, "nofpu");
+    globals.debug = !!find_token(cmdline, "debug");
+    globals.disasm = !!find_token(cmdline, "disassemble");
 
     if ((tok = find_token(cmdline, "ICNT=")))
     {
@@ -168,7 +166,7 @@ void parse_cmdline(const char *cmdline)
 
     fast_page0 = !!find_token(cmdline, "fast_page_zero");
 
-    zorro_disable = !!find_token(cmdline, "z3_disable");
+    globals.zorro_disable = !!find_token(cmdline, "z3_disable");
 
     chip_slowdown = find_token(cmdline, "chip_slowdown") || find_token(cmdline, "SC");
 

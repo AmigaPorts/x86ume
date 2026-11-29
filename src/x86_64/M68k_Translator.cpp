@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #define restrict __restrict__
+#include "globals.h"
 #include "emu68/x86_64/M68k_TranslatorContext.hpp"
 
 #include "RegisterAllocator.h"
@@ -31,12 +32,9 @@ uint8_t host_flags;
 extern "C" {
 struct List LRU;
 struct List ICache[EMU68_HASHSIZE];
-int debug, disasm;
 extern const int debug_cnt;
 uint32_t m68k_debug_instructions;
 uint32_t m68k_debug_blocks;
-uint32_t debug_range_min;
-uint32_t debug_range_max = UINT32_MAX;
 }
 
 void EMIT_GetOffsetPC(struct TranslatorContext* ctx, int8_t* offset)
@@ -342,7 +340,7 @@ void EMIT_InjectRegisterDump(struct TranslatorContext* ctx, uint32_t address, ui
 void EMIT_NotImplemented(struct TranslatorContext* ctx, uint16_t opcode)
 {
     EMIT_FlushPC(ctx);
-    if (debug_not_implemented) {
+    if (globals.debug_not_implemented) {
         EMIT_InjectDebugString(ctx, "[JIT] opcode %04x at %08x not implemented\n", opcode, ctx->tc_M68kCodePtr - 1);
         EMIT_InjectRegisterDump(ctx, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr - 8)), 48);
     }
@@ -354,7 +352,7 @@ uint32_t EMIT_lineA(struct TranslatorContext* ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr++));
     EMIT_FlushPC(ctx);
-    if (debug) {
+    if (globals.debug) {
         EMIT_InjectDebugString(ctx, "[JIT] LINE A exception (opcode %04x) at %08x not implemented\n",
             opcode, ctx->tc_M68kCodePtr - 1);
     }
@@ -389,12 +387,12 @@ extern "C" uint16_t EMIT_InstructionPrefix(struct TranslatorContext* ctx)
     auto& e = tc.native();
     uint16_t opcode = cache_read_16(ICACHE, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr)));
     host_flags = 0;
-    if (debug > 2) {
+    if (globals.debug > 2) {
         e.nop();
         e.nop(opcode);
         e.nop(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr)));
     }
-    if (debug > 1) { e.pause(); }
+    if (globals.debug > 1) { e.pause(); }
     if (debug_cnt & 1) { emitDebugCounter(tc, &m68k_debug_instructions); }
 
     uint32_t control = BE32(__m68k_state->JIT_CONTROL2);
@@ -451,9 +449,13 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     uint32_t depth = (control >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
-    bool in_range = address >= debug_range_min && address <= debug_range_max;
-    int debug_level = in_range ? debug : 0;
-    bool print_disasm = in_range && disasm;
+    bool in_range = address >= globals.debug_range_min && address <= globals.debug_range_max;
+    int debug_level = in_range ? globals.debug : 0;
+#if defined(EMU68_ENABLE_DISASM)
+    bool print_disasm = in_range && globals.disasm;
+#else
+    constexpr bool print_disasm = false;
+#endif
     DisasmOut* row = disasm_items;
     if (debug_level) {
         kprintf("[ICache] Creating new translation unit with hash %04x (m68k code @ %p)\n",
@@ -637,7 +639,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     size_t capacity = (static_cast<unsigned>(icnt) + 1) * 256;
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
     unsigned hash = (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
-    int debug_level = address >= debug_range_min && address <= debug_range_max ? debug : 0;
+    int debug_level = address >= globals.debug_range_min && address <= globals.debug_range_max ? globals.debug : 0;
     if (debug_level > 2) {
         kprintf("[ICache] GetTranslationUnit(%08x)\n[ICache] Hash: 0x%04x\n", address, hash);
     }
@@ -760,12 +762,12 @@ void M68K_DumpStats()
     unsigned count = 0, m68k_count = 0, native_count = 0, total_native_count = 0;
     size_t size = 0;
     Node* node;
-    if (debug) { kprintf("[ICache] Listing translation units:\n"); }
+    if (globals.debug) { kprintf("[ICache] Listing translation units:\n"); }
     for (node = LRU.lh_Head.ln_Next; node->ln_Next; node = node->ln_Next) {
         auto* unit = reinterpret_cast<M68KTranslationUnit*>(reinterpret_cast<char*>(node) -
             offsetof(M68KTranslationUnit, mt_LRUNode));
         ++count;
-        if (debug) {
+        if (globals.debug) {
             kprintf("[ICache]   Unit %p, mt_UseCount=%lld, mt_FetchCount=%lld, M68K address %08x "
                 "(range %08x-%08x)\n[ICache]      M68K insn count=%d, x86_64 insn count=%d\n",
                 unit, unit->mt_UseCount, unit->mt_FetchCount, unit->mt_M68kAddress,

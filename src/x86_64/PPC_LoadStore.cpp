@@ -97,9 +97,13 @@ static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
     Register dest = nativeRegister(tc->mapGPRForWrite(rd));
-    // The original indexed memory operand adds the two zero-extended GPRs
-    // without truncating the address sum to 32 bits.
-    Address address = ra ? Address(base, index, 0) : Address(index);
+    GPR offset;
+    if (ra) {
+        offset = GPR::allocate();
+        Register signed_index = nativeRegister(offset);
+        tc->native().extend(Width::LONG, Width::QUAD, signed_index, index, true);
+    }
+    Address address = ra ? Address(base, nativeRegister(offset), 0) : Address(index);
     auto& e = tc->native();
     e.load(width, dest, address);
     if (!reverse && width != Width::BYTE) {
@@ -124,7 +128,13 @@ static int storeIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width, 
     Register source = nativeRegister(tc->mapGPRForRead(rs));
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
-    Address address = ra ? Address(base, index, 0) : Address(index);
+    GPR offset;
+    if (ra) {
+        offset = GPR::allocate();
+        Register signed_index = nativeRegister(offset);
+        tc->native().extend(Width::LONG, Width::QUAD, signed_index, index, true);
+    }
+    Address address = ra ? Address(base, nativeRegister(offset), 0) : Address(index);
     auto& e = tc->native();
     if (!reverse && width != Width::BYTE) {
         GPR temporary = GPR::allocate();
@@ -243,12 +253,7 @@ static Address displacementAddress(PPCTranslatorContext* tc, Register base, int1
         tc->native().mov32(address, uint32_t(int32_t(displacement)));
         return Address(address);
     }
-    if (displacement >= -256) { return Address(base, displacement); }
-    // The original large-negative path zero-extends the displacement before
-    // adding it to the base. Retain that address, including the 4-GiB carry.
-    Register index = addressRegister(temporary);
-    tc->native().mov32(index, uint32_t(int32_t(displacement)));
-    return Address(base, index, 0);
+    return Address(base, displacement);
 }
 
 static int loadDisplacement(PPCTranslatorContext* tc, uint32_t opcode, Width width, bool sign_extend)
@@ -458,11 +463,8 @@ int lfs(PPCTranslatorContext* tc, uint32_t opcode)
     Register bits = nativeRegister(temporary);
     Address address = doubleAddress(tc, base, int16_t(opcode), temporary);
     auto& e = tc->native();
-    // The original absolute form reads eight bytes, then converts the low
-    // single-precision lane. Preserve both the access width and selected word.
-    e.load(ra ? Width::LONG : Width::QUAD, bits, address);
-    if (ra) { e.swap32(bits); }
-    else { e.swap64(bits); }
+    e.load(Width::LONG, bits, address);
+    e.swap32(bits);
     e.integerToVector(Width::LONG, dest, bits);
     e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
     tc->advancePC(4);
@@ -506,6 +508,162 @@ int stfs(PPCTranslatorContext* tc, uint32_t opcode)
     e.store(Width::LONG, bits, address);
     tc->advancePC(4);
     return 1;
+}
+
+static int loadStoreMultiple(PPCTranslatorContext* tc, uint32_t opcode, bool store)
+{
+    unsigned first = (opcode >> 21) & 31;
+    unsigned ra = (opcode >> 16) & 31;
+    if (!store && ra && ra >= first) { return -1; }
+
+    auto& e = tc->native();
+    GPR address_reg = GPR::allocate();
+    Register address = nativeRegister(address_reg);
+    GPR temporary = store ? GPR::allocate() : GPR();
+    if (ra) {
+        Register base = nativeRegister(tc->mapGPRForRead(ra));
+        e.address(Width::LONG, address, Address(base, int16_t(opcode)));
+    } else {
+        e.mov32(address, uint32_t(int32_t(int16_t(opcode))));
+    }
+
+    for (unsigned reg = first; reg < 32; ++reg) {
+        int offset = (reg - first) * 4;
+        if (store) {
+            Register bits = nativeRegister(temporary);
+            e.mov32(bits, nativeRegister(tc->mapGPRForRead(reg)));
+            e.swap32(bits);
+            e.store32(bits, address, offset);
+        } else {
+            Register dest = nativeRegister(tc->mapGPRForWrite(reg));
+            e.load32(dest, address, offset);
+            e.swap32(dest);
+        }
+        // Each word is independent once its address has been calculated.
+        tc->endInstruction();
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int lmw(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return loadStoreMultiple(tc, opcode, false);
+}
+
+int stmw(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return loadStoreMultiple(tc, opcode, true);
+}
+
+static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, bool update,
+    bool store, bool single)
+{
+    unsigned ra = (opcode >> 16) & 31;
+    unsigned fr = (opcode >> 21) & 31;
+    if (update && !ra) { return -1; }
+
+    auto& e = tc->native();
+    GPR base_reg = !ra ? GPR() : update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra);
+    Register base = nativeRegister(base_reg);
+    GPR ea_reg;
+    Register ea = base;
+    if (indexed) {
+        Register index = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
+        if (!ra) {
+            ea = index;
+        } else {
+            if (!update) { ea_reg = GPR::allocate(); ea = nativeRegister(ea_reg); }
+            e.address(Width::LONG, ea, Address(base, index, 0));
+        }
+    } else {
+        e.address(Width::LONG, ea, Address(base, int16_t(opcode)));
+    }
+
+    GPR bits_reg = GPR::allocate();
+    Register bits = nativeRegister(bits_reg);
+    Width width = single ? Width::LONG : Width::QUAD;
+    if (store) {
+        VectorRegister source = static_cast<VectorRegister>(tc->mapFPRForRead(fr).get());
+        FPR rounded;
+        if (single) {
+            rounded = FPR::allocate();
+            auto value = static_cast<VectorRegister>(rounded.get());
+            e.convertScalar(Precision::DOUBLE, Precision::SINGLE, value, source, source);
+            source = value;
+        }
+        e.vectorToInteger(width, bits, source);
+        if (single) { e.swap32(bits); } else { e.swap64(bits); }
+        e.store(width, bits, Address(ea));
+    } else {
+        VectorRegister dest = static_cast<VectorRegister>(tc->mapFPRForWrite(fr).get());
+        e.load(width, bits, Address(ea));
+        if (single) { e.swap32(bits); } else { e.swap64(bits); }
+        e.integerToVector(width, dest, bits);
+        if (single) { e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest); }
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int lfsu(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, false, true, false, true);
+}
+
+int lfdu(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, false, true, false, false);
+}
+
+int stfsu(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, false, true, true, true);
+}
+
+int stfdu(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, false, true, true, false);
+}
+
+int lfsx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, false, false, true);
+}
+
+int lfsux(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, true, false, true);
+}
+
+int lfdx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, false, false, false);
+}
+
+int lfdux(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, true, false, false);
+}
+
+int stfsx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, false, true, true);
+}
+
+int stfsux(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, true, true, true);
+}
+
+int stfdx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, false, true, false);
+}
+
+int stfdux(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return transferFPR(tc, opcode, true, true, true, false);
 }
 
 int stfiwx(PPCTranslatorContext* tc, uint32_t opcode)

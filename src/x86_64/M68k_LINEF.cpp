@@ -15,6 +15,7 @@
 #include "cache.h"
 #include "config.h"
 #include "cmdline.h"
+#include "globals.h"
 #include "emu68/x86_64/M68k_Cache.h"
 #include "support.h"
 
@@ -1623,6 +1624,43 @@ uint32_t EMIT_PFLUSH(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+void EMIT_CacheRange(struct TranslatorContext* ctx, uint16_t opcode, uint16_t extension)
+{
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
+
+    Register address = tc.gpr.mapGPRForRead(8 + (opcode & 7));
+    Register length = tc.gpr.mapGPRForRead((extension >> 12) & 7);
+    Register line = tc.gpr.allocGPR();
+    Register end = tc.gpr.allocGPR();
+    unsigned line_size = 1u << globals.dcache_mask_bits;
+
+    e.mov32(end, length);
+    if (extension & 0x0800) {
+        e.test(Width::LONG, end, end);
+    } else {
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, end, 0xffff);
+    }
+    auto empty = e.jump(EQUAL);
+    e.mov32(line, address);
+    e.arithmetic(Arithmetic::ADD, Width::QUAD, end, line);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, line, -line_size);
+
+    // CLFLUSH writes back dirty data before invalidating a coherent PC cache line.
+    auto loop = e.size();
+    e.flushCacheLine(Address(line));
+    e.arithmeticImmediate(Arithmetic::ADD, Width::QUAD, line, line_size);
+    e.arithmetic(Arithmetic::CMP, Width::QUAD, line, end);
+    e.bind(e.jump(BELOW), loop);
+    if (!(extension & 0x0200)) {
+        e.memoryFence();
+    }
+    e.bind(empty, e.size());
+    host_flags = 0;
+    tc.gpr.freeGPR(end);
+    tc.gpr.freeGPR(line);
+}
+
 static uint32_t emitCacheOperation(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -1679,7 +1717,7 @@ void EMIT_LineFNotImplemented(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     if (tc.pending_exit.present) { tc.native().invalidate(); return; }
     EMIT_FlushPC(ctx);
-    if (debug_not_implemented) {
+    if (globals.debug_not_implemented) {
         EMIT_InjectDebugString(ctx, "[JIT] opcode %04x at %08x not implemented\n", opcode, ctx->tc_M68kCodePtr - 1);
         EMIT_InjectRegisterDump(ctx, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr - 8)), 48);
     }

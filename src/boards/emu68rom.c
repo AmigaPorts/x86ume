@@ -14,6 +14,7 @@
 #include <tlsf.h>
 #include <devicetree.h>
 #include <DuffCopy.h>
+#include "globals.h"
 
 __attribute__((aligned(4096)))
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
@@ -38,6 +39,7 @@ __attribute__((aligned(4096)))
 #include "./powerpc.library.h"
 #ifdef __aarch64__
 #include "./gic400.library.h"
+#include "./cma.resource.h"
 #elif defined(__x86_64__)
 #include <interrupt.library.h>
 #include <pcie.library.h>
@@ -83,6 +85,7 @@ static struct {
     { powerpc_library, sizeof(powerpc_library), 0 },
 #ifdef __aarch64__
     { gic400_library, sizeof(gic400_library), 0 },
+    { cma_resource, sizeof(cma_resource), 0 },
 #elif defined(__x86_64__)
     { interrupt_library, sizeof(interrupt_library), 0 },
     { pcie_library, sizeof(pcie_library), 0 },
@@ -389,7 +392,6 @@ static void map(struct ExpansionBoard *board)
     static void* rom_storage;
 #endif
     uint32_t total_length = 0;
-    extern int ppc_enable;
     void *rom_modules = 0;
     void *virt_base = (void*)((uintptr_t)board->map_base + 0x1000);
     
@@ -405,7 +407,7 @@ static void map(struct ExpansionBoard *board)
 
     for (int i=0; roms[i].rom_base; i++)
     {
-        if (!ppc_enable && roms[i].rom_base == powerpc_library)
+        if (!globals.ppc_enable && roms[i].rom_base == powerpc_library)
             continue;
 
         roms[i].load_size = GetHunkFileSize(roms[i].rom_base);
@@ -452,7 +454,7 @@ static void map(struct ExpansionBoard *board)
 
     for (int i=0; roms[i].rom_base; i++)
     {
-        if (!ppc_enable && roms[i].rom_base == powerpc_library)
+        if (!globals.ppc_enable && roms[i].rom_base == powerpc_library)
             continue;
 
         if (!LoadHunkFile(roms[i].rom_base, rom_modules, virt_base)) {
