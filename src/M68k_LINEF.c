@@ -9,6 +9,7 @@
 
 #include "support.h"
 #include "M68k.h"
+#include "M68k_FPU.h"
 #include "RegisterAllocator.h"
 #include "EmuFeatures.h"
 #include "lists.h"
@@ -23,6 +24,8 @@ extern uint32_t val_FPIAR;
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
 uint64_t Store96bit(uintptr_t value, uintptr_t base);
 
+
+#if defined(__aarch64__)
 void get_Load96(struct TranslatorContext *ctx)
 {
     if (reg_Load96 == 0xff) {
@@ -46,6 +49,8 @@ void get_Save96(struct TranslatorContext *ctx)
         );
     }
 }
+
+#endif
 
 enum {
     C_PI = 0,
@@ -187,144 +192,12 @@ static double const __attribute__((used)) constants[128] = {
     [C_LG7] =       1.479819860511658591e-01,
 };
 
-typedef union 
+const double *FPU_GetConstants(void)
 {
-    uint8_t  c[12];
-    uint32_t i[3];
-} packed_t;
-
-double my_pow10(int exp);
-int my_log10(double v);
-
-double PackedToDouble(packed_t value)
-{
-    double ret = 0.0;
-    int exp = 0;
-    uint64_t integer = 0;
-
-    for (int i=4; i < 12; i++)
-    {
-        integer = integer * 10 + (value.c[i] >> 4);
-        integer = integer * 10 + (value.c[i] & 0x0f);
-    }
-
-    ret = (double)(value.c[3] & 0x0f) + (double)integer / 1e16;
-    exp = 100 * (value.c[0] & 0x0f) + 10 * (value.c[1] >> 4) + (value.c[1] & 0x0f);
-
-    if (value.c[0] & 0x80)
-        ret = -ret;
-    if (value.c[0] & 0x40)
-        exp = -exp;
-
-    ret = ret * exp10(exp);
-
-    return ret;
+    return constants;
 }
 
-packed_t DoubleToPacked(double value, int k)
-{
-    k = ((int8_t)k << 1) >> 1;
-
-    int exp = 0;
-    packed_t ret;
-    uint8_t c;
-
-    ret.i[0] = 0;
-    ret.i[1] = 0;
-    ret.i[2] = 0;
-
-    int prec = k > 0 ? k - 1 : 4 - k;
-
-    if (value < 0)
-    {
-        value = -value;
-        ret.c[0] |= 0x80;
-    }
-
-    if (prec > 16)
-        prec = 16;
-
-    exp = my_log10(value);
-    value /= my_pow10(exp);
-
-    c = (int)value;
-    ret.c[3] = c;
-
-    for(int i=0; i < prec; i++)
-    {
-        value = (value - c) * 10;
-        c = (int)value;
-        if (i & 1)
-            ret.c[4 + (i >> 1)] |= c;
-        else
-            ret.c[4 + (i >> 1)] |= c << 4;
-    }
-
-    if (exp < 0) {
-        exp = -exp;
-        ret.c[0] |= 0x40;
-    }
-
-    ret.c[1] = exp % 10;
-    exp /= 10;
-    ret.c[1] |= (exp % 10) << 4;
-    exp /= 10;
-    ret.c[0] |= exp % 10;
-    exp /= 10;
-    
-    if (exp != 0) {
-        ret.c[2] |= (exp) << 4;
-    }
-
-    return ret;
-}
-
-/*
-    Returns reminder of absolute double number divided by 2, i.e. for any number it calculates result
-    of number mod 2. Used by trigonometric functions
-*/
-double TrimDoubleRange(double a)
-{
-    union {
-        uint64_t i;
-        uint32_t i32[2];
-        double d;
-    } n, out;
-
-    n.d = a;
-
-    uint32_t exp = (n.i32[0] >> 20) & 0x7ff;
-    uint64_t man = n.i & 0x000fffffffffffffULL;
-
-    if (man && exp > 0x3ff && exp < (0x3ff + 52))
-    {
-        man = (man << (exp - 0x3ff)) & 0x001fffffffffffffULL;
-        exp = 0x3ff;
-
-        if (man) {
-            int d = __builtin_clzll(man) - 11;
-
-            if (d) {
-                man = (man << (d)) & 0x000fffffffffffffULL;
-                exp = exp - d;
-            }
-        }
-        else
-        {
-            exp=0;
-        }
-    }
-    else if (!man && exp > 0x3ff)
-    {
-        exp = 0;
-    }
-
-    out.i = man & ~0x0010000000000000ULL;
-    out.i32[0] |= exp << 20;
-
-    return out.d;
-}
-
+#if defined(__aarch64__)
 #if 0
 void PolySine(void);
 void  __attribute__((used)) stub_PolySine(void)
@@ -472,81 +345,6 @@ uint8_t FPUDataSize[] = {
     [SIZE_D] = 8,
     [SIZE_B] = 1
 };
-
-int FPSR_Update_Needed(uint16_t *ptr, int level)
-{
-    int cnt = 0;
-
-    /* Break on recursion level too high */
-    if (level > 10) {
-        return 1;
-    } 
-
-    while((cache_read_16(ICACHE, (uintptr_t)ptr) & 0xfe00) != 0xf200)
-    {
-        if (cnt++ > 200)
-            return 1;
-        if (M68K_IsBranch(ptr))
-        {
-            ptr = M68K_TryFollowBranch(ptr);
-            if (ptr != NULL)
-                continue;
-            else
-                return 1;
-        }
-        
-        int len = M68K_GetINSNLength(ptr);
-        if (len <= 0)
-            return 1;
-        ptr += len;
-    }
-
-    uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ptr[0]);
-    uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ptr[1]);
-
-    /* In case of FNOP check subsequent instruction */
-    if (opcode == 0xf280 && opcode2 == 0x0000)
-    {
-        if (level == 5)
-            return 1;
-        else {
-            return FPSR_Update_Needed(ptr + 2, level + 1);
-        }
-    }
-
-    /*
-        If FMOVE to MEM skip this instruction and repeat check.
-    */
-    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xe000) == 0x6000) /* FMOVE to MEM */
-    {
-        ptr += 2 + SR_GetEALength(ptr + 2, opcode & 0x3f, 0);
-        return FPSR_Update_Needed(ptr, level + 1);
-    }
-
-    /*
-        Update FPSR condition codes only if subsequent FPU instruction
-        is one of following: FBcc, FDBcc, FMOVEM, FScc, FTRAPcc
-    */
-
-    if ((opcode & 0xff80) == 0xf280)    /* FBcc */
-        return 1;
-    if ((opcode & 0xfff8) == 0xf248 && (opcode2 & 0xffc0) == 0) /* FDBcc */
-        return 1;
-    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc700) == 0xc000) /* FMOVEM */
-        return 1;
-    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc3ff) == 0x8000) /* FMOVEM special */
-        return 1;
-    if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0) /* FScc */
-        return 1;
-    if ((opcode & 0xfff8) == 0xf278 && (opcode2 & 0xffc0) == 0) /* FTRAPcc */
-        return 1;
-    if ((opcode & 0xffc0) == 0xf340) /* FRESTORE */
-        return 1;
-    if ((opcode & 0xffc0) == 0xf300) /* FSAVE */
-        return 1;
-
-    return 0;
-}
 
 static const uint8_t IntTable[32] = {
     [1] = 0b1110000,
@@ -1903,7 +1701,9 @@ void __clear_cache(void *begin, void *end);
 
 #define MAX_EPILOGUE_LENGTH 256
 uint32_t icache_epilogue[MAX_EPILOGUE_LENGTH];
+#endif
 uint32_t EPOCH;
+#if defined(__aarch64__)
 
 void *invalidate_instruction_cache(uintptr_t target_addr, uint16_t *pc, uint32_t *arm_pc)
 {
@@ -2082,11 +1882,15 @@ void __attribute__((used)) __trampoline_icache_invalidate(void)
     __asm__ volatile(".globl trampoline_icache_invalidate\ntrampoline_icache_invalidate: bl invalidate_instruction_cache\n\tbr x0");
 }
 
+#endif
+
 uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]);
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
+#if defined(__aarch64__)
     uint8_t ext_count = 1;
+#endif
     uint32_t insn_consumed = 1;
     
     ctx->tc_M68kCodePtr++;
@@ -2094,6 +1898,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
     /* FMOVECR reg */
     if (opcode == 0xf200 && (opcode2 & 0xfc00) == 0x5c00)
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVECR(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVECR\n");
@@ -2155,10 +1962,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 EMIT_GetFPUFlags(ctx, fpsr);
             }
         }
+#endif
     }
     /* FABS */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0018 || (opcode2 & 0xa07b) == 0x0058))
     {
+#if defined(__x86_64__)
+        return EMIT_FABS(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FABS\n");
@@ -2197,10 +2008,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FADD */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0022 || (opcode2 & 0xa07b) == 0x0062))
     {
+#if defined(__x86_64__)
+        return EMIT_FADD(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FADD\n");
@@ -2239,10 +2054,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FNOP as well as FBF.W to *any* target */
     else if (opcode == 0xf280)
     {
+#if defined(__x86_64__)
+        return EMIT_FBcc(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FNOP\n");
@@ -2251,10 +2070,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
         EMIT_FlushPC(ctx);
+#endif
     }
     /* FBcc */
     else if ((opcode & 0xff80) == 0xf280)
     {
+#if defined(__x86_64__)
+        return EMIT_FBcc(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FBcc\n");
@@ -2673,10 +2496,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             INSN_TO_LE(0xfffffffe)
         );
         #endif
+#endif
     }
     /* FDBcc */
     else if ((opcode & 0xfff8) == 0xf248 && (opcode2 & 0xffc0) == 0)
     {
+#if defined(__x86_64__)
+        return EMIT_FDBcc(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FDBcc\n");
@@ -2811,10 +2638,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 EMIT(ctx, INSN_TO_LE(MARKER_BREAK));
             }
         }
+#endif
     }
     /* FCMP */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0038)
     {
+#if defined(__x86_64__)
+        return EMIT_FCMP(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FCMP\n");
@@ -2839,10 +2670,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             uint8_t fpsr = RA_ModifyFPSR(ctx);
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FDIV */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0020 || (opcode2 & 0xa07b) == 0x0060))
     {
+#if defined(__x86_64__)
+        return EMIT_FDIV(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FDIV\n");
@@ -2870,10 +2705,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSGLDIV */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0024))
     {
+#if defined(__x86_64__)
+        return EMIT_FSGLDIV(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSGLDIV\n");
@@ -2905,10 +2744,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSINCOS */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa078) == 0x0030))
     {
+#if defined(__x86_64__)
+        return EMIT_FSINCOS(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSINCOS\n");
@@ -2963,10 +2806,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FINT */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0001)
     {
+#if defined(__x86_64__)
+        return EMIT_FINT(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FINT\n");
@@ -2992,10 +2839,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FGETEXP */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x001e)
     {
+#if defined(__x86_64__)
+        return EMIT_FGETEXP(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FGETEXP\n");
@@ -3029,10 +2880,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FGETMAN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x001f)
     {
+#if defined(__x86_64__)
+        return EMIT_FGETMAN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FGETMAN\n");
@@ -3065,10 +2920,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FINTRZ */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0003)
     {
+#if defined(__x86_64__)
+        return EMIT_FINTRZ(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FINTRZ\n");
@@ -3094,10 +2953,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSCALE */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0026)
     {
+#if defined(__x86_64__)
+        return EMIT_FSCALE(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSCALE\n");
@@ -3151,10 +3014,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FLOGN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0014)
     {
+#if defined(__x86_64__)
+        return EMIT_FLOGN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FLOGN\n");
@@ -3206,10 +3073,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FREM */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0025)
     {
+#if defined(__x86_64__)
+        return EMIT_FREM(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FREM\n");
@@ -3278,9 +3149,15 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0021)
     {
+#if defined(__x86_64__)
+        // FMOD is deferred pending the upstream quotient-byte decision.
+        EMIT_RejectTranslation(ctx);
+        return 1;
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOD\n");
@@ -3328,10 +3205,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FLOGNP1 */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0006)
     {
+#if defined(__x86_64__)
+        return EMIT_FLOGNP1(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FLOGNP1\n");
@@ -3383,10 +3264,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FLOG10 */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0015)
     {
+#if defined(__x86_64__)
+        return EMIT_FLOG10(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FLOG10\n");
@@ -3438,10 +3323,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FLOG2 */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0016)
     {
+#if defined(__x86_64__)
+        return EMIT_FLOG2(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FLOG2\n");
@@ -3493,10 +3382,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FETOX */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0010)
     {
+#if defined(__x86_64__)
+        return EMIT_FETOX(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FETOX\n");
@@ -3548,10 +3441,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FETOXM1 */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0008)
     {
+#if defined(__x86_64__)
+        return EMIT_FETOXM1(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FETOXM1\n");
@@ -3603,10 +3500,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FSINH */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0002)
     {
+#if defined(__x86_64__)
+        return EMIT_FSINH(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSINH\n");
@@ -3658,10 +3559,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FCOSH */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0019)
     {
+#if defined(__x86_64__)
+        return EMIT_FCOSH(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FCOSH\n");
@@ -3713,10 +3618,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FATAN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x000a)
     {
+#if defined(__x86_64__)
+        return EMIT_FATAN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FATAN\n");
@@ -3768,10 +3677,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FATANH */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x000d)
     {
+#if defined(__x86_64__)
+        return EMIT_FATANH(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FATANH\n");
@@ -3823,10 +3736,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FACOS */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x001c)
     {
+#if defined(__x86_64__)
+        return EMIT_FACOS(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FACOS\n");
@@ -3878,10 +3795,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FASIN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x000c)
     {
+#if defined(__x86_64__)
+        return EMIT_FASIN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FASIN\n");
@@ -3933,10 +3854,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FTAN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x000f)
     {
+#if defined(__x86_64__)
+        return EMIT_FTAN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FATAN\n");
@@ -3988,10 +3913,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FTANH */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0009)
     {
+#if defined(__x86_64__)
+        return EMIT_FTANH(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FTANH\n");
@@ -4043,10 +3972,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FTENTOX */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0012)
     {
+#if defined(__x86_64__)
+        return EMIT_FTENTOX(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FTENTOX\n");
@@ -4098,10 +4031,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FTWOTOX */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0011)
     {
+#if defined(__x86_64__)
+        return EMIT_FTWOTOX(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FTWOTOX\n");
@@ -4153,10 +4090,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FMOVE to REG */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0000 || (opcode2 & 0xa07b) == 0x0040))
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVEtoREG(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVE to REG\n");
@@ -4207,10 +4148,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FMOVE to MEM */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xe07f) == 0x6000 || (opcode2 & 0xfc00) == 0x6c00 || (opcode2 & 0xfc0f) == 0x7c00))
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVEtoMEM(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVE to MEM\n");
@@ -4222,10 +4167,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     /* FMOVE from special */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xe3ff) == 0xa000)
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVEControl(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVE from SPECIAL\n");
@@ -4333,10 +4282,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     /* FMOVE to special */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xe3ff) == 0x8000)
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVEControl(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVE to SPECIAL\n");
@@ -4472,10 +4425,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     /* FMOVEM */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc700) == 0xc000)
     {
+#if defined(__x86_64__)
+        return EMIT_FMOVEM(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMOVEM\n");
@@ -4618,10 +4575,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     /* FMUL */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0023 || (opcode2 & 0xa07b) == 0x0063))
     {
+#if defined(__x86_64__)
+        return EMIT_FMUL(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FMUL\n");
@@ -4659,10 +4620,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSGLMUL */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0027))
     {
+#if defined(__x86_64__)
+        return EMIT_FSGLMUL(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSGLMUL\n");
@@ -4694,10 +4659,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FNEG */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x001a || (opcode2 & 0xa07b) == 0x005a))
     {
+#if defined(__x86_64__)
+        return EMIT_FNEG(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FNEG\n");
@@ -4733,10 +4702,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FTST */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x003a)
     {
+#if defined(__x86_64__)
+        return EMIT_FTST(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FTST\n");
@@ -4758,10 +4731,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             uint8_t fpsr = RA_ModifyFPSR(ctx);
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FScc */
     else if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0)
     {
+#if defined(__x86_64__)
+        return EMIT_FScc(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FScc\n");
@@ -4937,10 +4914,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     /* FSQRT */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0004 || (opcode2 & 0xa07b) == 0x0041))
     {
+#if defined(__x86_64__)
+        return EMIT_FSQRT(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSQRT\n");
@@ -4976,10 +4957,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSUB */
     else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0028 || (opcode2 & 0xa07b) == 0x0068))
     {
+#if defined(__x86_64__)
+        return EMIT_FSUB(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSUB\n");
@@ -5017,10 +5002,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             EMIT(ctx, fcmpzd(fp_dst));
             EMIT_GetFPUFlags(ctx, fpsr);
         }
+#endif
     }
     /* FSIN */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x000e)
     {
+#if defined(__x86_64__)
+        return EMIT_FSIN(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSIN\n");
@@ -5072,10 +5061,14 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FCOS */
     else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x001d)
     {
+#if defined(__x86_64__)
+        return EMIT_FCOS(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FCOS\n");
@@ -5127,6 +5120,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
+#endif
     }
     /* FRESTORE */
     else if ((opcode & ~0x3f) == 0xf340 && 
@@ -5134,6 +5128,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
              (opcode & 0x38) != 0x20 &&
              (opcode & 0x3f) <= 0x3b)
     {
+#if defined(__x86_64__)
+        return EMIT_FRESTORE(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FRESTORE\n");
@@ -5192,6 +5189,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
         EMIT_FlushPC(ctx);
+#endif
     }
     /* FSAVE */
     else if ((opcode & ~0x3f) == 0xf300 && 
@@ -5199,6 +5197,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
              (opcode & 0x38) != 0x18 &&
              (opcode & 0x3f) <= 0x39)
     {
+#if defined(__x86_64__)
+        return EMIT_FSAVE(ctx, opcode);
+#else
         static int shown = 0;
         if (!shown) {
             kprintf("FSAVE\n");
@@ -5215,13 +5216,19 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
+#endif
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_FPUNotImplemented(ctx, opcode, opcode2);
+        return 1;
+#else
         EMIT_FlushPC(ctx);
         EMIT_InjectDebugString(ctx, "[JIT] opcode %04x:%04x at %08x not implemented\n", opcode, opcode2, ctx->tc_M68kCodePtr - 1);
         EMIT_Exception(ctx, VECTOR_LINE_F, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return insn_consumed;
@@ -5234,6 +5241,9 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
     uint32_t insn_consumed = 1;
     uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]);
     uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]);
+#if defined(__x86_64__)
+    (void)opcode2;
+#endif
 
     /* Check destination coprocessor - if it is FPU go to separate function */
     if (DisableFPU == 0 && (opcode & 0x0e00) == 0x0200)
@@ -5243,13 +5253,21 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
     /* PFLUSHA or PTEST - ignore */
     else if ((opcode & 0xffe0) == 0xf500 || (opcode & 0xffd8) == 0xf548)
     {
+#if defined(__x86_64__)
+        return EMIT_PFLUSH(ctx, opcode);
+#else
         EMIT(ctx, nop());
         ctx->tc_M68kCodePtr += 1;
         EMIT_AdvancePC(ctx, 2);
+#endif
     }
     /* MOVE16 (Ax)+, (Ay)+ */
     else if ((opcode & 0xfff8) == 0xf620) // && (opcode2 & 0x8fff) == 0x8000) <- don't test! Real m68k ignores that bit!
     {
+#if defined(__x86_64__)
+        ++ctx->tc_M68kCodePtr;
+        return EMIT_MOVE16(ctx, opcode);
+#else
         uint8_t buf1 = RA_AllocARMRegister(ctx);
         uint8_t buf2 = RA_AllocARMRegister(ctx);
         uint8_t src = RA_MapM68kRegister(ctx, 8 + (opcode & 7));
@@ -5283,10 +5301,15 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         ctx->tc_M68kCodePtr += 2;
         insn_consumed = 1;
         EMIT_AdvancePC(ctx, 4);
+#endif
     }
     /* MOVE16 other variations */
     else if ((opcode & 0xffe0) == 0xf600)
     {
+#if defined(__x86_64__)
+        ++ctx->tc_M68kCodePtr;
+        return EMIT_MOVE16(ctx, opcode);
+#else
         uint8_t aligned_reg = RA_AllocARMRegister(ctx);
         uint8_t aligned_mem = RA_AllocARMRegister(ctx);
         uint8_t buf1 = RA_AllocARMRegister(ctx);
@@ -5323,10 +5346,15 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
         ctx->tc_M68kCodePtr += 3;
         insn_consumed = 1;
         EMIT_AdvancePC(ctx, 6);
+#endif
     }
     /* CINV */
     else if ((opcode & 0xff20) == 0xf400 && (opcode & 0x0018) != 0)
     {
+#if defined(__x86_64__)
+        ++ctx->tc_M68kCodePtr;
+        return EMIT_CINV(ctx, opcode);
+#else
         extern int dcache_mask_bits;
         uint8_t tmp = 0xff;
         uint8_t tmp2 = 0xff;
@@ -5438,10 +5466,15 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             INSN_TO_LE(0xffffffff),
             INSN_TO_LE(0xfffffff0)
         );
+#endif
     }
     /* CPUSH */
     else if ((opcode & 0xff20) == 0xf420 && (opcode & 0x0018) != 0)
     {
+#if defined(__x86_64__)
+        ++ctx->tc_M68kCodePtr;
+        return EMIT_CPUSH(ctx, opcode);
+#else
         extern int dcache_mask_bits;
         uint8_t tmp = 0xff;
         uint8_t tmp2 = 0xff;
@@ -5554,9 +5587,13 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
             INSN_TO_LE(0xffffffff),
             INSN_TO_LE(0xfffffff0)
         );
+#endif
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_LineFNotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
         
         extern int debug_not_implemented;
@@ -5574,6 +5611,7 @@ uint32_t EMIT_lineF(struct TranslatorContext *ctx)
 
         EMIT_Exception(ctx, VECTOR_LINE_F, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return insn_consumed;

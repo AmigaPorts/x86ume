@@ -520,9 +520,10 @@ int tw(PPCTranslatorContext *tc, uint32_t opcode)
         locations[number_of_cases++] = tc->tc_CodePtr - 1;
     }
 
-    uint32_t *exit_code_start = tc->tc_CodePtr;
+    uint32_t *exit_code_start = tc->save();
     tc->emitException(0x700);
-    uint32_t *exit_code_end = tc->tc_CodePtr;
+    uint32_t *exit_code_end = tc->restore();
+    tc->tc_CodePtr = exit_code_end;
 
     /* Insert additional exit points */
     for (int i=0; i < number_of_cases; i++) {
@@ -611,9 +612,10 @@ int twi(PPCTranslatorContext *tc, uint32_t opcode)
         locations[number_of_cases++] = tc->tc_CodePtr - 1;
     }
 
-    uint32_t *exit_code_start = tc->tc_CodePtr;
+    uint32_t *exit_code_start = tc->save();
     tc->emitException(0x700);
-    uint32_t *exit_code_end = tc->tc_CodePtr;
+    uint32_t *exit_code_end = tc->restore();
+    tc->tc_CodePtr = exit_code_end;
 
     /* Insert additional exit points */
     for (int i=0; i < number_of_cases; i++) {
@@ -858,28 +860,35 @@ int dcbz(PPCTranslatorContext *tc, uint32_t opcode)
     /* Sanity check */
     if (opcode & 0x03e00001) return -1;
 
-    uint8_t ra = (opcode >> 21) & 31;
-    uint8_t rb = (opcode >> 16) & 31;
-
+    uint8_t ra = (opcode >> 16) & 31;
+    uint8_t rb = (opcode >> 11) & 31;
     GPR reg_rb = tc->mapGPRForRead(rb);
-    GPR base;
-
-    if (ra == 0) {
-        base = GPR(reg_rb.get());
-    } else {
+    GPR base = GPR::allocate();
+    if (ra != 0) {
         GPR reg_ra = tc->mapGPRForRead(ra);
-        base = GPR::allocate();
         tc->emit(add_reg(base, reg_ra, reg_rb, LSL, 0));
+    } else {
+        tc->emit(mov_reg(base, reg_rb));
     }
 
-    tc->emit({
-        dsb_sy(),
-        dc_zva(base),
-        dsb_sy()
-    });
-
+    // Retain the Pi's 64-byte guest block independently of the host's ZVA
+    // granule. Select the native fast path at translation time.
+    uint64_t dczid;
+    asm volatile("mrs %0, dczid_el0" : "=r"(dczid));
+    tc->emit(dsb_sy());
+    if ((dczid & 31) == 4) {
+        tc->emit(dc_zva(base));
+    } else {
+        tc->emit({
+            bic_immed(base, base, 6, 0),
+            stp64(base, XZR, XZR, 0),
+            stp64(base, XZR, XZR, 16),
+            stp64(base, XZR, XZR, 32),
+            stp64(base, XZR, XZR, 48)
+        });
+    }
+    tc->emit(dsb_sy());
     tc->advancePC(4);
-
     return 1;
 }
 

@@ -372,129 +372,67 @@ int xoris(PPCTranslatorContext* tc, uint32_t opcode)
 
 int rlwimix(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    uint8_t update_cr = opcode & 1;
     uint8_t rs = (opcode >> 21) & 31;
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t sh = (opcode >> 11) & 31;
     uint8_t mb = (opcode >> 6) & 31;
     uint8_t me = (opcode >> 1) & 31;
-
+    uint8_t width = ((me - mb) & 31) + 1;
     GPR reg_rs = tc->mapGPRForRead(rs);
-    GPR reg_ra = tc->mapGPRForWrite(ra);
-    GPR tmp = GPR::allocate();
-    
-    /* TODO: add obvious shortcuts! */
-
-    /* If sh is set, rotate left */
-    if (sh) {
-        tc->emit(ror(tmp, reg_rs, (32 - sh) & 31));
+    GPR reg_ra = tc->mapGPRForReadAndWrite(ra);
+    if (width == 32) {
+        tc->emit(ror(reg_ra, reg_rs, (32 - sh) & 31));
+    } else {
+        GPR tmp = GPR::allocate();
+        tc->emit({
+            ror(tmp, reg_rs, (32 - sh) & 31),
+            bic_immed(reg_ra, reg_ra, width, (me + 1) & 31),
+            and_immed(tmp, tmp, width, (me + 1) & 31),
+            orr_reg(reg_ra, reg_ra, tmp, LSL, 0)
+        });
     }
-
-    /* Mask result if me - mb is not 31 */
-    if (((me - mb) & 31) != 31)
-    {
-        if (mb <= me)
-        {
-            /* mb < me - mask of type 0x0f...f0 */
-            tc->emit({
-                bic_immed(reg_ra, reg_ra, 1 + me - mb, 31 & (me + 1)),
-                and_immed(tmp, tmp, 1 + me - mb, 31 & (me + 1)),
-                orr_reg(reg_ra, reg_ra, tmp, LSL, 0)
-            });
-        }
-        else if (me < mb)
-        {
-            /* mb < me - mask of type 0xf..0..f */
-            tc->emit({
-                bic_immed(reg_ra, reg_ra, mb - me - 1, me + 1),
-                and_immed(tmp, tmp, mb - me - 1, me + 1),
-                orr_reg(reg_ra, reg_ra, tmp, LSL, 0)
-            });
-        }
-    } else if (update_cr) {
-        if (!sh)
-            tc->emit(adds_immed(reg_ra, reg_rs, 0));
-        else
-            tc->emit(adds_immed(reg_ra, tmp, 0));
-    }
-
-    if (update_cr) 
-    {
+    if (opcode & 1) {
+        tc->emit(tst_reg(reg_ra, reg_ra, LSL, 0));
         setCRnLogic(tc, 0);
     }
-
     tc->advancePC(4);
-
     return 1;
 }
 
 int rlwinmx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    uint8_t update_cr = opcode & 1;
     uint8_t rs = (opcode >> 21) & 31;
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t sh = (opcode >> 11) & 31;
     uint8_t mb = (opcode >> 6) & 31;
     uint8_t me = (opcode >> 1) & 31;
-
+    uint8_t width = ((me - mb) & 31) + 1;
     GPR reg_rs = tc->mapGPRForRead(rs);
     GPR reg_ra = tc->mapGPRForWrite(ra);
-    GPR and_src = GPR(reg_rs.get());
-
-    /* TODO: add obvious shortcuts! */
-
-    if (mb == 0 && me == (31 - sh))
-    {
-        /* shifting left, leaving zeros on right */
+    bool flags_set = false;
+    if (mb == 0 && me == 31 - sh) {
         tc->emit(lsl(reg_ra, reg_rs, sh));
-    }
-    else if (me == 31 && sh == (32 - mb))
-    {
-        /* shifting right, zeros on the left */
+    } else if (me == 31 && sh == 32 - mb) {
         tc->emit(lsr(reg_ra, reg_rs, 32 - sh));
-    }
-    else
-    {
-        /* If sh is set, rotate left */
+    } else {
+        GPR source(reg_rs.get());
         if (sh) {
-            tc->emit(ror(reg_ra, reg_rs, (32 - sh) & 31));
-            and_src = GPR(reg_ra.get());
+            tc->emit(ror(reg_ra, reg_rs, 32 - sh));
+            source = GPR(reg_ra.get());
         }
-
-        /* Mask result if me - mb is not 31 */
-        if (((me - mb) & 31) != 31)
-        {
-            if (mb <= me)
-            {
-                /* mb < me - mask of type 0x0f...f0 */
-                tc->emit(update_cr ?
-                    ands_immed(reg_ra, and_src, 1 + me - mb, 31 & (me + 1)) :
-                    and_immed(reg_ra, and_src, 1 + me - mb, 31 & (me + 1))
-                );
-            }
-            else if (me < mb)
-            {
-                /* mb < me - mask of type 0xf..0..f */
-                tc->emit(update_cr ?
-                    ands_immed(reg_ra, and_src, mb - me - 1, me + 1) :
-                    and_immed(reg_ra, and_src, mb - me - 1, me + 1)
-                );
-            }
-        } else if (update_cr) {
-            if (!sh)
-                tc->emit(adds_immed(reg_ra, reg_rs, 0));
-            else
-                tc->emit(tst_immed(reg_ra, 32, 0));
+        if (width != 32) {
+            tc->emit((opcode & 1) ? ands_immed(reg_ra, source, width, (me + 1) & 31) :
+                and_immed(reg_ra, source, width, (me + 1) & 31));
+            flags_set = true;
+        } else if (!sh && reg_ra.get() != reg_rs.get()) {
+            tc->emit(mov_reg(reg_ra, reg_rs));
         }
     }
-
-    if (update_cr) 
-    {
+    if (opcode & 1) {
+        if (!flags_set) { tc->emit(tst_reg(reg_ra, reg_ra, LSL, 0)); }
         setCRnLogic(tc, 0);
     }
-
     tc->advancePC(4);
-
     return 1;
 }
 

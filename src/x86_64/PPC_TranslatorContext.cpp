@@ -1,0 +1,255 @@
+/*
+    Copyright © 2019-2025 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+#define restrict __restrict__
+#include <emu68/ppc/PPCTranslatorContext>
+
+#include "PPC.h"
+#include "config.h"
+
+namespace Emu68::PPC {
+
+using namespace Emu68::X86_64;
+
+// GPR[32], CR and XER are contiguous by the original context contract.
+static_assert(offsetof(PPCState, GPR) == 0 && offsetof(PPCState, CR) == 128 && offsetof(PPCState, XER) == 132);
+const int32_t PPCTranslatorContext::gpr_offsets[37] = {
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60,
+    64, 68, 72, 76, 80, 84, 88, 92, 96, 100, 104, 108, 112, 116, 120, 124,
+    offsetof(PPCState, CR), offsetof(PPCState, XER), offsetof(PPCState, LR),
+    offsetof(PPCState, CTR), offsetof(PPCState, FPSCR)
+};
+const int32_t PPCTranslatorContext::fpr_offsets[32] = {
+    offsetof(PPCState, FPR[0]), offsetof(PPCState, FPR[1]), offsetof(PPCState, FPR[2]), offsetof(PPCState, FPR[3]),
+    offsetof(PPCState, FPR[4]), offsetof(PPCState, FPR[5]), offsetof(PPCState, FPR[6]), offsetof(PPCState, FPR[7]),
+    offsetof(PPCState, FPR[8]), offsetof(PPCState, FPR[9]), offsetof(PPCState, FPR[10]), offsetof(PPCState, FPR[11]),
+    offsetof(PPCState, FPR[12]), offsetof(PPCState, FPR[13]), offsetof(PPCState, FPR[14]), offsetof(PPCState, FPR[15]),
+    offsetof(PPCState, FPR[16]), offsetof(PPCState, FPR[17]), offsetof(PPCState, FPR[18]), offsetof(PPCState, FPR[19]),
+    offsetof(PPCState, FPR[20]), offsetof(PPCState, FPR[21]), offsetof(PPCState, FPR[22]), offsetof(PPCState, FPR[23]),
+    offsetof(PPCState, FPR[24]), offsetof(PPCState, FPR[25]), offsetof(PPCState, FPR[26]), offsetof(PPCState, FPR[27]),
+    offsetof(PPCState, FPR[28]), offsetof(PPCState, FPR[29]), offsetof(PPCState, FPR[30]), offsetof(PPCState, FPR[31])
+};
+
+PPCTranslatorContext::PPCTranslatorContext(uint8_t* start, size_t capacity)
+    : TranslatorContext(start, capacity),
+      gpr(native(), NATIVE_CTX, gpr_offsets, 37, 0xffff & ~(1u << NATIVE_PC)),
+      fpr(gpr, fpr_offsets, 32, 0xffff) {}
+
+PPCTranslatorContext::~PPCTranslatorContext()
+{
+    while (auto snapshot = snapshots.remHead()) { delete snapshot; }
+}
+
+void PPCTranslatorContext::reset(uint8_t* start, size_t capacity)
+{
+    if (gpr.getTempAllocMask() || fpr.getTempAllocMask() || !snapshots.isEmpty() || pending_exit.branch_count) {
+        native().invalidate();
+        return;
+    }
+    setCodeBuffer(start, capacity);
+    tc_InsnCount = 0;
+    stop_translation = soft_break = false;
+    result = {};
+    tc_SupervisorChecked = false;
+    tc_FPUChecked = false;
+    tc_pc_rel = 0;
+    reg_ctx = 0xff;
+    tc_PPCCodeStart = tc_PPCCodePtr = nullptr;
+}
+
+uint8_t PPCTranslatorContext::allocARMRegister()
+{
+    Register reg = gpr.allocGPR();
+    return reg == NO_REGISTER ? 0xff : reg;
+}
+
+uint8_t PPCTranslatorContext::allocFPRegister()
+{
+    VectorRegister reg = fpr.allocFPRegister();
+    return reg == NO_VECTOR_REGISTER ? 0xff : reg;
+}
+
+void PPCTranslatorContext::freeARMRegister(uint8_t reg) { gpr.freeGPR(static_cast<Register>(reg)); }
+void PPCTranslatorContext::freeFPRegister(uint8_t reg) { fpr.freeFPRegister(static_cast<VectorRegister>(reg)); }
+
+uint8_t PPCTranslatorContext::intMapGPR(uint8_t reg, int load, int set_dirty)
+{
+    if (!good()) { return 0xff; }
+    if (reg == PCn) { return NATIVE_PC; }
+    Register mapped = load ? (set_dirty ? gpr.mapGPRForReadAndWrite(reg) : gpr.mapGPRForRead(reg)) :
+        gpr.mapGPRForWrite(reg);
+    return mapped == NO_REGISTER ? 0xff : mapped;
+}
+
+uint8_t PPCTranslatorContext::intMapFPR(uint8_t reg, int load, int set_dirty)
+{
+    VectorRegister mapped = load ? (set_dirty ? fpr.mapFPRForReadAndWrite(reg) : fpr.mapFPRForRead(reg)) :
+        fpr.mapFPRForWrite(reg);
+    return mapped == NO_VECTOR_REGISTER ? 0xff : mapped;
+}
+
+GPR PPCTranslatorContext::tryGetGPR(uint8_t reg)
+{
+    if (reg == PCn) { return GPR(NATIVE_PC); }
+    Register mapped = gpr.tryGetGPR(reg);
+    return GPR(mapped == NO_REGISTER ? 0xff : mapped);
+}
+
+FPR PPCTranslatorContext::tryGetFPR(uint8_t reg)
+{
+    VectorRegister mapped = fpr.tryGetFPR(reg);
+    return FPR(mapped == NO_VECTOR_REGISTER ? 0xff : mapped);
+}
+
+void PPCTranslatorContext::setDirtyGPR(uint8_t reg)
+{
+    // PC is fixed in the execution ABI and is saved by the execution loop.
+    if (reg != PCn) { gpr.setDirtyGPR(reg); }
+}
+
+GPR PPCTranslatorContext::getCTX()
+{
+    reg_ctx = NATIVE_CTX;
+    return GPR(reg_ctx);
+}
+
+void PPCTranslatorContext::flushCTX()
+{
+    // R15 belongs to the execution ABI, not to the temporary register pool.
+    reg_ctx = 0xff;
+}
+
+void PPCTranslatorContext::emitAddImmediate(uint8_t rd, int32_t delta)
+{
+    if (rd >= NO_REGISTER || rd == RSP || rd == NATIVE_CTX) { native().invalidate(); return; }
+    if (delta) {
+        Register reg = static_cast<Register>(rd);
+        native().address(Width::LONG, reg, Address(reg, delta));
+    }
+}
+
+void PPCTranslatorContext::getOffsetPC(int8_t* offset)
+{
+    int new_offset = tc_pc_rel + *offset;
+    if (new_offset > 127 || new_offset < -127) {
+        flushPC();
+        new_offset = *offset;
+    }
+    *offset = new_offset;
+}
+
+void PPCTranslatorContext::advancePC(uint8_t offset)
+{
+    tc_PPCCodePtr += offset / 4;
+    tc_pc_rel += offset;
+    if (tc_pc_rel > 120 || tc_pc_rel < -120) { flushPC(); }
+}
+
+void PPCTranslatorContext::flushPC()
+{
+    emitAddImmediate(NATIVE_PC, tc_pc_rel);
+    tc_pc_rel = 0;
+}
+
+void PPCTranslatorContext::emitInsnCount(uint32_t count)
+{
+#if EMU68_INSN_COUNTER
+    count &= 0xfff;
+    if (count) {
+        Register tmp = gpr.allocGPR();
+        if (tmp == NO_REGISTER) { return; }
+        native().load64(tmp, NATIVE_CTX, offsetof(PPCState, INSN_COUNT));
+        native().swap64(tmp);
+        native().address(Width::QUAD, tmp, Address(tmp, count));
+        native().swap64(tmp);
+        native().store64(tmp, NATIVE_CTX, offsetof(PPCState, INSN_COUNT));
+        gpr.freeGPR(tmp);
+    }
+#else
+    (void)count;
+#endif
+}
+
+void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
+{
+    flushAllGPRs();
+    flushAllFPRs();
+    flushPC();
+    emitInsnCount(tc_InsnCount + insn_fixup);
+    native().ret();
+}
+
+void PPCTranslatorContext::emitUnitExit(bool inner_loop)
+{
+    flushAllFPRs();
+    flushAllGPRs();
+    flushPC();
+    emitInsnCount(tc_InsnCount);
+    if (inner_loop) {
+        native().arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto repeat = native().jump(EQUAL);
+        native().bind(repeat, 0);
+    }
+    native().ret();
+    flushCTX();
+}
+
+void PPCTranslatorContext::emitException(uint16_t type)
+{
+    flushAllFPRs();
+    flushAllGPRs();
+    flushPC();
+
+    Register tmp = gpr.allocGPR();
+    if (tmp == NO_REGISTER) { return; }
+    // MSR is copied as stored big-endian bits. Clear only the original PR bit.
+    native().load32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
+    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, SRR1));
+    native().arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR));
+    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
+    native().mov32(tmp, NATIVE_PC);
+    native().swap32(tmp);
+    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, SRR0));
+    native().mov32(NATIVE_PC, 0xfff00000u | type);
+    gpr.freeGPR(tmp);
+    emitInsnCount(tc_InsnCount);
+    native().ret();
+}
+
+void PPCTranslatorContext::putToLocalState(PPCLocalState* state)
+{
+    if (!good()) { return; }
+    state->pls_ARMOffset = native().size();
+    state->pls_PPCPtr = tc_PPCCodePtr;
+    state->pls_PCRel = tc_pc_rel;
+    gpr.putToLocalState(state->pls_RegMap);
+    state->pls_RegMap[PCn] = NATIVE_PC;
+}
+
+uint8_t* PPCTranslatorContext::save()
+{
+    if (good()) { snapshots.addHead(new RegisterSnapshot(fpr.save(), tc_pc_rel, reg_ctx)); }
+    return tc_CodePtr;
+}
+
+uint8_t* PPCTranslatorContext::restore()
+{
+    uint8_t* old_ptr = tc_CodePtr;
+    RegisterSnapshot* snapshot = snapshots.remHead();
+    if (!snapshot) { native().invalidate(); return old_ptr; }
+    fpr.restore(snapshot->registers);
+    if (good()) {
+        tc_pc_rel = snapshot->tc_pc_rel;
+        reg_ctx = snapshot->reg_ctx;
+    }
+    delete snapshot;
+    return old_ptr;
+}
+
+} // namespace Emu68::PPC

@@ -1,9 +1,15 @@
+# Python
+__pycache__/
+
 # macOS
 .DS_Store
 
 # VSCode
 .vscode/c_cpp_properties.json
 .vscode/settings.json
+
+# CLion
+.idea/
 
 # Build directory
 build/
@@ -14,6 +20,9 @@ Build*/
 
 # Install directory
 install/
+
+# Local PXE deployment (generated bootloader and emulator images)
+emu68-tftp/
 
 # Prerequisites
 *.d

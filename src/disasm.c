@@ -11,6 +11,7 @@
 #include <tlsf.h>
 #include <support.h>
 #include <stdarg.h>
+#include "disasm.h"
 
 extern void *tlsf;
 
@@ -92,7 +93,13 @@ void disasm_open()
 {
     cs_err err;
     err = cs_open(CS_ARCH_M68K, CS_MODE_BIG_ENDIAN | CS_MODE_M68K_040, &h_m68k);
+#if defined(__aarch64__)
     err = cs_open(CS_ARCH_ARM64, CS_MODE_ARM, &h_arm);
+#elif defined(__x86_64__)
+    err = cs_open(CS_ARCH_X86, CS_MODE_64, &h_arm);
+#else
+#error Unsupported host architecture
+#endif
     err = cs_open(CS_ARCH_PPC, CS_MODE_32 | CS_MODE_BIG_ENDIAN, &h_ppc);
 
     (void)err;
@@ -105,13 +112,15 @@ void disasm_close()
     cs_close(&h_ppc);
 }
 
-void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start)
+void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, const void *arm_addr, size_t arm_size, const void *arm_start)
 {
     cs_insn *insn_m68k;
     cs_insn *insn_arm;
     size_t count_m68k = 0;
     size_t count_arm = 0;
+#if defined(__aarch64__)
 	char fixed_op_str[200];
+#endif
 
     if (m68k_addr)
         count_m68k = cs_disasm(h_m68k, (const uint8_t *)m68k_addr, 20*m68k_count, (uintptr_t)m68k_addr, m68k_count, &insn_m68k);
@@ -130,6 +139,7 @@ void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, 
 
     for (size_t i=0; i < count_arm; i++)
     {
+#if defined(__aarch64__)
 		char last_char = 0;
 		char size = 0;
 		char num = 0;
@@ -189,6 +199,9 @@ void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, 
 
 			last_char = insn_arm[i].op_str[j];
 		}
+#else
+        const char *fixed_op_str = insn_arm[i].op_str;
+#endif
 
         if (i > 0)
             kprintf("[JIT]                                        ");
@@ -221,6 +234,7 @@ void disasm_print_ppc_only(uint32_t *ppc_addr)
         cs_free(insn_ppc, count_ppc);
 }
 
+#if defined(__aarch64__)
 void disasm_print_arm_only(uint32_t *arm_addr)
 {
     cs_insn *insn_arm;
@@ -240,8 +254,53 @@ void disasm_print_arm_only(uint32_t *arm_addr)
     if (count_arm)
         cs_free(insn_arm, count_arm);
 }
+#elif defined(__x86_64__)
+void disasm_print_x86_64_only(const void *code_start, size_t code_size, const void *code_addr)
+{
+    uintptr_t start = (uintptr_t)code_start;
+    uintptr_t target = (uintptr_t)code_addr;
+    if (target < start || target - start >= code_size || code_size > UINTPTR_MAX - start) {
+        return;
+    }
 
-void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start)
+    cs_insn *insn = cs_malloc(h_arm);
+    if (!insn) {
+        return;
+    }
+
+    const uint8_t *cursor = code_start;
+    size_t remaining = code_size;
+    uint64_t address = start;
+    uintptr_t previous[4];
+    size_t count = 0;
+
+    // Retain the original window of four preceding instructions and nine
+    // printed instructions. Walk from the block boundary, keeping storage
+    // constant even for a large block. Stop on invalid or truncated encoding.
+    while (address < target && cs_disasm_iter(h_arm, &cursor, &remaining, &address, insn)) {
+        previous[count++ & 3] = insn->address;
+    }
+
+    if (address == target) {
+        uintptr_t first = count < 4 ? start : previous[count & 3];
+        cursor = (const uint8_t *)first;
+        remaining = code_size - (first - start);
+        address = first;
+        for (unsigned i = 0; i < 9 && cs_disasm_iter(h_arm, &cursor, &remaining, &address, insn); ++i) {
+            if (insn->address == target) {
+                kprintf("[JIT:SYS] %p: --> %7s %21s", insn->address, insn->mnemonic, insn->op_str);
+            } else {
+                kprintf("[JIT:SYS] %p:     %7s %21s", insn->address, insn->mnemonic, insn->op_str);
+            }
+            kprintf("\n");
+        }
+    }
+
+    cs_free(insn, 1);
+}
+#endif
+
+void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, const void *arm_addr, size_t arm_size, const void *arm_start)
 {
     cs_insn *insn_ppc;
     cs_insn *insn_arm;

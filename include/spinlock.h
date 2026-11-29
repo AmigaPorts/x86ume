@@ -16,9 +16,17 @@ static inline void spinlock_init(spinlock_t *s) {
 }
 
 static inline void spinlock_acquire(spinlock_t *s) {
+#if defined(__aarch64__)
     __asm__ __volatile__("sevl");
     while (__atomic_test_and_set(&s->lock, __ATOMIC_ACQUIRE))
         __asm__ __volatile__("wfe");
+#elif defined(__x86_64__)
+    while (__atomic_test_and_set(&s->lock, __ATOMIC_ACQUIRE)) {
+        __asm__ __volatile__("pause");
+    }
+#else
+#error Unsupported host architecture
+#endif
 }
 
 static inline void spinlock_release(spinlock_t *s) {

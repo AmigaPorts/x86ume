@@ -28,4 +28,18 @@ enum LogoTheme {
 
 extern struct EmuLogo EmuLogo;
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+uint16_t map_color(uint8_t gray);
+void put_char(uint8_t c);
+struct EmuLogo *rle_decode(uint8_t *logo_rle, uint32_t length);
+void draw_logo(struct EmuLogo *logo, uint32_t start_x, uint32_t start_y);
+void display_logo();
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* _EMU_LOGO_H */

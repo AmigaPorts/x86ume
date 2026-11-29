@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#pragma once
+#include "emu68/pc/acpi.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct PcPciConfigMapping {
+    struct PcAcpiConfig config; // Validated root bus ownership and physical MCFG base.
+    uint32_t address; // Guest address of the first bus, not the bus-zero base.
+};
+
+// Install ECAM windows selected by the platform's address layout. Accept
+// independent physical and guest addresses, including physical ECAM above 4 GiB.
+// No enumeration, configuration writes, address selection or tree publication.
+// Run after final relocation and AML teardown, with IRQs masked and no secondary
+// CPUs. The retained firmware memory map and mappings must remain stable.
+// Validate all ranges and conflicts before preparing cache aliases. A cache
+// preparation failure can retain already prepared aliases, but installs no guest
+// windows; the caller must stop startup. Mapping storage uses the original MMU
+// pool and its fatal exhaustion policy. NULL means success.
+const char* pcMapPciConfig(const struct PcPciConfigMapping* mappings, uint32_t count);
+
+struct PcPciRoots;
+struct PcPciRanges;
+struct PcPciTree;
+
+struct PcPciMemoryMapping {
+    uint64_t physical;
+    uint32_t address;
+    uint64_t size;
+};
+
+struct PcPciMemoryLayout {
+    struct PcPciRanges* ranges; // Guest-accessible CPU addresses, one array per root.
+    uint32_t host_count;
+    struct PcPciMemoryMapping* mappings; // Page-aligned, sorted by guest address.
+    uint32_t mapping_count;
+};
+
+// Plan the memory views of validated firmware roots, with one selected ECAM
+// placement per root. Keep usable low identity windows; relocate low Amiga-memory
+// conflicts and high windows into the original peripheral area. A relocated
+// aperture is bounded to 64 MiB, as on the original platform, never enlarged.
+// Retain bus addresses and flags while reporting only accessible guest ranges.
+// All physical pages must be firmware MMIO holes/reserved memory. Existing
+// identity mappings (including framebuffer policy) are retained for installation;
+// occupied aliases, config windows, ROM handoff and debug addresses are excluded.
+// Requires stable mappings and exclusive TLSF access after firmware discovery.
+// No mapping, register writes, BAR assignment or publication. Input is immutable;
+// start with an empty result. Every error frees temporary allocations.
+const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
+    struct PcPciMemoryLayout* result);
+void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout);
+// Map immutable supplied CPU windows back to their firmware PCI bus windows.
+// Fill one ECAM placement per enabled supplied host. No address relocation or
+// tree edits: an unsupported supplied description is an error, never a fallback.
+const char* pcPlanPciTreeMemory(const struct PcPciRoots* roots, const struct PcPciTree* tree,
+    struct PcPciConfigMapping* configs, struct PcPciMemoryLayout* result);
+
+// Read-only ECAM batch preflight, also used during guest address selection.
+const char* pcCheckPciConfig(const struct PcPciConfigMapping* mappings, uint32_t count);
+
+
+// Install the disjoint, page-aligned windows selected by pcPlanPciMemory.
+// Same bootstrap/IRQ exclusion and failure policy as pcMapPciConfig. Validate
+// the whole batch before any cache preparation. Use the native display's retained
+// framebuffer extent for WT; all other PCI memory is UC. Prepare every physical
+// alias before installing windows. Preserve existing writable same-frame mappings'
+// execute/global attributes, granting user access to supervisor PCI pages.
+// Reject read-only, inaccessible and conflicting-frame mappings. No PCI register
+// access, BAR assignment, tree publication or guest library services.
+const char* pcMapPciMemory(const struct PcPciMemoryMapping* mappings, uint32_t count);
+
+
+#ifdef __cplusplus
+}
+#endif

@@ -143,7 +143,7 @@ int fctiwzx(PPCTranslatorContext *tc, uint32_t opcode)
 
     tc->emit({
         fcvtzs_Dto32(tmp, reg_rb),
-        mov_reg_to_simd(reg_rd, TS_S, 0, tmp)
+        fmov_from_reg(reg_rd, tmp)
     });
 
     tc->advancePC(4);

@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#pragma once
+
+#include <stdint.h>
+#include <devicetree.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct PcAcpiTree {
+    of_node_t* root;
+    void* allocations;
+    uint32_t devices;
+};
+
+// Snapshot every Device, Processor, ThermalZone and PowerResource in the live
+// namespace, including absent devices and their children. Own all returned data;
+// retain installed firmware tables as owned byte copies under /acpi/tables.
+// No interpreter pointers survive shutdown. Failure leaves result empty.
+const char* pcReadAcpiTree(struct PcAcpiTree* result);
+void pcFreeAcpiTree(struct PcAcpiTree* tree);
+
+struct PcPciMemoryMapping;
+struct PcAcpiMadt;
+
+// Publish the complete snapshot at /acpi, transferring ownership on success.
+// A repeated publication replaces our previous snapshot atomically. A supplied
+// /acpi is not silently overwritten. Normalize fixed memory resources against
+// installed guest mappings, using the selected PCI aliases when supplied.
+// IRQ resources use the validated MADT and probed I/O APIC extents.
+// This installs no mappings and programs no interrupts. Call before guest/secondary CPU startup.
+const char* pcPublishAcpiTree(struct PcAcpiTree* tree,
+    const struct PcPciMemoryMapping* mappings, uint32_t count,
+    const struct PcAcpiMadt* madt, const uint32_t* input_counts);
+
+#ifdef __cplusplus
+}
+#endif

@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct {
     volatile uint32_t val;
@@ -18,10 +19,18 @@ static inline void doorbell_init(doorbell_t *d) {
 static inline uint32_t doorbell_wait(doorbell_t *d) {
     uint32_t msg;
 
+#if defined(__aarch64__)
     __asm__ __volatile__("sevl");
+#endif
     do {
         while ((msg = __atomic_load_n(&d->val, __ATOMIC_ACQUIRE)) == 0) {
+#if defined(__aarch64__)
             __asm__ __volatile__("wfe"); // low-power spin
+#elif defined(__x86_64__)
+            __asm__ __volatile__("pause");
+#else
+#error Unsupported host architecture
+#endif
         }
         // Try to reset to 0 and claim the message
     } while (!__atomic_compare_exchange_n(&d->val, &msg, 0,

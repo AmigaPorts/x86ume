@@ -7,7 +7,9 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
+#if defined(__aarch64__)
 #include "A64.h"
+#endif
 #include "support.h"
 #include "M68k.h"
 #include "RegisterAllocator.h"
@@ -20,6 +22,7 @@
 #define EMIT_DIVS_mem EMIT_MUL_DIV
 #define EMIT_DIVS_ext EMIT_MUL_DIV
 
+#if defined(__aarch64__)
 uint32_t EMIT_PACK_mem(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_PACK_reg")));
 uint32_t EMIT_PACK_reg(struct TranslatorContext *ctx, uint16_t opcode)
 {
@@ -553,6 +556,8 @@ kprintf("[ERROR] SBCD mem is not yet fixed!\n");
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[512] = {
     [0000 ... 0007] = { EMIT_OR_reg, NULL, 0, SR_NZVC, 1, 0, 1 },    //D0 Destination
     [0020 ... 0047] = { EMIT_OR_mem, NULL, 0, SR_NZVC, 1, 0, 1 },
@@ -597,6 +602,9 @@ uint32_t EMIT_line8(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
         
         extern int debug_not_implemented;
@@ -614,10 +622,12 @@ uint32_t EMIT_line8(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_Line8(uint16_t opcode)
 {

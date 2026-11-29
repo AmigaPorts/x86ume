@@ -17,8 +17,10 @@ extern "C" {
 #include <stdint.h>
 #include <stdarg.h>
 
+#if defined(__aarch64__)
 #include "RegLock.h"
 #include "A64.h"
+#endif
 
 #ifdef NULL
 #undef NULL
@@ -44,6 +46,7 @@ typedef struct {
 #define L64(x) (((L32(x)) << 32) | L32(((x) >> 32) & 0xffffffff))
 
 static inline uint64_t BE64(uint64_t x) { return x; }
+static inline uint128_t BE128(uint128_t x) { return x; }
 static inline uint32_t BE32(uint32_t x) { return x; }
 static inline uint16_t BE16(uint16_t x) { return x; }
 
@@ -58,6 +61,12 @@ static inline uint16_t LE16(uint16_t x) { return __builtin_bswap16(x); }
 #define L64(x) (x)
 
 static inline uint64_t BE64(uint64_t x) { return __builtin_bswap64(x); }
+static inline uint128_t BE128(uint128_t x)
+{
+    x.hi = BE64(x.hi);
+    x.lo = BE64(x.lo);
+    return x;
+}
 static inline uint32_t BE32(uint32_t x) { return __builtin_bswap32(x); }
 static inline uint16_t BE16(uint16_t x) { return __builtin_bswap16(x); }
 
@@ -110,11 +119,32 @@ static inline void wr8(uintptr_t iobase, uint8_t value) {
 }
 
 static inline void dsb() {
+#if defined(__aarch64__)
     __asm__ volatile ("dsb sy");
+#elif defined(__x86_64__)
+    __asm__ volatile ("mfence" ::: "memory");
+#else
+#error Unsupported host architecture
+#endif
 }
 
 static inline void dmb() {
+#if defined(__aarch64__)
     __asm__ volatile ("dmb sy");
+#elif defined(__x86_64__)
+    __asm__ volatile ("mfence" ::: "memory");
+#endif
+}
+
+static inline void cpu_wait(void)
+{
+#if defined(__aarch64__)
+    __asm__ volatile("wfe");
+#elif defined(__x86_64__)
+    __asm__ volatile("hlt");
+#else
+#error Unsupported host architecture
+#endif
 }
 
 typedef void (*putc_func)(void *data, char c);

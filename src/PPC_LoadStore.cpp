@@ -457,7 +457,7 @@ int stwcx_dot(PPCTranslatorContext *tc, uint32_t opcode)
 
     GPR reg_ra = ra != 0 ? tc->mapGPRForRead(ra) : GPR();
     GPR reg_rb = tc->mapGPRForRead(rb);
-    GPR reg_rs = tc->mapGPRForWrite(rs);
+    GPR reg_rs = tc->mapGPRForRead(rs);
     GPR reg_cr = tc->mapGPRForReadAndWrite(CRn);
     GPR tmp = GPR::allocate();
     GPR base(reg_rb.get());
@@ -817,7 +817,7 @@ int lhz(PPCTranslatorContext *tc, uint32_t opcode)
     uint8_t ra = (opcode >> 16) & 31;
     int16_t d = opcode & 0xffff;
 
-    GPR reg = tc->mapGPRForRead(rd);
+    GPR reg = tc->mapGPRForReadAndWrite(rd);
 
     /* If Ra is 0, then address is the displacement, only */
     if (ra == 0) {
@@ -1242,7 +1242,7 @@ int stfs(PPCTranslatorContext *tc, uint32_t opcode)
             tc->emit( mov_immed_u16(ea, d, 0));
         }
 
-        tc->emit( str_offset(ea, reg, 0));
+        tc->emit( fsts(tmp, ea, 0));
     } else {
         /* Ra is a register, check if displacement can be used for store directly */
         if (d >= 0 && d <= 0x3ffc && (d & 3) == 0) {
@@ -1293,7 +1293,11 @@ int stfiwx(PPCTranslatorContext *tc, uint32_t opcode)
         tc->emit(fsts(reg_rs, reg_rb, 0));
     } else {
         GPR reg_ra = tc->mapGPRForRead(ra);
-        tc->emit(fsts_regoffset(reg_rs, reg_ra, reg_rb, SXTX, 0));
+        GPR address = GPR::allocate();
+        tc->emit({
+            add64_reg(address, reg_ra, reg_rb, LSL, 0),
+            fsts(reg_rs, address, 0)
+        });
     }
 
     tc->advancePC(4);

@@ -15,6 +15,7 @@
 uint32_t EMIT_MULU(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_MULS(struct TranslatorContext *ctx, uint16_t opcode);
 
+#if defined(__aarch64__)
 uint32_t EMIT_AND(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_AND_reg")));
 static uint32_t EMIT_AND_reg(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_AND_mem")));
 static uint32_t EMIT_AND_mem(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_AND_ext")));
@@ -428,6 +429,8 @@ static uint32_t EMIT_ABCD_mem(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[512] = {
     [0000 ... 0007] = { EMIT_AND_reg, NULL, 0, SR_NZVC, 1, 0, 1 },  //D0 Destination, Byte
     [0020 ... 0047] = { EMIT_AND_mem, NULL, 0, SR_NZVC, 1, 0, 1 },
@@ -473,6 +476,9 @@ uint32_t EMIT_lineC(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         extern int debug_not_implemented;
@@ -490,10 +496,12 @@ uint32_t EMIT_lineC(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_LineC(uint16_t opcode)
 {

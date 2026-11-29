@@ -76,4 +76,18 @@
 #define EMU68_LOG_FETCHES       0
 #define EMU68_LOG_USES          0
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Apply the original startup configuration to the parsed device tree, after
+// TLSF/dt_parse and before initrd preservation, memory reservations and platform
+// initialization. /chosen/bootargs is parsed before /emu68/args. Preserve
+// overlay values and replace only the original uninitialized default cells.
+void configureEmu68(void);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* _CONFIG_H */

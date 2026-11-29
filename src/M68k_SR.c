@@ -854,9 +854,143 @@ int M68K_GetINSNLength(uint16_t *insn_stream)
     return length;
 }
 
+int FPSR_Update_Needed(uint16_t *ptr, int level)
+{
+    int cnt = 0;
+
+    /* Break on recursion level too high */
+    if (level > 10) {
+        return 1;
+    }
+
+    while((cache_read_16(ICACHE, (uintptr_t)ptr) & 0xfe00) != 0xf200)
+    {
+        if (cnt++ > 200)
+            return 1;
+        if (M68K_IsBranch(ptr))
+        {
+            ptr = M68K_TryFollowBranch(ptr);
+            if (ptr != NULL)
+                continue;
+            else
+                return 1;
+        }
+        int len = M68K_GetINSNLength(ptr);
+        if (len <= 0)
+            return 1;
+        ptr += len;
+    }
+
+    uint16_t opcode = cache_read_16(ICACHE, (uintptr_t)&ptr[0]);
+    uint16_t opcode2 = cache_read_16(ICACHE, (uintptr_t)&ptr[1]);
+
+    /* In case of FNOP check subsequent instruction */
+    if (opcode == 0xf280 && opcode2 == 0x0000)
+    {
+        if (level == 5)
+            return 1;
+        else {
+            return FPSR_Update_Needed(ptr + 2, level + 1);
+        }
+    }
+
+    /*
+        If FMOVE to MEM skip this instruction and repeat check.
+    */
+    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xe000) == 0x6000) /* FMOVE to MEM */
+    {
+        ptr += 2 + SR_GetEALength(ptr + 2, opcode & 0x3f, 0);
+        return FPSR_Update_Needed(ptr, level + 1);
+    }
+
+    /*
+        Update FPSR condition codes only if subsequent FPU instruction
+        is one of following: FBcc, FDBcc, FMOVEM, FScc, FTRAPcc
+    */
+
+    if ((opcode & 0xff80) == 0xf280)    /* FBcc */
+        return 1;
+    if ((opcode & 0xfff8) == 0xf248 && (opcode2 & 0xffc0) == 0) /* FDBcc */
+        return 1;
+    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc700) == 0xc000) /* FMOVEM */
+        return 1;
+    if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xc3ff) == 0x8000) /* FMOVEM special */
+        return 1;
+    if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0) /* FScc */
+        return 1;
+    if ((opcode & 0xfff8) == 0xf278 && (opcode2 & 0xffc0) == 0) /* FTRAPcc */
+        return 1;
+    if ((opcode & 0xffc0) == 0xf340) /* FRESTORE */
+        return 1;
+    if ((opcode & 0xffc0) == 0xf300) /* FSAVE */
+        return 1;
+
+    return 0;
+}
+
 #define D(x) /* x */
 
 typedef uint32_t (*SR_Check)(uint16_t opcode);
+
+uint32_t GetSR_Line1(uint16_t opcode)
+{
+    /* MOVEA case - illegal with byte size */
+    if ((opcode & 0x01c0) == 0x0040) {
+        kprintf("Undefined Line1\n");
+        return SR_CCR << 16;
+    }
+
+    /* Normal move case: destination allows highest mode + reg of 071 */
+    if ((opcode & 0x01c0) == 0x01c0 && (opcode & 0x0e00) > 0x0200) {
+        kprintf("Undefined Line1\n");
+        return SR_CCR << 16;
+    }
+
+    /* Normal move case: source allows highest mode + reg of 074 */
+    if ((opcode & 0x0038) == 0x0038 && (opcode & 7) > 4) {
+        kprintf("Undefined Line1\n");
+        return SR_CCR << 16;
+    }
+
+    return SR_NZVC;
+}
+
+uint32_t GetSR_Line2(uint16_t opcode)
+{
+    /* MOVEA case - needs none, sets none */
+    if ((opcode & 0x01c0) == 0x0040) {
+        return 0;
+    }
+
+    /* Normal move case: destination allows highest mode + reg of 071 */
+    if ((opcode & 0x01c0) == 0x01c0 && (opcode & 0x0e00) > 0x0200) {
+        kprintf("Undefined Line2\n");
+        return SR_CCR << 16;
+    }
+
+    /* Normal move case: source allows highest mode + reg of 074 */
+    if ((opcode & 0x0038) == 0x0038 && (opcode & 7) > 4) {
+        kprintf("Undefined Line2\n");
+        return SR_CCR << 16;
+    }
+
+    return SR_NZVC;
+}
+
+uint32_t GetSR_Line3(uint16_t opcode)
+{
+    return GetSR_Line2(opcode);
+}
+
+uint32_t GetSR_Line7(uint16_t opcode)
+{
+    /* Line7 is moveq, if bit8 == 0, otherwise illegal */
+    if (opcode & 0x100) {
+        return SR_CCR << 16;    // Illegal, needs all CCR
+    } else {
+        return SR_NZVC;         // moveq needs none, sets NZVC
+    }
+}
 
 static uint32_t GetSR_def(uint16_t opcode)
 {
@@ -890,7 +1024,7 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 {
     uint16_t opcode = cache_read_16(ICACHE, (uint32_t)(uintptr_t)insn_stream);
     uint32_t scan_depth = 0;
-    uint32_t max_scan_depth = (__m68k_state->JIT_CONTROL2 >> JC2B_CCR_SCAN_DEPTH) & JC2_CCR_SCAN_MASK;
+    uint32_t max_scan_depth = (BE32(__m68k_state->JIT_CONTROL2) >> JC2B_CCR_SCAN_DEPTH) & JC2_CCR_SCAN_MASK;
     uint8_t mask = 0;
     uint8_t needed = 0;
     uint8_t tmp_sets = 0;
@@ -900,7 +1034,7 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
     // Reduce CCR scanner depth at the end of translation unit
     // so that it does not exceed the JIT block
     extern uint32_t insn_count;
-    uint32_t var_EMU68_M68K_INSN_DEPTH = (__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+    uint32_t var_EMU68_M68K_INSN_DEPTH = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (var_EMU68_M68K_INSN_DEPTH == 0)
         var_EMU68_M68K_INSN_DEPTH = JCCB_INSN_DEPTH_MASK + 1;
 
@@ -1072,7 +1206,7 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
             }
             else if ((opcode & 0xf0f8) == 0x50c8)
             {
-                int32_t branch_offset = (int16_t)(insn_stream[1]);
+                int32_t branch_offset = (int16_t)BE16(insn_stream[1]);
                 uint16_t *insn_stream_2 = insn_stream + 2;
 
                 // Mark the flags which conditional jump needs by itself

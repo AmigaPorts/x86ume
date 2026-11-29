@@ -31,9 +31,12 @@ options_t Options = {
 };
 #endif
 
+const int debug_cnt = 0;
+
+#if defined(__aarch64__)
+
 int disasm = 0;
 int debug = 0;
-const int debug_cnt = 0;
 
 static inline int globalDebug() {
     return debug;
@@ -117,6 +120,8 @@ uint32_t EMIT_lineA(struct TranslatorContext *ctx)
     return 1;
 }
 
+#endif
+
 static uint32_t (*line_array[16])(struct TranslatorContext *ctx) = {
     EMIT_line0,
     EMIT_move,
@@ -135,6 +140,15 @@ static uint32_t (*line_array[16])(struct TranslatorContext *ctx) = {
     EMIT_lineE,
     EMIT_lineF
 };
+
+#if defined(__x86_64__)
+// Keep the original top-level opcode table here for both native backends.
+uint16_t EMIT_InstructionPrefix(struct TranslatorContext *ctx);
+uint32_t EMIT_Instruction(struct TranslatorContext *ctx)
+{
+    return line_array[EMIT_InstructionPrefix(ctx) >> 12](ctx);
+}
+#else
 
 extern struct M68KState *__m68k_state;
 
@@ -186,48 +200,6 @@ void __clear_cache(void *begin, void *end)
     arm_icache_invalidate((uintptr_t)begin, (uintptr_t)end - (uintptr_t)begin);
 }
 
-#define RTSTACK_SIZE    32
-uint16_t *ReturnStack[RTSTACK_SIZE];
-uint16_t ReturnStackDepth = 0;
-
-void M68K_PushReturnAddress(uint16_t *ret_addr)
-{
-    if (ReturnStackDepth >= RTSTACK_SIZE) {
-        for (int i=1; i < RTSTACK_SIZE; i++) {
-            ReturnStack[i-1] = ReturnStack[i];
-        }
-        ReturnStackDepth--;
-    }
-
-    ReturnStack[ReturnStackDepth++] = ret_addr;
-}
-
-uint16_t *M68K_PopReturnAddress(uint8_t *success)
-{
-    uint16_t *ptr;
-
-    if (EMU68_USE_RETURN_STACK && ReturnStackDepth > 0)
-    {
-        ptr = ReturnStack[--ReturnStackDepth];
-
-        if (success)
-            *success = 1;
-    }
-    else
-    {
-        ptr = (uint16_t *)0xffffffff;
-        if (success)
-            *success = 0;
-    }
-
-    return ptr;
-}
-
-void M68K_ResetReturnStack()
-{
-    ReturnStackDepth = 0;
-}
-
 uint16_t *m68k_high;
 uint16_t *m68k_low;
 uint32_t insn_count;
@@ -235,7 +207,6 @@ uint32_t prologue_size = 0;
 uint32_t epilogue_size = 0;
 uint32_t conditionals_count = 0;
 
-void M68K_PrintContext(void *);
 
 
 
@@ -1139,7 +1110,6 @@ void M68K_DumpStats()
 
 void EMIT_InjectPrintContext(struct TranslatorContext *ctx)
 {
-    extern void M68K_PrintContext(void*);
 
     union {
         uint64_t u64;
@@ -1243,3 +1213,5 @@ void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char * restrict
     EMIT_InjectDebugStringV(ctx, format, v);
     va_end(v);
 }
+
+#endif

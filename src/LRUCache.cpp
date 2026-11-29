@@ -25,7 +25,13 @@ uint32_t* LRUCache::findBlock(uint32_t address)
         if (likely(e[i].ppc == address))
         {
             /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
+#if defined(__aarch64__)
             asm volatile ("prfm plil1keep, [%0]"::"r"(e[i].arm));
+#elif defined(__x86_64__)
+            __builtin_prefetch(e[i].arm, 0, 3);
+#else
+#error Unsupported host architecture
+#endif
 
             uint32_t current = alloc[set] & ~mask; 
             if ((current >> WAY_COUNT) == 0) { current = ~mask; }

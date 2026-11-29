@@ -12,6 +12,7 @@
 #include "RegisterAllocator.h"
 #include "cache.h"
 
+#if defined(__aarch64__)
 static uint32_t EMIT_ASR_mem(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_ASL_mem")));
 static uint32_t EMIT_ASL_mem(struct TranslatorContext *ctx, uint16_t opcode)
 {
@@ -6277,6 +6278,8 @@ static uint32_t EMIT_BFINS(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[4096] = {
 	[00000 ... 00007] = { EMIT_ASR, NULL, 0, SR_CCR, 1, 0, 1 },  //immediate 8, Byte, Dn
 	[00010 ... 00017] = { EMIT_LSR_B_imm, NULL, 0, SR_CCR, 1, 0, 1 },
@@ -6731,6 +6734,9 @@ uint32_t EMIT_lineE(struct TranslatorContext *ctx)
         cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[0]) == (0x4840 | (opcode & 7)) &&
         (cache_read_16(ICACHE, (uintptr_t)&ctx->tc_M68kCodePtr[1]) & 0xfeff) == (opcode & 0xfeff))
     {
+#if defined(__x86_64__)
+        return EMIT_ByteSwap(ctx, opcode);
+#else
         uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
         uint8_t reg = RA_MapM68kRegister(ctx, opcode & 7);
         RA_SetDirtyM68kRegister(ctx, opcode & 7);
@@ -6776,12 +6782,16 @@ uint32_t EMIT_lineE(struct TranslatorContext *ctx)
         }
 
         return 3;
+#endif
     }
     else if (InsnTable[opcode & 0xfff].od_Emit) {
         return InsnTable[opcode & 0xfff].od_Emit(ctx, opcode);
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         extern int debug_not_implemented;
@@ -6799,10 +6809,12 @@ uint32_t EMIT_lineE(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_LineE(uint16_t opcode)
 {

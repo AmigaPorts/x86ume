@@ -12,6 +12,7 @@
 #include "RegisterAllocator.h"
 #include "cache.h"
 
+#if defined(__aarch64__)
 static uint32_t EMIT_CMPA(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_CMPA_reg")));
 static uint32_t EMIT_CMPA_reg(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_CMPA_mem")));
 static uint32_t EMIT_CMPA_mem(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_CMPA_ext")));
@@ -343,6 +344,8 @@ static uint32_t EMIT_EOR_ext(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[512] = {
     [0000 ... 0007] = { EMIT_CMP_reg, NULL, 0, SR_NZVC, 1, 0, 1 }, //D0 destination, Byte
     [0020 ... 0047] = { EMIT_CMP_mem, NULL, 0, SR_NZVC, 1, 0, 1 }, //(An)
@@ -387,6 +390,9 @@ uint32_t EMIT_lineB(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         extern int debug_not_implemented;
@@ -404,10 +410,12 @@ uint32_t EMIT_lineB(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_LineB(uint16_t opcode)
 {

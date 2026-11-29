@@ -517,6 +517,7 @@ void kprintf_pc(putc_func putc_f, void *putc_data, const char * restrict format,
     va_end(v);
 }
 
+#if defined(__aarch64__)
 void arm_flush_cache(uintptr_t addr, uint32_t length)
 {
     int line_size = 0;
@@ -617,6 +618,8 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
     }
     __asm__ __volatile__("dsb sy");
 }
+
+#endif
 
 void putc_s(void *data, char c)
 {
@@ -1038,9 +1041,14 @@ void __attribute__((noreturn)) __assert_fail()
 {
     kprintf("[ERR] Assertion failed!\n");
     while (1)
+#if defined(__aarch64__)
         __asm__ volatile("wfi");
+#elif defined(__x86_64__)
+        __asm__ volatile("hlt");
+#endif
 }
 
+#if defined(__aarch64__)
 /* Attempt to convert 32-bit number to bitmask encoding, returns 0 if it failed. Always assume N=0 (32-bit mask) */
 uint32_t number_to_mask(uint32_t value)
 {
@@ -1166,3 +1174,5 @@ void EMIT_LoadImmediate(struct TranslatorContext *ctx, uint8_t rd, uint32_t imme
         );
     }
 }
+
+#endif

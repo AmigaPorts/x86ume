@@ -16,6 +16,7 @@
 uint32_t EMIT_MULU(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_MUL_DIV")));
 uint32_t EMIT_MULS(struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_MUL_DIV")));
 
+#if defined(__aarch64__)
 uint32_t EMIT_MULS_W(struct TranslatorContext *ctx, uint16_t opcode)
 {
     uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
@@ -618,6 +619,8 @@ uint32_t EMIT_DIVUS_L(struct TranslatorContext *ctx, uint16_t opcode)
 
     return 1;
 }
+
+#endif
 
 uint32_t EMIT_MUL_DIV(struct TranslatorContext *ctx, uint16_t opcode)
 {

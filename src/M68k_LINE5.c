@@ -12,6 +12,7 @@
 #include "RegisterAllocator.h"
 #include "cache.h"
 
+#if defined(__aarch64__)
 uint32_t EMIT_ADDQ(struct TranslatorContext *ctx, uint16_t opcode)
 {
     uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
@@ -862,6 +863,8 @@ uint32_t EMIT_DBcc(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[512] = {
     [0000 ... 0007] = { EMIT_ADDQ, NULL, 0, SR_CCR, 1, 0, 1 },
     [0020 ... 0047] = { EMIT_ADDQ, NULL, 0, SR_CCR, 1, 0, 1 },
@@ -913,6 +916,9 @@ uint32_t EMIT_line5(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         extern int debug_not_implemented;
@@ -930,10 +936,12 @@ uint32_t EMIT_line5(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 static const uint32_t CC[16] = {
     [M_CC_T] = 0,

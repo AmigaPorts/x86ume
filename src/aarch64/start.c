@@ -12,6 +12,7 @@
 #include "libdeflate.h"
 #include "A64.h"
 #include "config.h"
+#include "cmdline.h"
 #include "support.h"
 #include "mmu.h"
 #include "tlsf.h"
@@ -19,6 +20,7 @@
 #include "M68k.h"
 #include "HunkLoader.h"
 #include "ElfLoader.h"
+#include "image.h"
 #include "DuffCopy.h"
 #include "EmuLogo.h"
 #include "EmuFeatures.h"
@@ -27,7 +29,6 @@
 #include "disasm.h"
 #include "version.h"
 #include "cache.h"
-#include "sponsoring.h"
 #include "spinlock.h"
 #include "intc.h"
 #ifdef PISTORM_ANY_MODEL
@@ -311,29 +312,10 @@ void* ppc_jit_virt_base = NULL;
 void M68K_StartEmu(void *addr, void *fdt);
 void __vectors_start(void);
 extern int debug_cnt;
-int enable_cache = 0;
-int limit_2g = 0;
-int zorro_disable = 0;
-int ppc_enable = 0;
-int chip_slowdown;
-int dbf_slowdown;
-int debug_not_implemented = 0;
-int emu68_icnt = EMU68_M68K_INSN_DEPTH;
-int emu68_ccrd = EMU68_CCR_SCAN_DEPTH;
-int emu68_irng = EMU68_BRANCH_INLINE_DISTANCE;
 int dcache_mask_bits;
 int disable_scsi = 0;
 int beamcon0_pal_clear = 0;
 int beamcon0_pal_set = 0;
-
-#ifdef PISTORM_ANY_MODEL
-#include "ps_protocol.h"
-static int blitwait;
-static int membench = 0;
-#endif
-
-extern const char _verstring_object[];
-uint32_t _vernumber_object[3] = { VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH };
 
 void _secondary_start();
 __asm__(
@@ -544,262 +526,6 @@ static void my_free(void *ptr)
 
 void *firmware_file = NULL;
 uint32_t firmware_size = 0;
-uint32_t cs_dist = 1;
-uint32_t vid_memory = 16;
-#ifdef PISTORM_ANY_MODEL
-int rom_copy = 0;
-int recalc_checksum = 0;
-int buptest = 0;
-int bupiter = 5;
-int fast_page0 = 0;
-#endif
-
-uint8_t slot_set = 0;
-
-void force_pistorm_model(uint8_t model);
-
-void parse_cmdline(const char *cmdline)
-{
-    const char *tok;
-
-    debug_not_implemented = !!find_token(cmdline, "debug_not_implemented");
-    ppc_enable = !!find_token(cmdline, "ppc_enable");
-    enable_cache = !!find_token(cmdline, "enable_cache");
-    limit_2g = !!find_token(cmdline, "limit_2g");
-
-#ifdef PISTORM_ANY_MODEL
-    int force_ps16 = !!find_token(cmdline, "ps16");
-    int force_ps32 = !!find_token(cmdline, "ps32");
-
-    if (force_ps16) force_pistorm_model(PISTORM_MODEL_16);
-    else if (force_ps32) force_pistorm_model(PISTORM_MODEL_32);
-#endif
-
-    extern int disasm;
-    extern int debug;
-    extern int DisableFPU;
-
-    DisableFPU = !!find_token(cmdline, "nofpu");
-    debug = !!find_token(cmdline, "debug");
-    disasm = !!find_token(cmdline, "disassemble");
-
-    if ((tok = find_token(cmdline, "ICNT=")))
-    {
-        uint32_t val = 0;
-        const char *c = &tok[5];
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (c[i] < '0' || c[i] > '9')
-                break;
-
-            val = val * 10 + c[i] - '0';
-        }
-
-        if (val == 0)
-            val = 1;
-        if (val > 256)
-            val = 256;
-
-        emu68_icnt = val;
-    }
-    if ((tok = find_token(cmdline, "CCRD=")))
-    {
-        uint32_t val = 0;
-        const char *c = &tok[5];
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (c[i] < '0' || c[i] > '9')
-                break;
-
-            val = val * 10 + c[i] - '0';
-        }
-
-        if (val > 31)
-            val = 31;
-
-        emu68_ccrd = val;
-    }
-    if ((tok = find_token(cmdline, "IRNG=")))
-    {
-        uint32_t val = 0;
-        const char *c = &tok[5];
-
-        for (int i = 0; i < 7; i++)
-        {
-            if (c[i] < '0' || c[i] > '9')
-                break;
-
-            val = val * 10 + c[i] - '0';
-        }
-
-        if (val > 65535)
-            val = 65535;
-
-        emu68_irng = val;
-    }
-
-    if ((tok = find_token(cmdline, "cs_dist=")) || (tok = find_token(cmdline, "SCS=")))
-    {
-        uint32_t cs = 0;
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (tok[8 + i] < '0' || tok[8 + i] > '9')
-                break;
-
-            cs = cs * 10 + tok[8 + i] - '0';
-        }
-
-        if (cs == 0)
-            cs = 1;
-
-        if (cs > 8)
-        {
-            cs = 8;
-        }
-
-        cs_dist = cs;
-    }
-
-#ifdef PISTORM_ANY_MODEL
-
-#if !defined(PISTORM_CLASSIC)
-    if (find_token(cmdline, "two_slot"))
-    {
-        extern uint32_t use_2slot;
-        use_2slot = 1;
-        slot_set = 1;
-    }
-    else if (find_token(cmdline, "one_slot"))
-    {
-        extern uint32_t use_2slot;
-        use_2slot = 0;
-        slot_set = 1;
-    }
-#endif
-
-    fast_page0 = !!find_token(cmdline, "fast_page_zero");
-
-    zorro_disable = !!find_token(cmdline, "z3_disable");
-
-    chip_slowdown = find_token(cmdline, "chip_slowdown") || find_token(cmdline, "SC");
-
-    dbf_slowdown = find_token(cmdline, "dbf_slowdown") || find_token(cmdline, "DBF");
-
-    blitwait = find_token(cmdline, "blitwait") || find_token(cmdline, "BW");
-
-    if ((tok = find_token(cmdline, "membench=")))
-    {
-        uint32_t bench = 0;
-        for (int i = 0; i < 4; i++)
-        {
-            if (tok[9 + i] < '0' || tok[9 + i] > '9')
-                break;
-
-            bench = bench * 10 + tok[9 + i] - '0';
-        }
-
-        if (bench > 2047)
-        {
-            bench = 2047;
-        }
-
-        membench = bench;
-    }
-    if ((tok = find_token(cmdline, "buptest=")))
-    {
-        uint32_t bup = 0;
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (tok[8 + i] < '0' || tok[8 + i] > '9')
-                break;
-
-            bup = bup * 10 + tok[8 + i] - '0';
-        }
-
-        if (bup > 2048)
-        {
-            bup = 2048;
-        }
-
-        buptest = bup;
-    }
-    if ((tok = find_token(cmdline, "bupiter=")))
-    {
-        uint32_t iter = 0;
-
-        for (int i = 0; i < 2; i++)
-        {
-            if (tok[8 + i] < '0' || tok[8 + i] > '9')
-                break;
-
-            iter = iter * 10 + tok[8 + i] - '0';
-        }
-
-        if (iter > 9)
-        {
-            iter = 9;
-        }
-
-        bupiter = iter;
-    }
-    if ((tok = find_token(cmdline, "vc4.mem=")))
-    {
-        uint32_t vmem = 0;
-
-        for (int i = 0; i < 3; i++)
-        {
-            if (tok[8 + i] < '0' || tok[8 + i] > '9')
-                break;
-
-            vmem = vmem * 10 + tok[8 + i] - '0';
-        }
-
-        if (vmem <= 256)
-        {
-            vid_memory = vmem & ~1;
-        }
-    }
-    if ((tok = find_token(cmdline, "checksum_rom")))
-    {
-        recalc_checksum = 1;
-    }
-    if ((tok = find_token(cmdline, "copy_rom=")))
-    {
-        tok += 9;
-        int c = 0;
-
-        for (int i = 0; i < 4; i++)
-        {
-            if (tok[i] < '0' || tok[i] > '9')
-                break;
-
-            c = c * 10 + tok[i] - '0';
-        }
-
-        switch (c)
-        {
-            case 256:
-                rom_copy = 256;
-                break;
-            case 512:
-                rom_copy = 512;
-                break;
-            case 1024:
-                rom_copy = 1024;
-                break;
-            case 2048:
-                rom_copy = 2048;
-                break;
-            default:
-                break;
-        }
-    }
-#endif
-}
 
 void boot(void *dtree)
 {
@@ -839,294 +565,7 @@ void boot(void *dtree)
     /* Parse device tree */
     dt_parse((void*)dtree);
 
-    e = dt_find_node("/chosen");
-    if (e)
-    {
-        of_property_t *prop = dt_find_property(e, "bootargs");
-        if (prop)
-        {
-            parse_cmdline(prop->op_value);
-        }
-    }
-
-    /* If /emu68 node is not existing yet, create it now, otherwise it was there loaded from overlay */
-    if ((e = dt_find_node("/emu68")) == NULL)
-    {
-        e = dt_make_node("emu68");
-        dt_add_node(NULL, e);
-    }
-    else
-    {
-        /* If /emu68 has args property, parse it as if was a cmdline */
-        of_property_t *prop = dt_find_property(e, "args");
-        if (prop)
-        {
-            parse_cmdline(prop->op_value);
-        }
-    }
-    dt_add_property(e, "idstring", &_verstring_object, strlen(_verstring_object) + 1);
-    dt_add_property(e, "version", _vernumber_object, sizeof(_vernumber_object));
-    dt_add_property(e, "git-hash", GIT_SHA, strlen(GIT_SHA) + 1);
-    dt_add_property(e, "support", supporters, supporters_size);
-
-    if (!dt_find_property(e, "logo-color"))
-    {
-        uint32_t color = 0;
-        dt_add_property(e, "logo-color", &color, 4);
-    }
-
-    if (ppc_enable) {
-        if (!dt_find_property(e, "ppc-enable"))
-        {
-            dt_add_property(e, "ppc-enable", NULL, 0);
-        }
-    }
-
-    if ((p = dt_find_property(e, "m68k-jit-size")) == NULL)
-    {
-        uint32_t size = KERNEL_JIT_PAGES * 2;
-        dt_add_property(e, "m68k-jit-size", &size, 4);
-    }
-
-    if ((p = dt_find_property(e, "ppc-jit-size")) == NULL)
-    {
-        uint32_t size = KERNEL_JIT_PAGES * 2;
-        dt_add_property(e, "ppc-jit-size", &size, 4);
-    }
-
-    int is_bcm2711 = !!dt_find_node("/scb");
-
-    /* If /emu68/brcm-emmc does not exist yet (was not loaded from overlay) create it now with sane defaults */
-    if ((e = dt_find_node("/emu68/brcm-emmc")) == NULL)
-    {
-        e = dt_make_node("brcm-emmc");
-        dt_add_node(dt_find_node("/emu68"), e);
-
-        uint32_t speed = 50;
-        uint32_t access = 1;
-        uint32_t verbose = 0;
-
-        /* If not injected by user, make brcm-emmc enabled on bcm2711 (Pi4, CM4, Pi400), disabled otherwise */
-        if (is_bcm2711)
-        {
-            dt_add_property(e, "status", "okay", 5);
-        }
-        else
-        {
-            dt_add_property(e, "status", "disabled", 9);
-        }
-        
-        dt_add_property(e, "hs-clock-mhz", &speed, 4);
-        dt_add_property(e, "whole-drive-access", &access, 4);
-        dt_add_property(e, "verbose", &verbose, 4);
-    }
-
-    /* If /emu68/brcm-sdhc does not exist yet (was not loaded from overlay) create it now with sane defaults */
-    if ((e = dt_find_node("/emu68/brcm-sdhc")) == NULL)
-    {
-        e = dt_make_node("brcm-sdhc");
-        dt_add_node(dt_find_node("/emu68"), e);
-
-        uint32_t speed = 50;
-        uint32_t access = 1;
-        uint32_t verbose = 0;
-
-        /* If not injected by user, make brcm-sdhc disabled on bcm2711 (Pi4, CM4, Pi400), enabled otherwise */
-        if (!is_bcm2711)
-        {
-            dt_add_property(e, "status", "okay", 5);
-        }
-        else
-        {
-            dt_add_property(e, "status", "disabled", 9);
-        }
-
-        dt_add_property(e, "hs-clock-mhz", &speed, 4);
-        dt_add_property(e, "whole-drive-access", &access, 4);
-        dt_add_property(e, "verbose", &verbose, 4);
-    }
-
-    /* Verify the unicam buffer has necessary size */
-    if ((e = dt_find_node("/emu68/unicam")) != NULL)
-    {
-        of_property_t *sz = dt_find_property(e, "size");
-        of_property_t *bp = dt_find_property(e, "bpp");
-        uint32_t bpp = *(uint32_t *)bp->op_value;
-        uint32_t val = *(uint32_t *)sz->op_value;
-        uint32_t w = (val >> 16) & 0xffff;
-        uint32_t h = val & 0xffff;
-        
-        /* Necessary size is width * height * depth, doubled, incase unicam fires DMA at wrong address */
-        uint32_t necessary_size = ((bpp * w * h * 2) + 7) / 8;
-
-        /* Roundup size to multiple of 2MB */
-        necessary_size = (necessary_size + 2 * 1024 * 1024) & ~(2 * 1024 * 1024 - 1);
-
-        if (unicam_size < necessary_size)
-            unicam_size = necessary_size;
-    }
-
-    /* Check /emu68/defaults node. If not yet set (through overlay), create it now */
-    if ((e = dt_find_node("/emu68/defaults")) == NULL)
-    {
-        e = dt_make_node("defaults");
-        dt_add_node(dt_find_node("/emu68"), e);
-    }
-
-    /* Fill in either compile time defaults or overriden parameters */
-    if ((p = dt_find_property(e, "insn-count")) == NULL)
-    {
-        dt_add_property(e, "insn-count", &emu68_icnt, 4);
-    }
-    else
-    {
-        /* If value stored is 0xffffffff (uninitialized), put there emu68_icnt, whether it is changed or not */
-        if (*(uint32_t *)p->op_value == 0xffffffff)
-            *(uint32_t *)p->op_value = emu68_icnt;
-    }
-
-    if ((p = dt_find_property(e, "ccr-scan-depth")) == NULL)
-    {
-        dt_add_property(e, "ccr-scan-depth", &emu68_ccrd, 4);
-    }
-    else
-    {
-        /* If value stored is 0xffffffff (uninitialized), put there emu68_ccrd, whether it is changed or not */
-        if (*(uint32_t *)p->op_value == 0xffffffff)
-            *(uint32_t *)p->op_value = emu68_ccrd;
-    }
-    if ((p = dt_find_property(e, "branch-inline-distance")) == NULL)
-    {
-        dt_add_property(e, "branch-inline-distance", &emu68_irng, 4);
-    }
-    else
-    {
-        /* If value stored is 0xffffffff (uninitialized), put there emu68_ccrd, whether it is changed or not */
-        if (*(uint32_t *)p->op_value == 0xffffffff)
-            *(uint32_t *)p->op_value = emu68_irng;
-    }
-
-    if ((p = dt_find_property(e, "chip-slowdown-distance")) == NULL)
-    {
-        dt_add_property(e, "chip-slowdown-distance", &cs_dist, 4);
-    }
-    else
-    {
-        /* If value stored is 0xffffffff (uninitialized), put there emu68_ccrd, whether it is changed or not */
-        if (*(uint32_t *)p->op_value == 0xffffffff)
-            *(uint32_t *)p->op_value = cs_dist;
-    }
-#ifdef PISTORM_ANY_MODEL
-    if (blitwait && dt_find_property(e, "blitter-wait") == NULL)
-    {
-        dt_add_property(e, "blitter-wait", NULL, 0);
-    }
-
-    if (dbf_slowdown && dt_find_property(e, "dbf-slowdown") == NULL)
-    {
-        dt_add_property(e, "dbf-slowdown", NULL, 0);
-    }
-
-    if (fast_page0 && dt_find_property(e, "fast-page-zero") == NULL)
-    {
-        dt_add_property(e, "fast-page-zero", NULL, 0);
-    }
-
-    if (chip_slowdown && dt_find_property(e, "chip-slowdown") == NULL)
-    {
-        dt_add_property(e, "chip-slowdown", NULL, 0);
-    }
-
-    of_node_t *diag = dt_find_node("/emu68/diag");
-    if (diag == NULL)
-    {
-        diag = dt_make_node("diag");
-        dt_add_node(dt_find_node("/emu68"), diag);
-    }
-
-    if (buptest)
-    {
-        of_node_t *bup = dt_find_node("/emu68/diag/buptest");
-        if (bup == NULL)
-        {
-            bup = dt_make_node("buptest");
-            dt_add_node(diag, bup);
-        }
-
-        if ((p = dt_find_property(bup, "status")) == NULL)
-        {
-            dt_add_property(bup, "status", "okay", 5);
-        }
-        else
-        {
-            tlsf_free(tlsf, p->op_value);
-            p->op_value = tlsf_malloc(tlsf, 5);
-            p->op_length = 5;
-            memcpy(p->op_value, "okay", 5);
-        }
-
-        if ((p = dt_find_property(bup, "size")) == NULL)
-        {
-            uint32_t sz = buptest * 1024;
-            dt_add_property(bup, "size", &sz, 4);
-        }
-        else
-        {
-            *(uint32_t *)p->op_value = buptest * 1024;
-        }
-
-        if ((p = dt_find_property(bup, "iterations")) == NULL)
-        {
-            dt_add_property(bup, "iterations", &bupiter, 4);
-        }
-        else
-        {
-            *(uint32_t *)p->op_value = bupiter;
-        }
-    }
-
-    if (membench)
-    {
-        of_node_t *mem = dt_find_node("/emu68/diag/membench");
-        if (mem == NULL)
-        {
-            mem = dt_make_node("membench");
-            dt_add_node(diag, mem);
-        }
-
-        if ((p = dt_find_property(mem, "status")) == NULL)
-        {
-            dt_add_property(mem, "status", "okay", 5);
-        }
-        else
-        {
-            tlsf_free(tlsf, p->op_value);
-            p->op_value = tlsf_malloc(tlsf, 5);
-            p->op_length = 5;
-            memcpy(p->op_value, "okay", 5);
-        }
-
-        if ((p = dt_find_property(mem, "size")) == NULL)
-        {
-            uint32_t sz = membench * 1024;
-            dt_add_property(mem, "size", &sz, 4);
-        }
-        else
-        {
-            *(uint32_t *)p->op_value = membench * 1024;
-        }
-
-        if ((p = dt_find_property(mem, "base")) == NULL)
-        {
-            uint32_t sz = 0;
-            dt_add_property(mem, "base", &sz, 4);
-        }
-        else
-        {
-            *(uint32_t *)p->op_value = 0;
-        }
-    }
-#endif
+    configureEmu68();
 
     /*
         At this place we have local memory manager but no MMU set up yet. 
@@ -1152,6 +591,14 @@ void boot(void *dtree)
             DuffCopy(initramfs_loc, (void*)(0xffffff9000000000 + (uintptr_t)image_start), (initramfs_size + 3)/ 4);
         }
     }
+
+#ifndef PISTORM_ANY_MODEL
+    const char* module_error = preserveStandaloneModules(0xffffff9000000000ULL);
+    if (module_error) {
+        kprintf("[BOOT] %s\n", module_error);
+        for (;;) { cpu_wait(); }
+    }
+#endif
 
     /* Prepare MMU */
     mmu_init();
@@ -1583,106 +1030,11 @@ void boot(void *dtree)
 #ifndef PISTORM_ANY_MODEL
     if (initramfs_loc != NULL && initramfs_size != 0)
     {
-        void *image_start, *image_end;
-        void *fdt = (void*)(top_of_ram - ((dt_total_size() + 4095) & ~4095));
-        memcpy(fdt, dt_fdt_base(), dt_total_size());
-        top_of_ram -= (dt_total_size() + 4095) & ~4095;
+        void *fdt;
 
         if (initramfs_loc)
         {
-            image_start = initramfs_loc;
-            image_end = (void*)((intptr_t)initramfs_loc + initramfs_size);
-            uint32_t magic = BE32(*(uint32_t*)image_start);
-            void *ptr = NULL;
-
-            if (magic == 0x3f3)
-            {
-                kprintf("[BOOT] Loading HUNK executable from %p-%p\n", image_start, image_end);
-                int sz = GetHunkFileSize(image_start);
-                top_of_ram -= sz;
-                top_of_ram &= ~0x1fffff;
-                top_of_ram -= 8;
-
-                void *hunks = LoadHunkFile(image_start, (void*)top_of_ram, NULL);
-                (void)hunks;
-                ptr = (void *)((intptr_t)hunks + 4);
-            }
-            else if (magic == 0x7f454c46)
-            {
-                uint32_t rw, ro;
-                if (GetElfSize(image_start, &rw, &ro))
-                {
-                    rw = (rw + 4095) & ~4095;
-                    ro = (ro + 4095) & ~4095;
-
-                    top_of_ram -= rw + ro;
-                    top_of_ram &= ~0x1fffff;
-
-                    kprintf("[BOOT] Loading ELF executable from %p-%p to %p\n", image_start, image_end, top_of_ram);
-                    ptr = LoadELFFile(image_start, (void*)top_of_ram);
-                }
-            }
-
-            /* Fixup local device tree to exclude memory regions which souldn't be there */
-            e = dt_find_node("/memory");
-            of_property_t *p = dt_find_property(e, "reg");
-            /* Range starts at the copied device tree */
-            uint32_t *range = (uint32_t *)((uintptr_t)fdt + ((uintptr_t)p->op_value - (uintptr_t)dt_fdt_base()));
-            int size_cells = dt_get_property_value_u32(e, "#size-cells", 1, TRUE);
-            int address_cells = dt_get_property_value_u32(e, "#address-cells", 1, TRUE);
-            int block_size = (size_cells + address_cells);
-            int block_count = p->op_length / (4 * block_size);
-
-            kprintf("[BOOT] Adjusting memory blocks\n");
-            for (int b = 0; b < block_count; b++)
-            {
-                uintptr_t base = 0;
-                uintptr_t size = 0;
-
-                for (int j=0; j < address_cells; j++)
-                {
-                    base = (base << 32) | range[b * block_size + j];
-                }
-                for (int j=0; j < size_cells; j++)
-                {
-                    size = (size << 32) | range[b * block_size + address_cells + j];
-                }
-
-                kprintf("[BOOT]   %p - %p ", base, base + size - 1);
-
-                if (base + size < top_of_ram)
-                {
-                    kprintf("OK\n");
-                }
-                else if (base < top_of_ram)
-                {
-                    if (base + size <= top_of_ram)
-                    {
-                        kprintf("OK\n");
-                    }
-                    else
-                    {
-                        size = top_of_ram - base;
-                        kprintf("Trimming to %p - %p\n", base, base + size - 1);
-
-                        for (int j=size_cells-1; j >= 0; j--)
-                        {
-                            range[b * block_size + address_cells + j] = size;
-                            size >>= 32;
-                        }
-                    }
-                }
-                else
-                {
-                    kprintf("Out of range. Removing\n");
-                    for (int j=0; j < size_cells + address_cells; j++)
-                    {
-                        range[b*block_size + j] = 0;
-                    }
-                }
-            }
-
-            tlsf_free(tlsf, initramfs_loc);
+            void *ptr = loadStandaloneImage(initramfs_loc, initramfs_size, &top_of_ram, &fdt);
 
             if (ptr) {
                 if (GetELFMachine() == 20) {
@@ -2010,84 +1362,6 @@ void M68K_SaveContext(struct M68KState *ctx)
     __asm__ volatile("mov w1, "REG_ISP_ASM"; str w1, %0"::"m"(ctx->ISP):"x1");
 }
 
-void M68K_PrintContext(struct M68KState *m68k)
-{
-    kprintf("[JIT] M68K Context:\n[JIT] ");
-
-    for (int i=0; i < 8; i++) {
-        if (i==4)
-            kprintf("\n[JIT] ");
-        kprintf("    D%d = 0x%08x", i, BE32(m68k->D[i].u32));
-    }
-    kprintf("\n[JIT] ");
-
-    for (int i=0; i < 8; i++) {
-        if (i==4)
-            kprintf("\n[JIT] ");
-        kprintf("    A%d = 0x%08x", i, BE32(m68k->A[i].u32));
-    }
-    kprintf("\n[JIT] ");
-
-    kprintf("    PC = 0x%08x    SR = ", BE32((int)m68k->PC));
-    uint16_t sr = BE16(m68k->SR);
-    
-    kprintf("T%d|", sr >> 14);
-    
-    if (sr & SR_S)
-        kprintf("S");
-    else
-        kprintf(".");
-    
-    if (sr & SR_M)
-        kprintf("M|");
-    else
-        kprintf(".|");
-    
-    kprintf("IPM%d|", (sr >> 8) & 7);
-
-    if (sr & SR_X)
-        kprintf("X");
-    else
-        kprintf(".");
-
-    if (sr & SR_N)
-        kprintf("N");
-    else
-        kprintf(".");
-
-    if (sr & SR_Z)
-        kprintf("Z");
-    else
-        kprintf(".");
-
-    if (sr & SR_V)
-        kprintf("V");
-    else
-        kprintf(".");
-
-    if (sr & SR_C)
-        kprintf("C");
-    else
-        kprintf(".");
-
-    kprintf("\n[JIT]     CACR=0x%08x    VBR= 0x%08x", BE32(m68k->CACR), BE32(m68k->VBR));
-    kprintf("\n[JIT]     USP= 0x%08x    MSP= 0x%08x    ISP= 0x%08x\n[JIT] ", BE32(m68k->USP.u32), BE32(m68k->MSP.u32), BE32(m68k->ISP.u32));
-
-    for (int i=0; i < 8; i++) {
-        union {
-            double d;
-            uint64_t u64;
-            uint32_t u[2];
-        } u;
-        if ((i != 0) && ((i & 1) == 0))
-            kprintf("\n[JIT] ");
-        u.u64 = m68k->FP[i].u64;
-        kprintf("    FP%d = %08x%08x (%f)", i, u.u[0], u.u[1], u.d);
-    }
-    kprintf("\n[JIT] ");
-
-    kprintf("    FPSR=0x%08x    FPIAR=0x%08x   FPCR=0x%04x\n", BE32(m68k->FPSR), BE32(m68k->FPIAR), BE32(m68k->FPCR));
-}
 /*
 uint16_t *framebuffer __attribute__((weak)) = NULL;
 uint32_t pitch  __attribute__((weak))= 0;
@@ -2153,98 +1427,10 @@ void M68K_StartEmu(void *addr, void *fdt)
 
     M68K_InitializeCache();
 
-    bzero(&__m68k, sizeof(__m68k));
-    //bzero((void *)4, 1020);
-
-    extern uint32_t EPOCH;
-
-    EPOCH = 0;
-    
-    __m68k_state = &__m68k;
-
-    //*(uint32_t*)4 = 0;
-
-    for (int fp=0; fp < 8; fp++) {
-        __m68k.FP[fp].u64 = 0x7fffffffffffffffULL;
-    }
-
 #ifdef PISTORM_ANY_MODEL
-    (void)fdt;
-    
     __asm__ volatile("mov %0, #0":"=r"(addr));
-
-    __m68k.ISP.u32 = BE32(*((uint32_t*)addr));
-    __m68k.PC = BE32(*((uint32_t*)addr+1));
-    __m68k.SR = BE16(SR_S | SR_IPL);
-    __m68k.FPCR = 0;
-    __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
-    __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
-    __m68k.JIT_UNIT_COUNT = 0;
-    __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-    __m68k.JIT_CONTROL = EMU68_WEAK_CFLUSH ? JCCF_SOFT : 0;
-    __m68k.JIT_CONTROL |= (emu68_icnt & JCCB_INSN_DEPTH_MASK) << JCCB_INSN_DEPTH;
-    __m68k.JIT_CONTROL |= (emu68_irng & JCCB_INLINE_RANGE_MASK) << JCCB_INLINE_RANGE;
-    __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
-    __m68k.JIT_CONTROL2 = chip_slowdown ? JC2F_CHIP_SLOWDOWN : 0;
-    __m68k.JIT_CONTROL2 |= dbf_slowdown ? JC2F_DBF_SLOWDOWN : 0;
-    __m68k.JIT_CONTROL2 |= (emu68_ccrd  << JC2B_CCR_SCAN_DEPTH); 
-    __m68k.JIT_CONTROL2 |= ((cs_dist - 1) << JC2B_CHIP_SLOWDOWN_RATIO);
-    __m68k.JIT_CONTROL2 |= blitwait ? JC2F_BLITWAIT : 0;
-#else
-    __m68k.D[0].u32 = BE32((uint32_t)pitch);
-    __m68k.D[1].u32 = BE32((uint32_t)fb_width);
-    __m68k.D[2].u32 = BE32((uint32_t)fb_height);
-    __m68k.A[0].u32 = BE32((uint32_t)(intptr_t)framebuffer);
-
-    __m68k.A[6].u32 = BE32((intptr_t)fdt);
-    __m68k.ISP.u32 = BE32(((intptr_t)addr - 4096)& 0xfffff000);
-    __m68k.PC = BE32((intptr_t)addr);
-    __m68k.ISP.u32 = BE32(BE32(__m68k.ISP.u32) - 4);
-    __m68k.SR = BE16(SR_S | SR_IPL);
-    __m68k.FPCR = 0;
-    __m68k.JIT_CACHE_TOTAL = tlsf_get_total_size(jit_tlsf);
-    __m68k.JIT_CACHE_FREE = tlsf_get_free_size(jit_tlsf);
-    __m68k.JIT_UNIT_COUNT = 0;
-    __m68k.JIT_SOFTFLUSH_THRESH = EMU68_WEAK_CFLUSH_LIMIT;
-    __m68k.JIT_CONTROL = EMU68_WEAK_CFLUSH ? JCCF_SOFT : 0;
-    __m68k.JIT_CONTROL |= (emu68_icnt & JCCB_INSN_DEPTH_MASK) << JCCB_INSN_DEPTH;
-    __m68k.JIT_CONTROL |= (emu68_irng & JCCB_INLINE_RANGE_MASK) << JCCB_INLINE_RANGE;
-    __m68k.JIT_CONTROL |= (EMU68_MAX_LOOP_COUNT & JCCB_LOOP_COUNT_MASK) << JCCB_LOOP_COUNT;
-    __m68k.JIT_CONTROL2 = (emu68_ccrd << JC2B_CCR_SCAN_DEPTH);
-    *(uint32_t *)(intptr_t)(BE32(__m68k.ISP.u32)) = 0;
 #endif
-    of_node_t *node = dt_find_node("/chosen");
-    if (node)
-    {
-        of_property_t * prop = dt_find_property(node, "bootargs");
-        if (prop)
-        {
-            if (strstr(prop->op_value, "enable_cache"))
-                __m68k.CACR = BE32(0x80008000);
-
-#ifdef PISTORM_ANY_MODEL
-            if (strstr(prop->op_value, "enable_c0_slow"))
-                mmu_map(0xC00000, 0xC00000, 524288, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-            if (strstr(prop->op_value, "enable_c8_slow"))
-                mmu_map(0xC80000, 0xC80000, 524288, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-            if (strstr(prop->op_value, "enable_d0_slow"))
-                mmu_map(0xd00000, 0xd00000, 524288, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
-
-            extern uint32_t swap_df0_with_dfx;
-            extern uint32_t move_slow_to_chip;
-
-            if (strstr(prop->op_value, "swap_df0_with_df1"))
-                swap_df0_with_dfx = 1;
-            if (strstr(prop->op_value, "swap_df0_with_df2"))
-                swap_df0_with_dfx = 2;
-            if (strstr(prop->op_value, "swap_df0_with_df3"))
-                swap_df0_with_dfx = 3;
-
-            if (strstr(prop->op_value, "move_slow_to_chip"))
-                move_slow_to_chip = 1;
-#endif
-        }       
-    }
+    M68K_InitContext(&__m68k, addr, fdt);
 
     kprintf("[JIT]\n");
     M68K_PrintContext(&__m68k);

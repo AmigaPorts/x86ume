@@ -1,0 +1,689 @@
+/*
+    Copyright © 2019-2025 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+#define restrict __restrict__
+
+#include <emu68/ReturnStack>
+
+#include "PPC.h"
+#include "config.h"
+#include "support.h"
+#include "tlsf.h"
+#include "cache.h"
+#include "disasm.h"
+#include "emu68/x86_64/PPC_ExitBlock.hpp"
+#include "emu68/pc/timer.h"
+
+namespace Emu68::PPC {
+extern ReturnStack return_stack;
+}
+
+namespace Emu68::PPC::Emit {
+
+using namespace Emu68::X86_64;
+static constexpr Register PC = PPCTranslatorContext::NATIVE_PC;
+
+static Register nativeRegister(const GPR& reg)
+{
+    return static_cast<Register>(reg.get());
+}
+
+// Capture the alternate path with the mappings at the branch. Append its
+// bytes after the main path for the existing exit-block collector to move.
+class BranchExit {
+    PPCTranslatorContext* tc;
+    PPCTranslatorContext::PendingExit pending;
+    uint8_t* start;
+    size_t before;
+    uint8_t* code = nullptr;
+    size_t size = 0;
+
+public:
+    BranchExit(PPCTranslatorContext* context, const PPCTranslatorContext::PendingExit& branches)
+        : tc(context), pending(branches), start(tc->save()), before(tc->native().instructionCount())
+    {
+        if (tc->pending_exit.branch_count) { tc->native().invalidate(); }
+    }
+
+    void finish()
+    {
+        size = tc->tc_CodePtr - start;
+        pending.instruction_count = tc->native().instructionCount() - before;
+        if (tc->good()) {
+            code = new uint8_t[size];
+            for (size_t i = 0; i < size; ++i) { code[i] = start[i]; }
+        }
+        tc->restore();
+    }
+
+    ~BranchExit()
+    {
+        if (code) {
+            auto& e = tc->native();
+            pending.start = e.size();
+            e.append(code, size, pending.instruction_count);
+            pending.end = e.size();
+            tc->pending_exit = pending;
+            delete[] code;
+        }
+    }
+};
+
+static void checkInlineDistance(PPCTranslatorContext* tc, uint32_t* old_pc)
+{
+    uint32_t limit = (BE32(GET_HOST_CTX()->JIT_CONTROL) >> JCCB_INLINE_RANGE) & JCCB_INLINE_RANGE_MASK;
+    intptr_t distance = intptr_t(tc->getPC()) - intptr_t(old_pc);
+    if (distance > intptr_t(limit) || distance < -intptr_t(limit)) { tc->emitStop(); }
+}
+
+static void directTarget(PPCTranslatorContext* tc, bool absolute, int32_t offset, int8_t pc_offset)
+{
+    if (absolute) { tc->native().mov32(PC, uint32_t(offset)); }
+    else { tc->emitAddImmediate(PC, int32_t(uint32_t(offset) + uint32_t(pc_offset) - 4)); }
+}
+
+static void registerTarget(PPCTranslatorContext* tc, Register target, Register link, int8_t pc_offset)
+{
+    auto& e = tc->native();
+    if (target == link) {
+        GPR temporary = GPR::allocate();
+        Register address = nativeRegister(temporary);
+        e.mov32(address, target);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, address, ~3u);
+        e.address(Width::LONG, link, Address(PC, pc_offset));
+        e.mov32(PC, address);
+    } else {
+        if (link != NO_REGISTER) { e.address(Width::LONG, link, Address(PC, pc_offset)); }
+        e.mov32(PC, target);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, PC, ~3u);
+    }
+}
+
+// Emit exits for the path opposite the original branch prediction. For a
+// combined CR/CTR test, short circuit instead of constructing a host boolean.
+static PPCTranslatorContext::PendingExit branchCondition(PPCTranslatorContext* tc, uint8_t bo,
+    uint8_t bi, bool predicted)
+{
+    PPCTranslatorContext::PendingExit result;
+    bool decrement = !(bo & 4), test_cr = !(bo & 16);
+    Register ctr = decrement ? nativeRegister(tc->mapGPRForReadAndWrite(CTRn)) : NO_REGISTER;
+    Register cr = test_cr ? nativeRegister(tc->mapGPRForRead(CRn)) : NO_REGISTER;
+    Condition ctr_success = bo & 2 ? EQUAL : NOT_EQUAL;
+    Condition cr_success = bo & 8 ? BELOW : ABOVE_EQUAL;
+    auto& e = tc->native();
+    Fixup skip{};
+    if (decrement) {
+        e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, ctr, 1);
+        if (!predicted && test_cr) { skip = e.jump(Condition(ctr_success ^ 1)); }
+        else { result.branches[result.branch_count++] = e.jump(predicted ? Condition(ctr_success ^ 1) : ctr_success); }
+    }
+    if (test_cr) {
+        e.bit(Bit::TEST, Width::LONG, cr, uint8_t(31 - bi));
+        result.branches[result.branch_count++] = e.jump(predicted ? Condition(cr_success ^ 1) : cr_success);
+    }
+    if (!predicted && decrement && test_cr) { e.bind(skip, e.size()); }
+    return result;
+}
+
+int bx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    int32_t offset = int32_t(opcode << 6) >> 6;
+    offset &= ~3;
+    bool absolute = opcode & 2;
+    uint32_t* old_pc = tc->getPC();
+    int8_t pc_offset = 4;
+    tc->getOffsetPC(&pc_offset);
+    if (opcode & 1) {
+        return_stack.push(old_pc + 1);
+        Register link = nativeRegister(tc->mapGPRForWrite(LRn));
+        tc->native().address(Width::LONG, link, Address(PC, pc_offset));
+    }
+    tc->resetOffsetPC();
+    tc->setPC(absolute ? reinterpret_cast<uint32_t*>(uintptr_t(uint32_t(offset))) : old_pc + (offset >> 2));
+    directTarget(tc, absolute, offset, pc_offset);
+    checkInlineDistance(tc, old_pc);
+    if (tc->getPC() == old_pc) { tc->native().nop(); tc->emitBreak(); }
+    return 1;
+}
+
+int bcx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    int32_t offset = int16_t(opcode & 0xfffc);
+    bool absolute = opcode & 2;
+    uint8_t bo = (opcode >> 21) & 31;
+    uint8_t bi = (opcode >> 16) & 31;
+    bool predicted = bool(bo & 1) != (offset < 0);
+    uint32_t* old_pc = tc->getPC();
+    uint32_t target = absolute ? uint32_t(offset) : uint32_t(uintptr_t(old_pc)) + uint32_t(offset);
+    int8_t pc_offset = 4;
+    tc->getOffsetPC(&pc_offset);
+    if (opcode & 1) {
+        return_stack.push(old_pc + 1);
+        Register link = nativeRegister(tc->mapGPRForWrite(LRn));
+        tc->native().address(Width::LONG, link, Address(PC, pc_offset));
+    }
+    tc->resetOffsetPC();
+    if ((bo & 20) == 20) {
+        tc->setPC(absolute ? reinterpret_cast<uint32_t*>(uintptr_t(uint32_t(offset))) : old_pc + (offset >> 2));
+        directTarget(tc, absolute, offset, pc_offset);
+        checkInlineDistance(tc, old_pc);
+    } else {
+        auto branches = branchCondition(tc, bo, bi, predicted);
+        BranchExit exit(tc, branches);
+        if (predicted) { tc->emitAddImmediate(PC, pc_offset); }
+        else { directTarget(tc, absolute, offset, pc_offset); }
+        tc->emitLocalExit(1);
+        exit.finish();
+        if (predicted) { directTarget(tc, absolute, offset, pc_offset); }
+        else { tc->emitAddImmediate(PC, pc_offset); }
+        tc->setPC(predicted ? reinterpret_cast<uint32_t*>(uintptr_t(target)) : old_pc + 1);
+        checkInlineDistance(tc, old_pc);
+    }
+    return 1;
+}
+
+int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x0000f800) { return -1; }
+    uint8_t bo = (opcode >> 21) & 31;
+    uint8_t bi = (opcode >> 16) & 31;
+    bool update_lr = opcode & 1, predicted = bo & 1;
+    uint32_t* old_pc = tc->getPC();
+    bool success = false;
+    uint32_t* last_pc = return_stack.pop(&success);
+    int8_t pc_offset = 4;
+    if (update_lr || (bo & 20) != 20) { tc->getOffsetPC(&pc_offset); }
+    tc->resetOffsetPC();
+    Register target = nativeRegister(update_lr ? tc->mapGPRForReadAndWrite(LRn) : tc->mapGPRForRead(LRn));
+    Register link = update_lr ? target : NO_REGISTER;
+    if ((bo & 20) == 20) {
+        if (update_lr) { return_stack.push(old_pc + 1); }
+        registerTarget(tc, target, link, pc_offset);
+        if (success) { tc->setPC(last_pc); }
+        else { tc->emitStop(); }
+    } else {
+        return_stack.reset();
+        auto branches = branchCondition(tc, bo, bi, predicted);
+        BranchExit exit(tc, branches);
+        if (predicted) { tc->emitAddImmediate(PC, pc_offset); }
+        else { registerTarget(tc, target, link, pc_offset); }
+        tc->emitLocalExit(1);
+        exit.finish();
+        if (predicted) {
+            registerTarget(tc, target, link, pc_offset);
+            if (success) { tc->setPC(last_pc); }
+            else { tc->emitStop(); }
+        } else {
+            tc->emitAddImmediate(PC, pc_offset);
+            tc->setPC(old_pc + 1);
+        }
+        // Keep the original translation-time push: on the fallthrough path
+        // the original has advanced getPC() before constructing its exit.
+        if (update_lr) { return_stack.push(old_pc + (predicted ? 1 : 2)); }
+    }
+    return 1;
+}
+
+int bcctrx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if ((opcode & 0x0000f800) || ((opcode >> 21) & 20) != 20) { return -1; }
+    int8_t pc_offset = 4;
+    if (opcode & 1) { tc->getOffsetPC(&pc_offset); }
+    Register target = nativeRegister(tc->mapGPRForRead(CTRn));
+    Register link = opcode & 1 ? nativeRegister(tc->mapGPRForWrite(LRn)) : NO_REGISTER;
+    registerTarget(tc, target, link, pc_offset);
+    tc->resetOffsetPC();
+    tc->emitStop();
+    return 1;
+}
+
+static void alignConditionBits(PPCTranslatorContext* tc, Register value, unsigned source, unsigned dest)
+{
+    unsigned rotate = (dest - source) & 31;
+    if (rotate) { tc->native().shift(Shift::ROR, Width::LONG, value, rotate); }
+}
+
+static void insertConditionBits(PPCTranslatorContext* tc, Register cr, Register value, uint32_t mask)
+{
+    auto& e = tc->native();
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, mask);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~mask);
+    e.arithmetic(Arithmetic::OR, Width::LONG, cr, value);
+}
+
+enum class ConditionLogic { AND, ANDC, NAND, OR, ORC, NOR, XOR, EQV };
+
+static int conditionLogic(PPCTranslatorContext* tc, uint32_t opcode, ConditionLogic operation)
+{
+    if (opcode & 1) { return -1; }
+    unsigned dest = (opcode >> 21) & 31;
+    unsigned left = (opcode >> 16) & 31;
+    unsigned right = (opcode >> 11) & 31;
+    uint32_t mask = 1u << (31 - dest);
+    Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
+    auto& e = tc->native();
+    if (left == right) {
+        if (operation == ConditionLogic::EQV || operation == ConditionLogic::ORC) {
+            e.arithmeticImmediate(Arithmetic::OR, Width::LONG, cr, mask);
+        } else if (operation == ConditionLogic::XOR) {
+            e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~mask);
+        } else if (operation == ConditionLogic::NOR) {
+            // The original equal-source shortcut toggles the destination bit.
+            e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, cr, mask);
+        } else if (dest != left) {
+            GPR temporary = GPR::allocate();
+            Register value = nativeRegister(temporary);
+            e.mov32(value, cr);
+            alignConditionBits(tc, value, left, dest);
+            insertConditionBits(tc, cr, value, mask);
+        }
+    } else {
+        // NEG in the original ANDC/NAND paths leaves the selected low bit
+        // unchanged. Likewise its NOR and XOR paths both insert an OR bit.
+        bool conjunction = operation == ConditionLogic::AND || operation == ConditionLogic::ANDC ||
+            operation == ConditionLogic::NAND;
+        bool equivalence = operation == ConditionLogic::EQV;
+        bool complement_right = operation == ConditionLogic::ORC;
+        Arithmetic combine = conjunction ? Arithmetic::AND : equivalence ? Arithmetic::XOR : Arithmetic::OR;
+        GPR temporary = GPR::allocate();
+        Register value = nativeRegister(temporary);
+        e.mov32(value, cr);
+        if (dest == left || dest == right) {
+            unsigned source = dest == left ? right : left;
+            alignConditionBits(tc, value, source, dest);
+            if (equivalence || (complement_right && dest == left)) { e.complement(Width::LONG, value); }
+            e.arithmeticImmediate(conjunction ? Arithmetic::OR : Arithmetic::AND, Width::LONG, value,
+                conjunction ? ~mask : mask);
+            if (complement_right && dest == right) { e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, cr, mask); }
+            e.arithmetic(combine, Width::LONG, cr, value);
+        } else {
+            if (complement_right) {
+                e.complement(Width::LONG, value);
+                alignConditionBits(tc, value, right, left);
+                e.arithmetic(Arithmetic::OR, Width::LONG, value, cr);
+                alignConditionBits(tc, value, left, dest);
+            } else {
+                alignConditionBits(tc, value, left, right);
+                e.arithmetic(combine, Width::LONG, value, cr);
+                if (equivalence) { e.complement(Width::LONG, value); }
+                alignConditionBits(tc, value, right, dest);
+            }
+            insertConditionBits(tc, cr, value, mask);
+        }
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int crand(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::AND);
+}
+
+int crandc(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::ANDC);
+}
+
+int crnand(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::NAND);
+}
+
+int cror(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::OR);
+}
+
+int crorc(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::ORC);
+}
+
+int crnor(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::NOR);
+}
+
+int crxor(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::XOR);
+}
+
+int creqv(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return conditionLogic(tc, opcode, ConditionLogic::EQV);
+}
+
+int mcrf(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x63f801) { return -1; }
+    unsigned dest = (opcode >> 23) & 7;
+    unsigned source = (opcode >> 18) & 7;
+    if (dest != source) {
+        Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
+        GPR temporary = GPR::allocate();
+        Register value = nativeRegister(temporary);
+        tc->native().mov32(value, cr);
+        alignConditionBits(tc, value, source * 4, dest * 4);
+        insertConditionBits(tc, cr, value, 15u << (4 * (7 - dest)));
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int mfcr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x001ff801) { return -1; }
+    Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    GPR cr = tc->tryGetGPR(CRn);
+    if (cr.isValid()) { tc->native().mov32(dest, nativeRegister(cr)); }
+    else {
+        tc->native().load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, CR));
+        tc->native().swap32(dest);
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int mcrxr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x007ff801) { return -1; }
+    unsigned field = (opcode >> 23) & 7;
+    Register xer = nativeRegister(tc->mapGPRForReadAndWrite(XERn));
+    Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
+    GPR temporary = GPR::allocate();
+    Register value = nativeRegister(temporary);
+    tc->native().mov32(value, xer);
+    if (field) { tc->native().shiftRight32(value, field * 4); }
+    insertConditionBits(tc, cr, value, 15u << (4 * (7 - field)));
+    tc->native().arithmeticImmediate(Arithmetic::AND, Width::LONG, xer, 0x0fffffff);
+    tc->advancePC(4);
+    return 1;
+}
+
+int subfex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    unsigned dest = (opcode >> 21) & 31;
+    if ((opcode & 0x401) || dest != ((opcode >> 16) & 31) || dest != ((opcode >> 11) & 31)) { return -1; }
+    // Preserve the original's only implemented form: rD = CA ? 0 : -1.
+    Register xer = nativeRegister(tc->mapGPRForRead(XERn));
+    Register result = nativeRegister(tc->mapGPRForWrite(dest));
+    auto& e = tc->native();
+    e.mov32(result, UINT32_MAX);
+    e.bit(Bit::TEST, Width::LONG, xer, uint8_t(29));
+    e.arithmeticImmediate(Arithmetic::ADC, Width::LONG, result, 0);
+    tc->advancePC(4);
+    return 1;
+}
+
+} // namespace Emu68::PPC::Emit
+
+namespace Emu68::PPC {
+
+using namespace Emu68::X86_64;
+
+extern PPCTranslatorContext local_translator;
+extern PPCLocalState* local_state;
+extern TLSF jit_ppc;
+extern List<PPCTranslationUnit> ICache[EMU68_HASHSIZE];
+extern List<TranslationUnitLRU> LRU;
+extern uint32_t* ppc_entry_point;
+extern uint32_t* ppc_low;
+extern uint32_t* ppc_high;
+extern uint32_t debug_range_min, debug_range_max;
+extern "C" { extern int debug, disasm; }
+int EmitINSN(PPCTranslatorContext* tc);
+
+struct DisasmOut {
+    uint32_t* ppc;
+    size_t offset, size;
+    uint32_t count;
+};
+
+// One row per guest handler, the main epilogue and one alternate exit per handler.
+static DisasmOut disasm_items[2 * (JCCB_INSN_DEPTH_MASK + 1) + 1];
+
+static void recordExit(void* data, size_t offset, size_t size)
+{
+    auto** row = static_cast<DisasmOut**>(data);
+    *(*row)++ = {nullptr, offset, size, 0};
+}
+
+bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
+{
+    auto& e = native();
+    if (!good() || e.size() || tc_InsnCount || !states || !GET_HOST_CTX() || getTempAllocMask()) {
+        e.invalidate();
+        return false;
+    }
+    GPR::setContext(this);
+    FPR::setContext(this);
+    setPC(guest);
+    setPCStart(guest);
+    return_stack.reset();
+    result.low = guest;
+    result.high = guest + 4;
+    uint32_t control = BE32(GET_HOST_CTX()->JIT_CONTROL);
+    int loop_count = (control >> JCCB_LOOP_COUNT) & JCCB_LOOP_COUNT_MASK;
+    if (!loop_count) { loop_count = JCCB_LOOP_COUNT_MASK + 1; }
+    uint32_t depth = (control >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+    if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
+    uint32_t address = reinterpret_cast<uintptr_t>(guest);
+    bool in_range = address >= debug_range_min && address <= debug_range_max;
+    int debug_level = in_range ? debug : 0;
+    bool print_disasm = in_range && disasm;
+    DisasmOut* row = disasm_items;
+    if (debug_level) {
+        kprintf("[PPC] Creating new translation unit with hash %04x (PPC code @ %p)\n",
+            (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK, guest);
+    }
+    if (print_disasm) { disasm_open(); }
+    ExitBlockList exits(*this, tlsf);
+    uint32_t* last_rev_jump = reinterpret_cast<uint32_t*>(uintptr_t(UINT32_MAX));
+    int max_rev_jumps = 0;
+    bool inner_loop = false;
+    unsigned inner_loop_length = 0;
+    int inner_loop_limit = 0;
+
+    while (good() && !stop_translation && !soft_break && tc_InsnCount < depth) {
+        uint32_t* in_code = getPC();
+        size_t out_code = e.size();
+        if (tc_InsnCount && reinterpret_cast<uintptr_t>(in_code) <
+            reinterpret_cast<uintptr_t>(states[tc_InsnCount - 1].pls_PPCPtr)) {
+            int found = -1;
+            for (int i = tc_InsnCount - 1; i >= 0; --i) {
+                if (states[i].pls_PPCPtr == in_code) { found = i; break; }
+            }
+            if (found > 0 && tc_InsnCount - found - 1 > depth - tc_InsnCount) { break; }
+        }
+        putToLocalState(&states[tc_InsnCount]);
+        int consumed = EmitINSN(this);
+        if (!good()) { break; }
+        if (consumed < 1) { e.invalidate(); break; }
+        if (reinterpret_cast<uintptr_t>(getPC()) < reinterpret_cast<uintptr_t>(result.low)) {
+            result.low = getPC();
+        }
+        if (reinterpret_cast<uintptr_t>(getPC() + 4) > reinterpret_cast<uintptr_t>(result.high)) {
+            result.high = getPC() + 4;
+        }
+        tc_InsnCount += consumed;
+        endInstruction();
+        if (!exits.collect()) { break; }
+        if (print_disasm) { *row++ = {in_code, out_code, e.size() - out_code, uint32_t(consumed)}; }
+        if (reinterpret_cast<uintptr_t>(in_code) >= reinterpret_cast<uintptr_t>(getPC())) {
+            if (last_rev_jump == getPC()) {
+                if (--max_rev_jumps == 0) { break; }
+            } else {
+                last_rev_jump = getPC();
+                max_rev_jumps = loop_count;
+            }
+        }
+        if (!stop_translation && guest == getPC()) {
+            inner_loop = true;
+            if (!inner_loop_length) {
+                inner_loop_length = tc_InsnCount;
+                int capacity = depth / tc_InsnCount;
+                if (capacity > loop_count) { capacity = loop_count; }
+                if (capacity <= 1) { break; }
+                inner_loop_limit = capacity - 1;
+            } else if (--inner_loop_limit == 0) { break; }
+            if (soft_break) { break; }
+        }
+    }
+    if (!good()) {
+        if (print_disasm) { disasm_close(); }
+        return false;
+    }
+    if (inner_loop && tc_InsnCount == 1 && BE32(getPC()[0]) == 0x48000000) {
+        kprintf("[PPC] Replacing x86_64 NOP for the endless PPC loop\n");
+        // BX to itself emitted one trailing NOP. Poll INT64 with PAUSE between
+        // iterations, corresponding to the original WFE loop.
+        e.rewind({e.size() - 1, e.instructionCount() - 1});
+        e.pause();
+    }
+    size_t epilogue = e.size();
+    emitUnitExit(inner_loop);
+    size_t main_count = e.instructionCount();
+    if (print_disasm) { *row++ = {nullptr, epilogue, e.size() - epilogue, 0}; }
+    if (!exits.emit(print_disasm ? recordExit : nullptr, &row)) {
+        if (print_disasm) { disasm_close(); }
+        return false;
+    }
+    if (print_disasm) {
+        unsigned exit_number = 0;
+        for (auto* item = disasm_items; item != row; ++item) {
+            if (!item->ppc) {
+                if (!exit_number) { kprintf("[PPC] EXIT_DEF:\n"); }
+                else { kprintf("[PPC] EXIT_%03d:\n", exit_number); }
+                ++exit_number;
+            }
+            disasm_print_ppc(item->ppc, item->count, tc_CodeStart + item->offset, item->size, tc_CodeStart);
+        }
+        disasm_close();
+    }
+    if (debug_level) {
+        kprintf("[PPC] Translated %d PPC instructions to %d x86_64 instructions\n",
+            tc_InsnCount, static_cast<unsigned>(e.instructionCount()));
+        uint32_t mean = 100 * main_count / tc_InsnCount;
+        kprintf("[PPC] Mean x86_64 instructions per PPC instruction: %d.%02d\n", mean / 100, mean % 100);
+    }
+    return good();
+}
+
+PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
+{
+    auto* ctx = GET_HOST_CTX();
+    uint32_t address = reinterpret_cast<uintptr_t>(guest);
+    uint32_t hash = (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
+    int debug_level = address >= debug_range_min && address <= debug_range_max ? debug : 0;
+    if (debug_level > 2) {
+        kprintf("[PPC] GetTranslationUnit(%08x)\n[PPC] Hash: 0x%04x\n", address, hash);
+    }
+    uint64_t time_start = pcTimerCount();
+    ppc_entry_point = guest;
+    local_translator.reset(local_translator.tc_CodeStart, local_translator.native().capacity());
+    if (!local_translator.translate(guest, local_state)) { return nullptr; }
+    ppc_low = local_translator.result.low;
+    ppc_high = local_translator.result.high;
+    size_t line_length = local_translator.native().size();
+    size_t unit_length = (sizeof(PPCTranslationUnit) + line_length + 63) & ~size_t(63);
+    uint64_t time_end = pcTimerCount();
+    PPCTranslationUnit* unit;
+    do {
+        unit = static_cast<PPCTranslationUnit*>(jit_ppc.malloc_aligned(unit_length, 64));
+        ctx->JIT_CACHE_FREE = BE32(jit_ppc.free_size());
+        if (!unit) {
+            if (debug_level) {
+                kprintf("[PPC] Requested block was %d bytes long\n", static_cast<unsigned>(unit_length));
+            }
+            unsigned removed = 0;
+            for (; removed < 8; ++removed) {
+                auto* tail = LRU.remTail();
+                if (!tail) { break; }
+                auto* old = tail->unit;
+                old->remove();
+                if (debug_level) {
+                    kprintf("[PPC] Run out of cache. Removing least recently used cache line node @ %p\n", old);
+                }
+                jit_ppc.free(old);
+                ctx->JIT_UNIT_COUNT = BE32(BE32(ctx->JIT_UNIT_COUNT) - 1);
+            }
+            ctx->JIT_CACHE_FREE = BE32(jit_ppc.free_size());
+            ppc_last_pc = UINT32_MAX;
+            if (!removed) { return nullptr; }
+        }
+    } while (!unit);
+
+    unit->ptu_CompileTime = time_end - time_start;
+    unit->ptu_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode) |
+        UINT64_C(0x0000001000000000));
+    memcpy(unit->ptu_ARMCode, local_translator.tc_CodeStart, line_length);
+    arm_flush_cache(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode), line_length);
+    arm_icache_invalidate(reinterpret_cast<uintptr_t>(unit->ptu_ARMEntryPoint), line_length);
+    __builtin_prefetch(unit->ptu_ARMEntryPoint, 0, 3);
+    if (line_length > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->ptu_ARMEntryPoint) + 64, 0, 3); }
+    unit->ptu_PPCInsnCnt = local_translator.tc_InsnCount;
+    unit->ptu_ARMInsnCnt = local_translator.native().instructionCount();
+    unit->ptu_PPCAddress = address;
+    unit->ptu_PPCLow = reinterpret_cast<uintptr_t>(ppc_low);
+    unit->ptu_PPCHigh = reinterpret_cast<uintptr_t>(ppc_high);
+    unit->ptu_Fingerprint = cache_read_32(ICACHE, address) ^ cache_read_32(ICACHE, address + 4);
+    time_start = pcTimerCount();
+    unit->ptu_CRC32 = CalcCRC32(ppc_low, ppc_high);
+    unit->ptu_VerifyTime = pcTimerCount() - time_start;
+    unit->ptu_Epoch = GET_EPOCH();
+    unit->ptu_LRU.unit = unit;
+    LRU.addHead(&unit->ptu_LRU);
+    ICache[hash].addHead(unit);
+    ctx->JIT_UNIT_COUNT = BE32(BE32(ctx->JIT_UNIT_COUNT) + 1);
+    ctx->JIT_CACHE_MISS = BE32(BE32(ctx->JIT_CACHE_MISS) + 1);
+    if (debug_level) {
+        kprintf("[PPC] Block checksum: %08x, Fingerprint: %08x\n", unit->ptu_CRC32, unit->ptu_Fingerprint);
+        kprintf("[PPC] Compile time: %d, Verify time: %d\n", unit->ptu_CompileTime, unit->ptu_VerifyTime);
+        kprintf("[PPC] x86_64 code at %p\n-- x86_64 Code dump --\n", unit->ptu_ARMEntryPoint);
+        auto* bytes = reinterpret_cast<const uint8_t*>(unit->ptu_ARMCode);
+        for (size_t i = 0; i < line_length; ++i) {
+            if (i % 20 == 0) { kprintf("   "); }
+            kprintf(" %02x", bytes[i]);
+            if (i % 20 == 19) { kprintf("\n"); }
+        }
+        if (line_length % 20) { kprintf("\n"); }
+    }
+    return unit;
+}
+
+PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
+{
+    if (!unit) { return nullptr; }
+    if (unit->ptu_PPCAddress < 0xfff00000 || unit->ptu_PPCAddress >= 0xffff0000) {
+        uint32_t fingerprint = cache_read_32(ICACHE, unit->ptu_PPCAddress) ^
+            cache_read_32(ICACHE, unit->ptu_PPCAddress + 4);
+        uint32_t crc = 0;
+        if (fingerprint == unit->ptu_Fingerprint) {
+            crc = CalcCRC32(reinterpret_cast<void*>(uintptr_t(unit->ptu_PPCLow)),
+                reinterpret_cast<void*>(uintptr_t(unit->ptu_PPCHigh)));
+        }
+        if (fingerprint != unit->ptu_Fingerprint || crc != unit->ptu_CRC32) {
+            auto* ctx = GET_HOST_CTX();
+            unit->remove();
+            unit->ptu_LRU.remove();
+            jit_ppc.free(unit);
+            ctx->JIT_UNIT_COUNT = BE32(BE32(ctx->JIT_UNIT_COUNT) - 1);
+            ctx->JIT_CACHE_FREE = BE32(jit_ppc.free_size());
+            return nullptr;
+        }
+    }
+    unit->ptu_Epoch = GET_EPOCH();
+    unit->ptu_LRU.remove();
+    LRU.addHead(&unit->ptu_LRU);
+    return unit;
+}
+
+} // namespace Emu68::PPC
