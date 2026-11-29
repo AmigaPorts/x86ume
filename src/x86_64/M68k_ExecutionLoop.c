@@ -11,7 +11,6 @@
 #include "support.h"
 #include "config.h"
 #include "emu68/x86_64/M68k_Cache.h"
-#include "emu68/pc/amiga.h"
 
 extern struct M68KState* __m68k_state;
 extern struct List ICache[EMU68_HASHSIZE];
@@ -140,11 +139,6 @@ void MainLoop(void)
                 ctx->INTF.ARM_err = 0;
             } else if (ctx->INTF.ARM) { level = 6; }
             else if (ctx->INTF.PPC) { level = 2; }
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-            if (ctx->INTF.IPL > level) {
-                level = ctx->INTF.IPL;
-            }
-#endif
             // The original standalone GetIPLLevel returns zero. Physical
             // PiStorm bus sampling is not part of the Q35 platform.
             uint32_t sr = BE16(ctx->SR);
@@ -217,9 +211,7 @@ void M68kReportInterrupt(int irq)
 {
     struct M68KState* ctx = __m68k_state;
     if (irq == 1) {
-        if (!pcReportAmigaInterrupt(ctx)) {
-            ctx->INTF.ARM = 1;
-        }
+        ctx->INTF.ARM = 1;
     }
     else if (irq == 2) { ctx->INTF.ARM_err = 1; }
 }

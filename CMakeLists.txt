@@ -321,7 +321,6 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             src/pc/display.c
             src/pc/display_timing.c
             src/pc/display_tree.c
-            src/pc/display_boot.c
             src/pc/intc.c
             src/pc/io_apic.c
             src/pc/io_ports.c

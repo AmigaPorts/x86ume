@@ -38,9 +38,6 @@ void cpuSpuriousInterrupt(void);
 // Only the native arrival path may acknowledge a live device interrupt.
 void cpuEndInterrupt(void);
 
-// CPU-1 native UART service; install at PC_SERIAL_VECTOR before pcInitSerial.
-void cpuSerialInterrupt(void);
-
 #ifdef __cplusplus
 }
 #endif

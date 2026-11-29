@@ -20,9 +20,6 @@ const char* pcBuildRomInfo(struct PcRomInfo* info, const struct MemoryBlock* ban
         return "Invalid ROM memory map";
     }
     bzero(info, sizeof(*info));
-    info->magic = BE32(PC_ROM_INFO_MAGIC);
-    info->version = BE32(PC_ROM_INFO_VERSION);
-    info->size = BE32(sizeof(*info));
     uint64_t previous_end = 0;
     for (; banks->mb_Base || banks->mb_Size; ++banks) {
         uint64_t start = banks->mb_Base, size = banks->mb_Size;

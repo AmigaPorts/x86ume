@@ -98,22 +98,6 @@ uint64_t pcTimerNanoseconds(void)
     return (count / 1000000) * counter_period + ((count % 1000000) * counter_period) / 1000000;
 }
 
-int pcReadSystemTimer(uint64_t* value, unsigned size, uintptr_t address)
-{
-    uintptr_t offset = address - UINT32_C(0xf2003004);
-    if (!hpet_base || !value || (size != 1 && size != 2 && size != 4 && size != 8) ||
-        offset >= 8 || size > 8 - offset) {
-        return 0;
-    }
-    uint64_t count = pcTimerCount();
-    // HPET periods are in femtoseconds, at most 100000000. Splitting before
-    // multiplication keeps both products within 64 bits even at UINT64_MAX.
-    uint64_t microseconds = (count / 1000000000) * counter_period +
-        ((count % 1000000000) * counter_period) / 1000000000;
-    *value = (microseconds >> (8 * offset)) & (UINT64_MAX >> (64 - 8 * size));
-    return 1;
-}
-
 uint64_t pcTimerDelayTicks(uint32_t microseconds)
 {
     if (!microseconds) { return 0; }

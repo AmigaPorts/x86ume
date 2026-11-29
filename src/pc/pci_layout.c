@@ -4,9 +4,6 @@
 #include "emu68/pc/pci_host.h"
 #include "emu68/pc/memory.h"
 #include "emu68/pc/rom.h"
-#include "emu68/pc/display_boot.h"
-#include "emu68/pc/timer.h"
-#include "emu68/pc/serial.h"
 #include "emu68/pc/io_ports.h"
 #include "emu68/x86_64/mmu.h"
 #include "mmu.h"
@@ -37,10 +34,6 @@ static const struct {
 } reservations[] = {
     {0, 0x1000000},
     {0xff000000, 0x1000000},
-    {PC_ROM_INFO_ADDRESS, sizeof(struct PcRomInfo)},
-    {PC_BOOT_DISPLAY_ADDRESS, 4096},
-    {PC_SYSTEM_TIMER_BASE, 4096},
-    {PC_SERIAL_BASE, 4096},
     {PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE},
     {0xdeadb000, 4096},
 };

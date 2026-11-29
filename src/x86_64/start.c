@@ -25,7 +25,6 @@
 #include "cache.h"
 #include "spinlock.h"
 #include "intc.h"
-#include "emu68/pc/serial.h"
 #if defined(FORCE_ROM_BOOT) || defined(AMIGA_MEMORY_LAYOUT)
 #include "emu68/pc/rom.h"
 #endif
@@ -134,7 +133,6 @@ static void initCpuTables(unsigned cpu, uintptr_t stack)
     // Device sources remain masked until their owners install and enable a
     // route. The PPC decrementer uses the CPU-3 local timer entry.
     if (cpu == 3) { vectors[0x40].handler = ppcTimerInterrupt; }
-    if (cpu == 1) { vectors[PC_SERIAL_VECTOR].handler = cpuSerialInterrupt; }
     const char* error = cpuInitTables(&cpu_tables[cpu], vectors, stack,
         (uintptr_t)(nmi_stacks[cpu] + sizeof(nmi_stacks[cpu])),
         (uintptr_t)(fault_stacks[cpu] + sizeof(fault_stacks[cpu])));
@@ -161,26 +159,12 @@ void secondary_boot(void)
     if (error) { startupFailure(error); }
     kprintf("[BOOT] Started CPU%d\n", cpu_id);
 
-    of_node_t* e = NULL;
-    int async_log = 0;
-    if (cpu_id == 1) {
-        e = dt_find_node("/chosen");
-        if (e) {
-            of_property_t* prop = dt_find_property(e, "bootargs");
-            if (prop && strstr(prop->op_value, "async_log")) { async_log = 1; }
-        }
-    }
-    if (cpu_id == 1) {
-        error = pcInitSerial();
-        if (error) { startupFailure(error); }
-    }
     if (cpu_id == 3 && globals.ppc_enable) { InitPPC(); }
     // Idle roles also accept native device IRQs. The active PPC role enables
     // them in its execution loop after initializing its masked local timer.
     if (cpu_id != 3 || !globals.ppc_enable) { __asm__ volatile("sti" : : : "memory"); }
     __atomic_clear(&boot_lock, __ATOMIC_RELEASE);
     if (cpu_id == 3 && globals.ppc_enable) { StartupPPC(); }
-    (void)async_log;
     for (;;) { cpu_wait(); }
 }
 

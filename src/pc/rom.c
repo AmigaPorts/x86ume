@@ -9,8 +9,6 @@
 #include "emu68/pc/rom.h"
 #include "emu68/pc/amiga.h"
 #include "emu68/pc/autoconfig.h"
-#include "emu68/pc/display.h"
-#include "emu68/pc/display_boot.h"
 #include "emu68/x86_64/vectors.h"
 
 #include "mmu.h"
@@ -78,7 +76,7 @@ const char* pcLoadRom(const void* image, uintptr_t size)
         return "Kickstart reset entry is outside its ROM bank";
     }
 
-    struct PcRomInfo* info = tlsf_malloc_aligned(tlsf, sizeof(*info) + 4096, 4096);
+    struct PcRomInfo* info = tlsf_malloc(tlsf, sizeof(*info));
     if (!info) { return "Not enough memory for ROM boot information"; }
     const char* error = pcBuildRomInfo(info, sys_memory, limit_2g ? 0x80000000 : 0xf2000000);
     for (unsigned i = 0; !error && i < BE32(info->memory_count); ++i) {
@@ -88,13 +86,6 @@ const char* pcLoadRom(const void* image, uintptr_t size)
         }
     }
     if (error) { tlsf_free(tlsf, info); return error; }
-
-    // Both read-only boot pages share one allocation, outside guest RAM.
-    _Static_assert(sizeof(*info) == 4096, "ROM information page alignment");
-    struct PcBootDisplay* boot_display = (void*)((uint8_t*)info + sizeof(*info));
-    bzero(boot_display, 4096);
-    struct PcDisplayInfo display;
-    pcBuildBootDisplay(boot_display, pcGetDisplayInfo(&display) ? &display : NULL);
 
     uintptr_t rom_size = size < ROM_BANK_SIZE ? ROM_BANK_SIZE : size;
     uint8_t* rom = tlsf_malloc_aligned(tlsf, rom_size, 4096);
@@ -136,13 +127,10 @@ const char* pcLoadRom(const void* image, uintptr_t size)
         mapRom(rom + ROM_BANK_SIZE, 0xa80000);
         mapRom(rom + 2 * ROM_BANK_SIZE, 0xb00000);
     }
-    mmu_map(mmu_virt2phys((uintptr_t)info), PC_ROM_INFO_ADDRESS, sizeof(*info),
-        MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
-    mmu_map(mmu_virt2phys((uintptr_t)boot_display), PC_BOOT_DISPLAY_ADDRESS, 4096,
-        MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
     for (unsigned i = 0; i < BE32(info->memory_count); ++i) {
         kprintf("[BOOT] ROM fast RAM: %08x + %08x\n", BE32(info->memory[i].base), BE32(info->memory[i].size));
     }
+    tlsf_free(tlsf, info);
     SYSSetPhysicalFallback(0);
     pcInitAmigaAbsent();
     extern struct ExpansionBoard* __boards_start;

@@ -4,9 +4,6 @@
 #include "emu68/pc/memory.h"
 #include "emu68/pc/display.h"
 #include "emu68/pc/rom.h"
-#include "emu68/pc/display_boot.h"
-#include "emu68/pc/timer.h"
-#include "emu68/pc/serial.h"
 #include "emu68/pc/io_ports.h"
 #include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/memory_type.h"
@@ -60,10 +57,6 @@ static const char* checkWindow(const struct PcPciConfigMapping* mapping)
     // regions, plus the PC extension-ROM handoff and deliberate debug fault.
     if (mapping->address < 0x1000000 || mapping->address >= 0xff000000 ||
         size > UINT64_C(0xff000000) - mapping->address ||
-        overlaps(mapping->address, size, PC_ROM_INFO_ADDRESS, sizeof(struct PcRomInfo)) ||
-        overlaps(mapping->address, size, PC_BOOT_DISPLAY_ADDRESS, 4096) ||
-        overlaps(mapping->address, size, PC_SYSTEM_TIMER_BASE, 4096) ||
-        overlaps(mapping->address, size, PC_SERIAL_BASE, 4096) ||
         (pcIoPortBase() && overlaps(mapping->address, size, pcIoPortBase(), 65536)) ||
         overlaps(mapping->address, size, PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE) ||
         overlaps(mapping->address, size, UINT64_C(0xdeadb000), 4096)) {
@@ -183,10 +176,6 @@ static const char* checkMemoryWindow(const struct PcPciMemoryMapping* mapping, c
         size > X86_PHYS_WINDOW_SIZE - physical) { return "Invalid PCI memory mapping"; }
     if (mapping->address < 0x1000000 || mapping->address >= 0xff000000 ||
         size > UINT64_C(0xff000000) - mapping->address ||
-        overlaps(mapping->address, size, PC_ROM_INFO_ADDRESS, sizeof(struct PcRomInfo)) ||
-        overlaps(mapping->address, size, PC_BOOT_DISPLAY_ADDRESS, 4096) ||
-        overlaps(mapping->address, size, PC_SYSTEM_TIMER_BASE, 4096) ||
-        overlaps(mapping->address, size, PC_SERIAL_BASE, 4096) ||
         (pcIoPortBase() && overlaps(mapping->address, size, pcIoPortBase(), 65536)) ||
         overlaps(mapping->address, size, PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE) ||
         overlaps(mapping->address, size, UINT64_C(0xdeadb000), 4096)) {

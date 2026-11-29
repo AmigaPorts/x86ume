@@ -8,8 +8,6 @@
 */
 #include "emu68/x86_64/vectors.h"
 #include "emu68/x86_64/mmu.h"
-#include "emu68/pc/timer.h"
-#include "emu68/pc/serial.h"
 #include "emu68/pc/memory.h"
 #include "support.h"
 #include "M68k.h"
@@ -350,9 +348,8 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if (pcWriteAutoConfig(value, size, far)) { return 1; }
     if (emu68IsRomAddress(far, size)) { return 1; }
-    if (pcWriteAmigaAbsent(value, value2, far, size)) { return 1; }
+    if (pcIsAmigaAbsentAccess(far, size)) { return 1; }
     if (pcIsIoPortAccess(far, size)) { return pcWriteIoPort(value, size, far); }
-    if (pcIsSerialAccess(far, size)) { return pcWriteSerial(value, size, far); }
     if (pcIsPeripheralAccess(far, size)) { return 0; }
     if (far == 0xdeadbeef && size == 1) {
         kprintf("%c", value);
@@ -389,8 +386,6 @@ int SYSReadValFromAddr(uint64_t* value, uint64_t* value2, int size, uint64_t far
     if (pcReadAutoConfig(value, size, far)) { return 1; }
     if (pcReadAmigaAbsent(value, value2, far, size)) { return 1; }
     if (pcIsIoPortAccess(far, size)) { return pcReadIoPort(value, size, far); }
-    if (pcIsSerialAccess(far, size)) { return pcReadSerial(value, size, far); }
-    if (pcIsSystemTimerAccess(far, size)) { return pcReadSystemTimer(value, size, far); }
     if (pcIsPeripheralAccess(far, size)) { return 0; }
     if (!physical_fallback) { return 0; }
     switch (size) {
@@ -519,14 +514,12 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         SYSGetValueFromReg(access->reg, ctx) >> access->reg_shift;
     uint64_t flags;
     uint64_t device_value;
-    int serial = pcIsSerialAccess(access->address, access->size);
     int io = pcIsIoPortAccess(access->address, access->size);
-    int timer = pcIsSystemTimerAccess(access->address, access->size);
     int config = pcIsAutoConfigAccess(access->address, access->size);
     int rom = emu68IsRomAddress(access->address, access->size);
     int absent = pcIsAmigaAbsentAccess(access->address, access->size);
-    if (!rom && !absent && !serial && !timer && !io && pcIsPeripheralAccess(access->address, access->size)) { return 0; }
-    if (!rom && !absent && !serial && !timer && !io && !physical_fallback) { return 0; }
+    if (!rom && !absent && !io && pcIsPeripheralAccess(access->address, access->size)) { return 0; }
+    if (!rom && !absent && !io && !physical_fallback) { return 0; }
     if (rom) {
         // ARM translates this as a mapped ROM read followed by a discarded
         // bus write. x86 can combine both in one faulting instruction: replay
@@ -538,25 +531,17 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         address = (uintptr_t)&device_value;
     }
     if (absent) {
-        // Replay the CPU operation to preserve flags and exchange results,
-        // then apply the platform write policy, including interrupt registers.
+        // Replay against discarded data to preserve flags and exchange results.
         if (!pcReadAmigaAbsent(&device_value, NULL, access->address, access->size)) { return 0; }
         address = (uintptr_t)&device_value;
     }
-    if (serial || io || config) {
+    if (io || config) {
         // Replay an ordinary guest read/modify/write as one device read and
         // one device write. A local copy cannot implement a locked operation.
         if (access->locked || access->operation < CPU_MEMORY_ADD ||
             (access->operation > CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
              access->operation != CPU_MEMORY_NOT && access->operation != CPU_MEMORY_NEG) ||
             !SYSReadValFromAddr(&device_value, NULL, access->size, access->address)) { return 0; }
-        address = (uintptr_t)&device_value;
-    }
-    if (timer) {
-        // Comparisons read a device once and operate on that sampled value.
-        // Read/modify/write operations must not reach the physical window.
-        if ((access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST) ||
-            !pcReadSystemTimer(&device_value, access->size, access->address)) { return 0; }
         address = (uintptr_t)&device_value;
     }
     switch (access->operation) {
@@ -596,9 +581,6 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
                 default: return 0;
             }
             putPartialRegister(source, access->reg, access->size, access->reg_shift, ctx);
-            if (absent && !pcWriteAmigaAbsent(device_value, 0, access->address, access->size)) {
-                return 0;
-            }
             return 1; // XCHG preserves every flag.
         case CPU_MEMORY_COMPARE_EXCHANGE:
             switch (access->size) {
@@ -615,13 +597,8 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         default:
             return 0;
     }
-    if ((serial || io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
+    if ((io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
         !SYSWriteValToAddr(device_value, 0, access->size, access->address)) { return 0; }
-    if (absent && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
-        (access->operation != CPU_MEMORY_COMPARE_EXCHANGE || (flags & 0x40)) &&
-        !pcWriteAmigaAbsent(device_value, 0, access->address, access->size)) {
-        return 0;
-    }
     if (access->operation != CPU_MEMORY_NOT) {
         ctx->rflags = (ctx->rflags & ~UINT64_C(0x8d5)) | (flags & 0x8d5);
     }

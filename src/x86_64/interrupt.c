@@ -2,7 +2,6 @@
 #include "emu68/x86_64/interrupt.h"
 
 #include "emu68/pc/timer.h"
-#include "emu68/pc/serial.h"
 #include "emu68/x86_64/mmu.h"
 #include "mmu.h"
 #include "support.h"
@@ -232,30 +231,6 @@ __asm__(
 ".text\n.global cpuSpuriousInterrupt\n.type cpuSpuriousInterrupt, @function\n"
 "cpuSpuriousInterrupt:\n    iretq\n"
 ".size cpuSpuriousInterrupt, .-cpuSpuriousInterrupt\n"
-);
-
-static void cpuServiceSerial(void) __attribute__((used));
-static void cpuServiceSerial(void)
-{
-    pcServiceSerial();
-    writeApic(!!(readMsr(0x1b) & (1u << 10)), 0xb0, 0);
-}
-
-// The complete call chain uses general registers only; preserve them and the
-// interrupted flags, including DF, without touching live guest FP/vector state.
-__asm__(
-".text\n.global cpuSerialInterrupt\n.type cpuSerialInterrupt, @function\n"
-"cpuSerialInterrupt:\n"
-"    push %rax\n    push %rbx\n    push %rcx\n    push %rdx\n"
-"    push %rsi\n    push %rdi\n    push %rbp\n"
-"    push %r8\n    push %r9\n    push %r10\n    push %r11\n"
-"    push %r12\n    push %r13\n    push %r14\n    push %r15\n"
-"    cld\n    mov %rsp, %rbp\n    and $-16, %rsp\n    call cpuServiceSerial\n    mov %rbp, %rsp\n"
-"    pop %r15\n    pop %r14\n    pop %r13\n    pop %r12\n"
-"    pop %r11\n    pop %r10\n    pop %r9\n    pop %r8\n"
-"    pop %rbp\n    pop %rdi\n    pop %rsi\n"
-"    pop %rdx\n    pop %rcx\n    pop %rbx\n    pop %rax\n    iretq\n"
-".size cpuSerialInterrupt, .-cpuSerialInterrupt\n"
 );
 
 void cpuEndInterrupt(void)

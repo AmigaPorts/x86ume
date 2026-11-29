@@ -7,13 +7,8 @@
 extern "C" {
 #endif
 
-// Read-only, big-endian boot data for the native PC ROM payload. The page
-// occupies the reserved guest peripheral window, not guest allocatable RAM.
-#define PC_ROM_INFO_ADDRESS 0xf2000000u
 #define PC_ROM_BOARD_ADDRESS 0xf2800000u
 #define PC_ROM_BOARD_SIZE 0x800000u
-#define PC_ROM_INFO_MAGIC 0x45363850u
-#define PC_ROM_INFO_VERSION 1u
 #define PC_ROM_MEMORY_COUNT 510u
 
 struct PcRomMemory {
@@ -22,9 +17,6 @@ struct PcRomMemory {
 };
 
 struct PcRomInfo {
-    uint32_t magic;
-    uint32_t version;
-    uint32_t size;
     uint32_t memory_count;
     struct PcRomMemory memory[PC_ROM_MEMORY_COUNT];
 };
