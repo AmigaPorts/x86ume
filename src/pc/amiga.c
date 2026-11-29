@@ -6,15 +6,72 @@
     Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-    Unmapped Z3 read pattern from src/aarch64/vectors.c.
+    PiStorm interrupt handshake and unmapped Z3 read pattern from src/aarch64/vectors.c.
 */
 #include "emu68/pc/amiga.h"
 #include "emu68/pc/io_ports.h"
 #include "mmu.h"
+#include "M68k.h"
 
 static int active;
+static uint16_t interrupt_enable, interrupt_request;
+static int native_pending;
+
+extern struct M68KState* __m68k_state;
+
+enum {
+    INTENAR = 0xdff01c,
+    INTREQR = 0xdff01e,
+    INTENA = 0xdff09a,
+    INTREQ = 0xdff09c,
+    INTERRUPT_MASTER = 0x4000,
+    INTERRUPT_EXTER = 0x2000
+};
+
+static void updateInterrupts(struct M68KState* context)
+{
+    if (!context) {
+        return;
+    }
+
+    uint16_t pending = interrupt_enable & INTERRUPT_MASTER ? interrupt_enable & interrupt_request : 0;
+    unsigned level = 0;
+
+    if (pending & 0x2000) {
+        level = 6;
+    } else if (pending & 0x1800) {
+        level = 5;
+    } else if (pending & 0x0780) {
+        level = 4;
+    } else if (pending & 0x0070) {
+        level = 3;
+    } else if (pending & 0x0008) {
+        level = 2;
+    } else if (pending & 0x0007) {
+        level = 1;
+    }
+
+    context->INTF.IPL = level;
+    context->INTF.ARM = native_pending &&
+        (interrupt_enable & (INTERRUPT_MASTER | INTERRUPT_EXTER)) == (INTERRUPT_MASTER | INTERRUPT_EXTER);
+}
+
+int pcReportAmigaInterrupt(struct M68KState* context)
+{
+    if (!active) {
+        return 0;
+    }
+
+    native_pending = 1;
+    updateInterrupts(context);
+    return 1;
+}
+
 void pcInitAmigaAbsent(void)
 {
+    interrupt_enable = 0;
+    interrupt_request = 0;
+    native_pending = 0;
     active = 1;
 }
 
@@ -46,6 +103,26 @@ int pcReadAmigaAbsent(uint64_t* value, uint64_t* second, uint64_t address, unsig
     if (address < 0x1000000) {
         *value = size >= 8 ? UINT64_MAX : UINT64_MAX >> (64 - 8 * size);
         if (size == 16) { *second = UINT64_MAX; }
+
+        // Preserve the native byte stream expected by the fault decoder,
+        // including byte reads and operands spanning both status words.
+        for (unsigned i = 0; i < size; ++i) {
+            uint64_t byte_address = address + i;
+            uint16_t status;
+
+            if ((byte_address & ~UINT64_C(1)) == INTENAR) {
+                status = interrupt_enable;
+            } else if ((byte_address & ~UINT64_C(1)) == INTREQR) {
+                status = interrupt_request | (native_pending ? INTERRUPT_EXTER : 0);
+            } else {
+                continue;
+            }
+
+            unsigned shift = 8 * (i & 7);
+            uint64_t byte = byte_address & 1 ? status & 255 : status >> 8;
+            uint64_t* word = i < 8 ? value : second;
+            *word = (*word & ~(UINT64_C(255) << shift)) | (byte << shift);
+        }
     } else {
         // Identical byte stream and address phase to the original handler.
         // Return native memory bytes; the JIT performs guest endian conversion.
@@ -61,5 +138,47 @@ int pcReadAmigaAbsent(uint64_t* value, uint64_t* second, uint64_t address, unsig
             for (unsigned i = 0; i < 8; ++i) { *second |= (uint64_t)bytes[i + 8] << (8 * i); }
         }
     }
+    return 1;
+}
+
+int pcWriteAmigaAbsent(uint64_t value, uint64_t second, uint64_t address, unsigned size)
+{
+    if (!pcIsAmigaAbsentAccess(address, size)) {
+        return 0;
+    }
+
+    // These are word registers. Split wider transfers into their ordered bus
+    // words; other writes retain the absent-device policy. No chip generates
+    // requests here: only guest INTREQ writes and native IRQ arrival do so.
+    if (!(address & 1)) {
+        for (unsigned i = 0; i + 1 < size; i += 2) {
+            uint64_t word_address = address + i;
+            uint64_t bytes = (i < 8 ? value : second) >> (8 * (i & 7));
+            uint16_t bits = ((bytes & 255) << 8) | ((bytes >> 8) & 255);
+
+            if (word_address == INTENA) {
+                if (bits & 0x8000) {
+                    interrupt_enable |= bits & 0x7fff;
+                } else {
+                    interrupt_enable &= ~(bits & 0x7fff);
+                }
+            } else if (word_address == INTREQ) {
+                if (bits & 0x8000) {
+                    interrupt_request |= bits & 0x3fff;
+                } else {
+                    interrupt_request &= ~(bits & 0x3fff);
+
+                    if (bits & INTERRUPT_EXTER) {
+                        native_pending = 0;
+                    }
+                }
+            } else {
+                continue;
+            }
+
+            updateInterrupts(__m68k_state);
+        }
+    }
+
     return 1;
 }

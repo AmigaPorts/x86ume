@@ -348,7 +348,7 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
     if (pcWriteAutoConfig(value, size, far)) { return 1; }
     if (emu68IsRomAddress(far, size)) { return 1; }
-    if (pcIsAmigaAbsentAccess(far, size)) { return 1; }
+    if (pcWriteAmigaAbsent(value, value2, far, size)) { return 1; }
     if (pcIsIoPortAccess(far, size)) { return pcWriteIoPort(value, size, far); }
     if (pcIsPeripheralAccess(far, size)) { return 0; }
     if (far == 0xdeadbeef && size == 1) {
@@ -531,7 +531,7 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         address = (uintptr_t)&device_value;
     }
     if (absent) {
-        // Replay against discarded data to preserve flags and exchange results.
+        // Replay the native operation on the bus read, then forward the write.
         if (!pcReadAmigaAbsent(&device_value, NULL, access->address, access->size)) { return 0; }
         address = (uintptr_t)&device_value;
     }
@@ -581,7 +581,7 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
                 default: return 0;
             }
             putPartialRegister(source, access->reg, access->size, access->reg_shift, ctx);
-            return 1; // XCHG preserves every flag.
+            return !absent || pcWriteAmigaAbsent(device_value, 0, access->address, access->size);
         case CPU_MEMORY_COMPARE_EXCHANGE:
             switch (access->size) {
                 case 1: MEMORY_COMPARE_EXCHANGE(uint8_t, "b"); break;
@@ -597,7 +597,8 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         default:
             return 0;
     }
-    if ((io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
+    if ((absent || io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
+        (access->operation != CPU_MEMORY_COMPARE_EXCHANGE || (flags & 0x40)) &&
         !SYSWriteValToAddr(device_value, 0, access->size, access->address)) { return 0; }
     if (access->operation != CPU_MEMORY_NOT) {
         ctx->rflags = (ctx->rflags & ~UINT64_C(0x8d5)) | (flags & 0x8d5);
