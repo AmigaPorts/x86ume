@@ -61,6 +61,9 @@ const char* pcBuildDeviceTree(const struct PcBootInfo* info, void* buffer, uint3
 const char* pcPrepareDeviceTree(const struct PcBootInfo* info, uint64_t kernel_start,
     uint64_t kernel_size, void** result);
 
+// Release only Multiboot module reservations after all input files have been copied.
+void pcReleaseBootModules(void* fdt);
+
 // Locate two contiguous 4-KiB pages below 1 MiB for the secondary entry and
 // temporary CR3. Excludes the first firmware page, kernel reservation, live
 // loader inputs, firmware holes and supplied tree reservations. Does not write

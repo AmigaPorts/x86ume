@@ -147,7 +147,7 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     // guest bootstrap selects which banks to populate from its ROM format.
     static const uint32_t bank_addresses[] = {0xa80000, 0xb00000, 0xe00000, 0xf00000, 0xf80000};
     const unsigned bank_count = sizeof(bank_addresses) / sizeof(bank_addresses[0]);
-    if (!device_tree || !ram_top || *ram_top <= 0x1000000 || *ram_top > UINT32_MAX ||
+    if (!device_tree || !*device_tree || !ram_top || *ram_top <= 0x1000000 || *ram_top > UINT32_MAX ||
         (uintptr_t)entry < 0x1011000 || (uintptr_t)entry > UINT32_MAX) {
         return "Invalid standalone Amiga bootstrap memory limit";
     }
@@ -167,15 +167,28 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     const char* error = pcBuildRomInfo(&info, sys_memory, limit);
     if (error) { return error; }
 
-    // Snapshot the complete runtime tree, including the platform's ACPI/PCI
-    // descriptions. Leave room for the bootstrap's low RAM and ROM buffers.
-    void* tree = NULL;
-    error = emu68BuildRomTree(&tree);
-    if (error) { return error; }
-    uint64_t capacity = BE32(((struct fdt_header*)tree)->totalsize);
-    capacity += (BE32(info.memory_count) + bank_count + 1) * (ac + sc) * sizeof(uint32_t);
+    // loadStandaloneImage supplied a copy of the PC boot FDT. Its original
+    // /memory/reg offset is still valid in the copy.
+    const struct fdt_header* source = *device_tree;
+    of_property_t* reg = dt_find_property(dt_find_node("/memory"), "reg");
+    if (!reg || !reg->op_built_in) {
+        return "Missing standalone memory ranges";
+    }
+
+    uintptr_t offset = (uintptr_t)reg->op_value - (uintptr_t)dt_fdt_base();
+    uint32_t old_size = reg->op_length;
+    uint32_t total = BE32(source->totalsize);
+    uint32_t strings = BE32(source->off_dt_strings);
+    uint32_t structure = BE32(source->off_dt_struct);
+    // pcBuildDeviceTree emits the reservation map, structure, then strings.
+    if (strings > total || structure > strings || BE32(source->size_dt_struct) != strings - structure ||
+        offset < structure + sizeof(struct fdt_prop_entry) || offset > strings || old_size > strings - offset) {
+        return "Invalid standalone memory property";
+    }
+
+    unsigned cell_bytes = (ac + sc) * sizeof(uint32_t);
+    uint64_t capacity = (uint64_t)total - old_size + (BE32(info.memory_count) + bank_count + 1) * cell_bytes;
     capacity = (capacity + 4095) & ~UINT64_C(4095);
-    tlsf_free(tlsf, tree);
     if (capacity >= limit - 0x1000000u) { return "No RAM for the standalone Amiga device tree"; }
     uintptr_t tree_address = limit - capacity;
     if (mmuAccessibleSize(tree_address, capacity, 1) != capacity) {
@@ -187,12 +200,10 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     uint8_t* ram = tlsf_malloc_aligned(tlsf, LOW_RAM_SIZE, 4096);
     uint8_t* banks = tlsf_malloc_aligned(tlsf, bank_count * ROM_BANK_SIZE, 4096);
     unsigned count = BE32(info.memory_count);
-    uint32_t ranges_size = (count + bank_count + 1) * (ac + sc) * sizeof(uint32_t);
-    uint32_t* ranges = tlsf_malloc(tlsf, ranges_size);
-    if (!ram || !banks || !ranges) {
+    uint32_t ranges_size = (count + bank_count + 1) * cell_bytes;
+    if (!ram || !banks) {
         if (ram) { tlsf_free(tlsf, ram); }
         if (banks) { tlsf_free(tlsf, banks); }
-        if (ranges) { tlsf_free(tlsf, ranges); }
         return "Cannot allocate the standalone Amiga memory layout";
     }
     bzero(ram, LOW_RAM_SIZE);
@@ -201,43 +212,31 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     // Exec registers Chip RAM itself. The module resource receives only fast
     // RAM, trimmed below the loaded HUNK, its stack and the new bootstrap FDT.
     error = describeRomMemory(&info);
-    if (error) { goto failure; }
+    if (error) {
+        tlsf_free(tlsf, banks);
+        tlsf_free(tlsf, ram);
+        return error;
+    }
 
-    // The bootstrap needs to know where it may write its input ROM and low
-    // memory. Give it an accurate, separate view without adding these buffers
-    // to the extension ROM's allocator description.
-    uint32_t* out = ranges;
-    for (unsigned i = 0; i < count + bank_count + 1; ++i) {
-        uint32_t base, size;
-        if (!i) { base = 0; size = LOW_RAM_SIZE; }
-        else if (i <= bank_count) { base = bank_addresses[i - 1]; size = ROM_BANK_SIZE; }
-        else {
-            base = BE32(info.memory[i - bank_count - 1].base);
-            size = BE32(info.memory[i - bank_count - 1].size);
-        }
+    // Include the writable low RAM and ROM banks in the bootstrap's memory
+    // description. Keep the loader's boot arguments and reservation map.
+    struct fdt_header* guest = (void*)tree_address;
+    memcpy(guest, source, offset);
+    uint32_t* out = (void*)(tree_address + offset);
+    struct fdt_prop_entry* prop = (struct fdt_prop_entry*)out - 1;
+    prop->len = BE32(ranges_size);
+    for (unsigned i = 0; i <= bank_count; ++i) {
         if (ac == 2) { *out++ = 0; }
-        *out++ = BE32(base);
+        *out++ = i ? BE32(bank_addresses[i - 1]) : 0;
         if (sc == 2) { *out++ = 0; }
-        *out++ = BE32(size);
+        *out++ = BE32(i ? ROM_BANK_SIZE : LOW_RAM_SIZE);
     }
-    of_property_t* reg = dt_find_property(dt_find_node("/memory"), "reg");
-    void* saved_ranges = reg->op_value;
-    uint32_t saved_size = reg->op_length;
-    reg->op_value = ranges;
-    reg->op_length = ranges_size;
-    error = emu68BuildRomTree(&tree);
-    reg->op_value = saved_ranges;
-    reg->op_length = saved_size;
-    if (error) { goto failure; }
-    uint32_t size = BE32(((struct fdt_header*)tree)->totalsize);
-    if (size > capacity) {
-        tlsf_free(tlsf, tree);
-        error = "Standalone Amiga device tree exceeded its reservation";
-        goto failure;
-    }
-    memcpy((void*)tree_address, tree, size);
-    tlsf_free(tlsf, tree);
-    tlsf_free(tlsf, ranges);
+    memcpy(out, reg->op_value, reg->op_length);
+    memcpy((uint8_t*)guest + offset + ranges_size, (const uint8_t*)source + offset + old_size,
+        total - offset - old_size);
+    guest->totalsize = BE32(total - old_size + ranges_size);
+    guest->off_dt_strings = BE32(strings - old_size + ranges_size);
+    guest->size_dt_struct = BE32(strings - structure - old_size + ranges_size);
 
     // Reuse the ROM test's private backing strategy. The holes contain no
     // Amiga hardware. Buffers remain writable for the 68k ROM loader; there is
@@ -257,11 +256,5 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     *ram_top = tree_address;
     kprintf("[BOOT] Standalone Amiga memory layout; bootstrap FDT at %08x\n", (uint32_t)tree_address);
     return NULL;
-
-failure:
-    tlsf_free(tlsf, ranges);
-    tlsf_free(tlsf, banks);
-    tlsf_free(tlsf, ram);
-    return error;
 }
 #endif

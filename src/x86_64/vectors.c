@@ -14,7 +14,7 @@
 #include "emu68/pc/io_ports.h"
 #include "emu68/pc/amiga.h"
 #include "emu68/pc/autoconfig.h"
-#include "boards.h"
+#include "emu68/pc/rom.h"
 #include "disasm.h"
 #include "tlsf.h"
 

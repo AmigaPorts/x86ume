@@ -862,6 +862,18 @@ static uint64_t findBootMemory(const struct PcBootInfo* info, const struct BootT
     return 0;
 }
 
+// dt_parse relocates the FDT before startup copies the Multiboot modules.
+static uint32_t module_reservations_offset;
+
+void pcReleaseBootModules(void* fdt)
+{
+    if (module_reservations_offset) {
+        struct fdt_reserve_entry* end = (void*)((uint8_t*)fdt + module_reservations_offset);
+        *end = (struct fdt_reserve_entry){ 0 };
+        module_reservations_offset = 0;
+    }
+}
+
 const char* pcPrepareDeviceTree(const struct PcBootInfo* info, uint64_t kernel_start,
     uint64_t kernel_size, void** result)
 {
@@ -902,6 +914,8 @@ const char* pcPrepareDeviceTree(const struct PcBootInfo* info, uint64_t kernel_s
         void* buffer = (void*)(info->physical_window + address);
         error = pcBuildDeviceTree(info, buffer, size);
         if (!error) {
+            // Firmware reservations precede the temporary loader reservations.
+            module_reservations_offset = sizeof(struct fdt_header) + tree.reservations_size;
             *result = buffer;
         }
         return error;

@@ -371,6 +371,7 @@ void boot(void *dtree)
         kprintf("[BOOT] %s\n", module_error);
         for (;;) { cpu_wait(); }
     }
+    pcReleaseBootModules(dt_fdt_base());
 #endif
 
     /* Prepare MMU */

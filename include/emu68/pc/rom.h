@@ -21,6 +21,17 @@ struct PcRomInfo {
     struct PcRomMemory memory[PC_ROM_MEMORY_COUNT];
 };
 
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+int emu68IsRomAddress(uint64_t address, unsigned size);
+#else
+static inline int emu68IsRomAddress(uint64_t address, unsigned size)
+{
+    (void)address;
+    (void)size;
+    return 0;
+}
+#endif
+
 struct MemoryBlock;
 // Banks are ordered and terminated by {0, 0}, after all host reservations.
 // Only consume info on success; errors can leave a partially built table.

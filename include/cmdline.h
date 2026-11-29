@@ -39,6 +39,7 @@ extern int bupiter;
 extern int fast_page0;
 #endif
 
+void configureEmu68(void);
 void parse_cmdline(const char* cmdline);
 
 #ifdef __cplusplus

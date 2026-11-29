@@ -41,6 +41,7 @@ __attribute__((aligned(4096)))
 #include "./gic400.library.h"
 #include "./cma.resource.h"
 #elif defined(__x86_64__)
+#include "emu68/pc/rom.h"
 #include <interrupt.library.h>
 #include <pcie.library.h>
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
@@ -514,20 +515,6 @@ static void * __attribute__((used, section(".boards.z3"))) _board = &board;
 int emu68IsRomAddress(uint64_t address, unsigned size)
 {
     return board.map_base && !rom_error && size && address >= board.map_base &&
-        address - board.map_base < 0x800000 && size <= 0x800000 - (address - board.map_base);
+        address - board.map_base < PC_ROM_BOARD_SIZE && size <= PC_ROM_BOARD_SIZE - (address - board.map_base);
 }
-#endif
-
-#ifdef __x86_64__
-#ifdef AMIGA_MEMORY_LAYOUT
-const char* emu68BuildRomTree(void** result)
-{
-    *result = NULL;
-    rom_error = NULL;
-    build_fdt(0, 0);
-    if (!rom_error) { *result = fdt_base; }
-    return rom_error;
-}
-#endif
-
 #endif
