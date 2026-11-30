@@ -30,9 +30,13 @@ FlagUpdate::FlagUpdate(M68kTranslatorContext& ctx, uint8_t update_mask, uint8_t 
         e.arithmeticImmediate(Arithmetic::AND, Width::LONG, old_zero, SR_Z);
     }
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cc, ~static_cast<uint32_t>(updated));
-    // SETcc subsequently replaces only the low byte. Zero its upper bits once,
-    // before the arithmetic whose flags must survive all capture operations.
-    if (scratch != NO_REGISTER) { e.xor32(scratch, scratch); }
+    if (updated == SR_X && from_native == SR_X) {
+        // X is clear in cc. Prepare the SR value to select if the operation carries.
+        e.address(Width::LONG, scratch, Address(cc, SR_X));
+    } else if (scratch != NO_REGISTER) {
+        // SETcc replaces only the low byte. Clear the upper bits before the arithmetic.
+        e.xor32(scratch, scratch);
+    }
     host_flags = 0;
 }
 
@@ -52,7 +56,9 @@ void FlagUpdate::finish()
         e.conditionalMove(Width::LONG, old_zero, scratch, NOT_EQUAL);
         e.address(Width::LONG, cc, Address(cc, old_zero, 0));
     }
-    if (from_native & (SR_C | SR_X)) {
+    if (updated == SR_X && from_native == SR_X) {
+        e.conditionalMove(Width::LONG, cc, scratch, BELOW);
+    } else if (from_native & (SR_C | SR_X)) {
         e.set8(scratch, BELOW);
         if (from_native & SR_C) { e.address(Width::LONG, cc, Address(cc, scratch, 0)); }
         if (from_native & SR_X) {
