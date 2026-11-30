@@ -12,66 +12,44 @@
 #include "cache.h"
 #include "libdeflate.h"
 
-uint32_t CalcCRC32(void *_start, void *_end)
+#define CRC_DIRECT_BASE 0x01000000UL
+
+static __attribute__((noinline)) uint32_t calcCRC32Cached(uintptr_t s, uintptr_t e)
 {
-    intptr_t s = (intptr_t)_start;
-    intptr_t e = (intptr_t)_end;
+    uint32_t crc = 0;
 
-    uint32_t crc = 0xffffffff;
-
-    while((e - s) >= 16) {
-        uint64_t val1; uint64_t val2;
-        if (s > 0x01000000)
-        {
-            val1 = BE64(*(uint64_t *)s);
-            val2 = BE64(*(uint64_t *)(s + 8));
+    /* Hash the instruction-cache snapshot below 16 MiB in guest byte order. */
+    do {
+        size_t offset = s & (sizeof(uint128_t) - 1);
+        uint128_t line = BE128(cache_read_128(ICACHE, s - offset));
+        size_t count = sizeof(line) - offset;
+        if (count > e - s) {
+            count = e - s;
         }
-        else
-        {
-            val1 = cache_read_64(ICACHE, s);
-            val2 = cache_read_64(ICACHE, s + 8);
-        }
-        // ARM CRC32X consumes the least significant byte first. The x86 host
-        // stores these numeric values in that order. Keep the raw CRC state.
-        uint64_t values[] = { val1, val2 };
-        crc = ~libdeflate_crc32(~crc, values, sizeof(values));
-        s += 16;
-    }
-    if ((e - s) >= 8) {
-        uint64_t val;
-        if (s > 0x01000000)
-            val = BE64(*(uint64_t *)s);
-        else
-            val = cache_read_64(ICACHE, s);
-        crc = ~libdeflate_crc32(~crc, &val, sizeof(val));
-        s += 8;
-    }
-    if ((e - s) >= 4) {
-        uint32_t val;
-        if (s > 0x01000000)
-            val = BE32(*(uint32_t *)s);
-        else
-            val = cache_read_32(ICACHE, s);
-        crc = ~libdeflate_crc32(~crc, &val, sizeof(val));
-        s += 4;
-    }
-    if ((e - s) >= 2) {
-        uint16_t val;
-        if (s > 0x01000000)
-            val = BE16(*(uint16_t *)s);
-        else
-            val = cache_read_16(ICACHE, s);
-        crc = ~libdeflate_crc32(~crc, &val, sizeof(val));
-        s += 2;
-    }
-    if (e != s) {
-        uint16_t val;
-        if (s > 0x01000000)
-            val = *(uint8_t *)s;
-        else
-            val = cache_read_8(ICACHE, s);
-        crc = ~libdeflate_crc32(~crc, &val, 1);
+
+        crc = libdeflate_crc32(crc, (const uint8_t *)&line + offset, count);
+        s += count;
+    } while (s < e && s < CRC_DIRECT_BASE);
+
+    if (s < e) {
+        crc = libdeflate_crc32(crc, (const void *)s, e - s);
     }
 
-    return crc;
+    return ~crc;
+}
+
+uint32_t CalcCRC32(void *start, void *end)
+{
+    uintptr_t s = (uintptr_t)start;
+    uintptr_t e = (uintptr_t)end;
+
+    if (e <= s) {
+        return UINT32_MAX;
+    }
+    if (s < CRC_DIRECT_BASE) {
+        return calcCRC32Cached(s, e);
+    }
+
+    /* Emu68 stores the raw CRC state, before the final complement. */
+    return ~libdeflate_crc32(0, start, e - s);
 }
