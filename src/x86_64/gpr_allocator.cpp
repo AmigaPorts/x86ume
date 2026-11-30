@@ -71,6 +71,10 @@ void GPRAllocator::store(Register reg, bool retain)
 {
     if (m_state.dirty & (1u << reg)) {
         changed(reg);
+        if (m_use_movbe) {
+            m_emitter.storeBE32(reg, m_context, m_offsets[m_state.guest[reg]]);
+            return;
+        }
         // BSWAP and MOV preserve flags. An evicted value need not be converted
         // back; a retained mapping must remain a native integer.
         m_emitter.swap32(reg);
@@ -129,8 +133,12 @@ Register GPRAllocator::map(unsigned guest, bool load, bool dirty)
         reg = acquire(NO_REGISTER);
         if (reg == NO_REGISTER) { return reg; }
         if (load) {
-            m_emitter.load32(reg, m_context, m_offsets[guest]);
-            m_emitter.swap32(reg);
+            if (m_use_movbe) {
+                m_emitter.loadBE32(reg, m_context, m_offsets[guest]);
+            } else {
+                m_emitter.load32(reg, m_context, m_offsets[guest]);
+                m_emitter.swap32(reg);
+            }
             if (!good()) { return NO_REGISTER; }
         }
         m_state.guest[reg] = guest;

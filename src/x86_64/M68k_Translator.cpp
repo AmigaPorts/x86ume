@@ -6,6 +6,7 @@
     Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
+#include <cpuid.h>
 #define restrict __restrict__
 #include "globals.h"
 #include "emu68/x86_64/M68k_TranslatorContext.hpp"
@@ -562,9 +563,14 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
 }
 
 static M68KLocalState* local_state;
+static bool cpu_has_movbe;
 
 void M68K_InitializeCache()
 {
+    unsigned eax, ebx, ecx, edx;
+    __cpuid(1, eax, ebx, ecx, edx);
+    cpu_has_movbe = (ecx & bit_MOVBE) != 0;
+
     kprintf("[ICache] Initializing caches\n");
     kprintf("[ICache] Setting up LRU\n");
     NEWLIST(&LRU);
@@ -678,6 +684,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
         bool translated, buffer_full;
         {
             M68kTranslatorContext ctx(reinterpret_cast<uint8_t*>(unit->mt_ARMCode), capacity);
+            ctx.gpr.setMovbe(cpu_has_movbe);
             translated = ctx.translate(guest, local_state);
             buffer_full = ctx.native().bufferFull();
             if (translated) {

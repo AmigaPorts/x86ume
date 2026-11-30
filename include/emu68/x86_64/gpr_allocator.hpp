@@ -26,6 +26,7 @@ class GPRAllocator {
     unsigned m_guest_count;
     uint16_t m_pool;
     uint16_t* m_changed_mask;
+    bool m_use_movbe = false;
 
     Register acquire(Register required, uint16_t excluded = 0);
     Register map(unsigned guest, bool load, bool dirty);
@@ -55,6 +56,7 @@ public:
     GPRAllocator& operator=(const GPRAllocator&) = delete;
 
     bool good() const { return m_emitter.good(); }
+    void setMovbe(bool enabled) { m_use_movbe = enabled; }
     // Exclude native registers whose current values the caller must copy before
     // reserving them for an instruction with implicit operands.
     Register allocGPR(Register required = NO_REGISTER, uint16_t excluded = 0);
