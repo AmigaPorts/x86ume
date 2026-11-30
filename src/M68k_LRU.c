@@ -8,48 +8,14 @@
 */
 
 #include "M68k.h"
-#include "support.h"
-#include "config.h"
-
-struct Entry {
-    uintptr_t m68k;
-    uint32_t *arm;
-};
+#include "emu68/x86_64/M68k_LRU.h"
 
 struct Entry    LRU_cache[EMU68_LRU_WAY_COUNT * EMU68_LRU_SET_COUNT] __attribute__((aligned(64)));
 uint32_t        LRU_alloc[EMU68_LRU_SET_COUNT];
 
-#define ADDR_2_SET(addr) (((addr) >> 4) % EMU68_LRU_SET_COUNT)
-#define BIT_MASK (((1ULL << EMU68_LRU_WAY_COUNT) - 1) << (32 - EMU68_LRU_WAY_COUNT))
-
 uint32_t *LRU_FindBlock(uint32_t address)
 {
-    const uint32_t set = ADDR_2_SET(address);
-    struct Entry *e = &LRU_cache[set * EMU68_LRU_WAY_COUNT];
-    uint32_t mask = 0x80000000;
-
-    for (int i=0; i < EMU68_LRU_WAY_COUNT; i++, mask >>= 1)
-    {
-        if (likely(e[i].m68k == address))
-        {
-            /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-#if defined(__aarch64__)
-            asm volatile ("prfm plil1keep, [%0]"::"r"(e[i].arm));
-#elif defined(__x86_64__)
-            __builtin_prefetch(e[i].arm, 0, 3);
-#else
-#error Unsupported host architecture
-#endif
-
-            uint32_t current = LRU_alloc[set] & ~mask;
-            if (current >> (32 - EMU68_LRU_WAY_COUNT) == 0) current = ~mask;
-            LRU_alloc[set] = current;
-
-            return e[i].arm;
-        }
-    }
-
-    return NULL;
+    return findCachedBlock(address);
 }
 
 void LRU_MarkForVerify(uint32_t *addr)

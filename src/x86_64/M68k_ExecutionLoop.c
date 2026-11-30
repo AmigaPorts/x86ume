@@ -11,6 +11,7 @@
 #include "support.h"
 #include "config.h"
 #include "emu68/x86_64/M68k_Cache.h"
+#include "emu68/x86_64/M68k_LRU.h"
 #include "emu68/pc/amiga.h"
 
 extern struct M68KState* __m68k_state;
@@ -38,7 +39,7 @@ static void saveContext(struct M68KState* ctx, uint32_t pc)
 static uint32_t* FindUnitQuick(uint32_t pc)
 {
 #if EMU68_USE_LRU
-    uint32_t* code = LRU_FindBlock(pc);
+    uint32_t* code = findCachedBlock(pc);
     if (likely(code != NULL)) { return code; }
 #endif
     union {
