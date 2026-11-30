@@ -78,7 +78,7 @@ void LRU_InvalidateAll()
 
     for (int i = 0; i < EMU68_LRU_SET_COUNT; i++)
     {
-        LRU_alloc[i] = 0xffffffff;
+        LRU_alloc[i] = LRU_WAY_MASK;
     }
 }
 
@@ -94,7 +94,5 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
     e[loc].arm = unit->mt_ARMEntryPoint;
 
     // Touch the last used
-    uint32_t current = LRU_alloc[set] & ~mask;
-    if (current >> (32 - EMU68_LRU_WAY_COUNT) == 0) current = ~mask;
-    LRU_alloc[set] = current;
+    touchWay(set, mask);
 }

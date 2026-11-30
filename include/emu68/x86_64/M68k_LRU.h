@@ -13,7 +13,7 @@
 #include "support.h"
 
 struct Entry {
-    uintptr_t m68k;
+    uint32_t m68k;
     uint32_t *arm;
 };
 
@@ -21,6 +21,14 @@ extern struct Entry LRU_cache[EMU68_LRU_WAY_COUNT * EMU68_LRU_SET_COUNT];
 extern uint32_t LRU_alloc[EMU68_LRU_SET_COUNT];
 
 #define ADDR_2_SET(addr) (((addr) >> 2) % EMU68_LRU_SET_COUNT)
+#define LRU_WAY_MASK (UINT32_MAX << (32 - EMU68_LRU_WAY_COUNT))
+
+static inline void touchWay(uint32_t set, uint32_t mask)
+{
+    // Only the high way bits are stored, so zero means every way was used.
+    uint32_t available = LRU_alloc[set] & ~mask;
+    LRU_alloc[set] = available ? available : (LRU_WAY_MASK & ~mask);
+}
 
 static inline uint32_t *findCachedBlock(uint32_t address)
 {
@@ -34,11 +42,7 @@ static inline uint32_t *findCachedBlock(uint32_t address)
         {
             __builtin_prefetch(e[i].arm, 0, 3);
 
-            uint32_t current = LRU_alloc[set] & ~mask;
-            if ((current >> (32 - EMU68_LRU_WAY_COUNT)) == 0) {
-                current = ~mask;
-            }
-            LRU_alloc[set] = current;
+            touchWay(set, mask);
 
             return e[i].arm;
         }
