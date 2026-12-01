@@ -340,17 +340,15 @@ static void setFPCRRounding(M68kTranslatorContext& tc, Register fpcr, Register s
 {
     auto& e = tc.native();
     Register round = tc.gpr.allocGPR();
-    // Guest modes nearest/zero/down/up map to MXCSR 0/3/1/2. Bit 4
-    // toggles both native rounding bits; bit 5 toggles the low one.
-    e.mov32(round, fpcr);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, round, 0x10);
-    e.multiplyImmediate(Width::LONG, round, round, 0x600);
-    e.mov32(scratch, fpcr);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, scratch, 0x20);
-    e.shift(Shift::SHL, Width::LONG, scratch, 8);
-    e.arithmetic(Arithmetic::XOR, Width::LONG, round, scratch);
+    // FPCR modes nearest, toward zero, down and up map to MXCSR bits 14:13.
+    static constexpr uint32_t rounding[] = {0, 0x6000, 0x2000, 0x4000};
     e.address(Width::QUAD, RSP, Address(RSP, -8));
     e.storeMxcsr(RSP);
+    e.mov32(round, fpcr);
+    e.shift(Shift::SHR, Width::LONG, round, 4);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, round, 3);
+    e.mov64(scratch, reinterpret_cast<uintptr_t>(rounding));
+    e.load(Width::LONG, round, Address(scratch, round, 2));
     e.load32(scratch, RSP);
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, scratch, ~0x6000u);
     e.arithmetic(Arithmetic::OR, Width::LONG, scratch, round);
