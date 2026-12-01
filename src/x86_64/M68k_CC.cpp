@@ -56,15 +56,9 @@ void FlagUpdate::finish()
         e.conditionalMove(Width::LONG, old_zero, scratch, NOT_EQUAL);
         e.address(Width::LONG, cc, Address(cc, old_zero, 0));
     }
-    if (updated == SR_X && from_native == SR_X) {
-        e.conditionalMove(Width::LONG, cc, scratch, BELOW);
-    } else if (from_native & (SR_C | SR_X)) {
+    if ((from_native & SR_C) && !(from_native & SR_X)) {
         e.set8(scratch, BELOW);
-        if (from_native & SR_C) { e.address(Width::LONG, cc, Address(cc, scratch, 0)); }
-        if (from_native & SR_X) {
-            e.address(Width::LONG, scratch, Address(scratch, scratch, 0));
-            e.address(Width::LONG, cc, Address(cc, scratch, 3));
-        }
+        e.address(Width::LONG, cc, Address(cc, scratch, 0));
     }
     if (from_native & SR_V) {
         e.set8(scratch, OVERFLOW);
@@ -77,6 +71,13 @@ void FlagUpdate::finish()
     if (from_native & SR_N) {
         e.set8(scratch, SIGN);
         e.address(Width::LONG, cc, Address(cc, scratch, 3));
+    }
+    if (from_native & SR_X) {
+        // CF supplies X and, when live, C. SETcc and LEA preserve it.
+        if (updated != SR_X) {
+            e.address(Width::LONG, scratch, Address(cc, from_native & SR_XC));
+        }
+        e.conditionalMove(Width::LONG, cc, scratch, BELOW);
     }
     host_flags = from_native & SR_NZVC;
     if (old_zero != NO_REGISTER) { host_flags &= ~SR_Z; }
