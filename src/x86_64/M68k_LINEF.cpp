@@ -984,7 +984,10 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
     if ((extension & 0x44) == 0x40) {
         e.convertScalar(Precision::DOUBLE, Precision::SINGLE, dest, source, source);
         e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
-    } else if (dest != source) { e.moveScalarZero(Precision::DOUBLE, dest, source); }
+    } else if (dest != source) {
+        // Only the low double belongs to the guest FP register.
+        e.moveVector(dest, source);
+    }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
