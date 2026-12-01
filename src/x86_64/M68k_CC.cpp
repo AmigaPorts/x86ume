@@ -162,8 +162,8 @@ void EMIT_JumpOnCondition(struct TranslatorContext* ctx, uint8_t condition, uint
 }
 
 // Capture a scalar compare's four outcomes directly as guest FPSR conditions.
-// Unlike integer comparisons, unordered sets CF/ZF/PF together. Preserve those
-// flags until all three selections finish; guest I is cleared as in A64.h.
+// UCOMIS encodes greater, less, equal and unordered in (ZF << 1) | CF.
+// Guest I is cleared as in A64.h.
 void EMIT_GetFPUFlags(struct TranslatorContext* ctx, uint8_t fpsr)
 {
     using namespace Emu68::X86_64;
@@ -177,13 +177,12 @@ void EMIT_GetFPUFlags(struct TranslatorContext* ctx, uint8_t fpsr)
     }
     Register result = static_cast<Register>(RA_AllocARMRegister(ctx));
     Register value = static_cast<Register>(RA_AllocARMRegister(ctx));
-    e.mov32(result, FPSR_N);
-    e.mov32(value, 0);
-    e.conditionalMove(Width::LONG, result, value, ABOVE);
-    e.mov32(value, FPSR_Z);
-    e.conditionalMove(Width::LONG, result, value, EQUAL);
-    e.mov32(value, FPSR_NAN);
-    e.conditionalMove(Width::LONG, result, value, PARITY);
+    static constexpr uint32_t conditions[] = {0, FPSR_N, FPSR_Z, FPSR_NAN};
+    e.mov32(result, 0);
+    e.set8(result, EQUAL);
+    e.arithmetic(Arithmetic::ADC, Width::LONG, result, result);
+    e.mov64(value, reinterpret_cast<uintptr_t>(conditions));
+    e.load(Width::LONG, result, Address(value, result, 2));
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, static_cast<Register>(fpsr),
         ~(FPSR_N | FPSR_Z | FPSR_I | FPSR_NAN));
     e.arithmetic(Arithmetic::OR, Width::LONG, static_cast<Register>(fpsr), result);
