@@ -505,12 +505,11 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
 {
     auto& e = tc.native();
     e.vectorToInteger(Width::QUAD, value, source);
-    e.mov64(mantissa, value);
-    e.shift(Shift::SHL, Width::QUAD, mantissa, 1);
-    auto zero = e.jump(EQUAL);
     e.mov64(exponent, value);
-    e.shift(Shift::SHR, Width::QUAD, exponent, 52);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, exponent, 0x7ff);
+    e.shift(Shift::SHL, Width::QUAD, exponent, 1);
+    auto zero = e.jump(EQUAL);
+    // The sign has already shifted out. The top eleven bits are the exponent.
+    e.shift(Shift::SHR, Width::QUAD, exponent, 53);
     e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 0x7ff);
     auto special = e.jump(EQUAL);
 
@@ -522,8 +521,8 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
     e.arithmetic(Arithmetic::OR, Width::LONG, exponent, mantissa);
     e.swap32(exponent);
     e.store32(exponent, base, offset);
-    e.shift(Shift::SHL, Width::QUAD, value, 12);
-    e.shift(Shift::SHR, Width::QUAD, value, 1);
+    // Align the 52 fraction bits beneath the explicit integer bit.
+    e.shift(Shift::SHL, Width::QUAD, value, 11);
     e.bit(Bit::SET, Width::QUAD, value, uint8_t(63));
     e.swap64(value);
     e.store64(value, base, offset + 4);
