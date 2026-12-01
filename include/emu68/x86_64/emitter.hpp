@@ -168,10 +168,9 @@ class Emitter {
         if (prefix != 0x40 || width == Width::BYTE) { byte(prefix); }
     }
 
-    void moveBE32(uint8_t opcode, Register reg, Register base, int32_t offset)
+    void moveBE32(uint8_t opcode, Register reg, const Address& address)
     {
         instruction();
-        Address address(base, offset);
         memoryPrefix(Width::LONG, reg, address);
         byte(0x0f);
         byte(0x38);
@@ -872,8 +871,10 @@ public:
     void store16(Register source, Register base, int32_t offset = 0) { store(Width::WORD, source, Address(base, offset)); }
     void store32(Register source, Register base, int32_t offset = 0) { store(Width::LONG, source, Address(base, offset)); }
     void store64(Register source, Register base, int32_t offset = 0) { store(Width::QUAD, source, Address(base, offset)); }
-    void loadBE32(Register dest, Register base, int32_t offset) { moveBE32(0xf0, dest, base, offset); }
-    void storeBE32(Register source, Register base, int32_t offset) { moveBE32(0xf1, source, base, offset); }
+    void loadBE32(Register dest, Register base, int32_t offset) { moveBE32(0xf0, dest, Address(base, offset)); }
+    void storeBE32(Register source, Register base, int32_t offset) { moveBE32(0xf1, source, Address(base, offset)); }
+    void loadBE32(Register dest, const Address& address) { moveBE32(0xf0, dest, address); }
+    void storeBE32(Register source, const Address& address) { moveBE32(0xf1, source, address); }
 
     // LEA preserves flags. A LONG destination truncates the address to 32 bits.
     void address(Width width, Register dest, const Address& operand)

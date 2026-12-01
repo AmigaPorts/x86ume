@@ -57,6 +57,7 @@ public:
 
     bool good() const { return m_emitter.good(); }
     void setMovbe(bool enabled) { m_use_movbe = enabled; }
+    bool useMovbe() const { return m_use_movbe; }
     // Exclude native registers whose current values the caller must copy before
     // reserving them for an instruction with implicit operands.
     Register allocGPR(Register required = NO_REGISTER, uint16_t excluded = 0);

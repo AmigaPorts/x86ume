@@ -89,6 +89,12 @@ static void store(M68kTranslatorContext& tc, uint8_t size, Register source, cons
         (operand.displacement != 0 && !(displacement_mode && directOffset(size, operand.displacement)))) {
         memory.address32 = true;
     }
+
+    if (size == 4 && tc.gpr.useMovbe()) {
+        e.storeBE32(source, memory);
+        return;
+    }
+
     Register value = source;
     if (size != 1) {
         value = tc.gpr.allocGPR();
