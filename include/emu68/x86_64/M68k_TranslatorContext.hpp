@@ -104,6 +104,7 @@ public:
     X86_64::Emitter& native() { return emitter; }
     bool good() const { return emitter.good(); }
     void endInstruction() { gpr.endInstruction(); fpr.endInstruction(); }
+    void pushReturnPC(X86_64::Register sp, int32_t offset);
     uint8_t changed(X86_64::Register reg);
     uint8_t getControl(ControlRegister& control);
     void storeControl(ControlRegister& control, bool retain = true);

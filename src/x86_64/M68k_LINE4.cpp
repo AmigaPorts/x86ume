@@ -36,15 +36,10 @@ uint32_t EMIT_JSR(struct TranslatorContext* ctx, uint16_t opcode)
     EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1, nullptr);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     EMIT_FlushPC(ctx);
-    Register saved = static_cast<Register>(RA_AllocARMRegister(ctx));
-    e.mov32(saved, M68kTranslatorContext::NATIVE_PC);
-    e.swap32(saved);
-    e.address(Width::LONG, sp, Address(sp, -4));
-    e.store32(saved, sp);
+    tc.pushReturnPC(sp, 0);
     // Keep the original alias behavior: for JSR (A7), ea is the same cached
     // register as sp and the target is therefore the decremented stack pointer.
     e.mov32(M68kTranslatorContext::NATIVE_PC, static_cast<Register>(ea));
-    RA_FreeARMRegister(ctx, saved);
     RA_FreeARMRegister(ctx, ea);
     EMIT_ResetOffsetPC(ctx);
     ctx->tc_M68kCodePtr += ext_words;

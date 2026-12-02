@@ -42,14 +42,8 @@ uint32_t EMIT_BRA(struct TranslatorContext* ctx, uint16_t opcode)
 
     if (opcode & 0x100) {
         Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
-        Register saved = static_cast<Register>(RA_AllocARMRegister(ctx));
         // Save the sequential return address before replacing PC with the target.
-        e.address(Width::LONG, saved, Address(M68kTranslatorContext::NATIVE_PC,
-            pc_offset + static_cast<int>(extension_size)));
-        e.swap32(saved);
-        e.address(Width::LONG, sp, Address(sp, -4));
-        e.store32(saved, sp);
-        RA_FreeARMRegister(ctx, saved);
+        tc.pushReturnPC(sp, pc_offset + static_cast<int>(extension_size));
     }
 
     // Guest PC arithmetic wraps at 32 bits, including long displacements.

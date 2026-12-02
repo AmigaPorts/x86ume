@@ -135,4 +135,35 @@ void M68kTranslatorContext::flushControl(ControlRegister& control)
     control.modified = false;
 }
 
+void M68kTranslatorContext::pushReturnPC(Register sp, int32_t offset)
+{
+    Register value = NATIVE_PC;
+
+    if (offset || !gpr.useMovbe()) {
+        value = gpr.allocGPR();
+        changed(value);
+
+        if (offset) {
+            emitter.address(Width::LONG, value, Address(NATIVE_PC, offset));
+        } else {
+            emitter.mov32(value, NATIVE_PC);
+        }
+
+        if (!gpr.useMovbe()) {
+            emitter.swap32(value);
+        }
+    }
+
+    emitter.address(Width::LONG, sp, Address(sp, -4));
+    if (gpr.useMovbe()) {
+        emitter.storeBE32(value, Address(sp));
+    } else {
+        emitter.store32(value, sp);
+    }
+
+    if (value != NATIVE_PC) {
+        gpr.freeGPR(value);
+    }
+}
+
 } // namespace Emu68::M68k
