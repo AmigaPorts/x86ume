@@ -53,8 +53,7 @@ M68kTranslatorContext::~M68kTranslatorContext()
 
 M68kTranslatorContext::Snapshot::Snapshot(const M68kTranslatorContext& ctx)
     : owner(&ctx), registers(ctx.fpr.save()), cc(ctx.cc), fpcr(ctx.fpcr), fpsr(ctx.fpsr),
-      changed_mask(ctx.changed_mask), reg_ctx(ctx.reg_ctx), flags(host_flags), next_branch_flags(ctx.next_branch_flags),
-      code_ptr(ctx.tc_M68kCodePtr),
+      changed_mask(ctx.changed_mask), reg_ctx(ctx.reg_ctx), flags(host_flags), code_ptr(ctx.tc_M68kCodePtr),
       pc_rel(_pc_rel), count(insn_count), fpiar(val_FPIAR),
       epilogue_size(ctx.result.epilogue_size), conditionals_count(ctx.result.conditionals_count), stop_translation(ctx.stop_translation),
       soft_break(ctx.soft_break), pending_exit(ctx.pending_exit)
@@ -73,7 +72,6 @@ size_t M68kTranslatorContext::restore(const Snapshot& snapshot, bool retain_code
     changed_mask = snapshot.changed_mask | (retain_code ? emitted_mask : 0);
     reg_ctx = snapshot.reg_ctx;
     host_flags = snapshot.flags;
-    next_branch_flags = snapshot.next_branch_flags;
     tc_M68kCodePtr = snapshot.code_ptr;
     _pc_rel = snapshot.pc_rel;
     insn_count = snapshot.count;

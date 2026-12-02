@@ -56,7 +56,6 @@ static uint32_t emitCompare(struct TranslatorContext* ctx, uint16_t opcode, bool
             tc.native().arithmetic(Arithmetic::CMP, width, static_cast<Register>(dest), static_cast<Register>(source));
         }
         flags.finish();
-        tc.next_branch_flags = host_flags;
     }
     RA_FreeARMRegister(ctx, source);
     RA_FreeARMRegister(ctx, dest);

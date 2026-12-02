@@ -387,9 +387,6 @@ extern "C" uint16_t EMIT_InstructionPrefix(struct TranslatorContext* ctx)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     uint16_t opcode = cache_read_16(ICACHE, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr)));
-    uint8_t branch_flags = tc.next_branch_flags;
-    tc.next_branch_flags = 0;
-    size_t start = e.size();
     host_flags = 0;
     if (globals.debug > 2) {
         e.nop();
@@ -409,10 +406,6 @@ extern "C" uint16_t EMIT_InstructionPrefix(struct TranslatorContext* ctx)
             e.load16(scratch, M68kTranslatorContext::NATIVE_PC, offset);
             tc.gpr.freeGPR(scratch);
         }
-    }
-    // Instrumentation and chip slowdown may insert code before the branch.
-    if (opcode >= 0x6200 && opcode < 0x7000 && e.size() == start) {
-        host_flags = branch_flags;
     }
     return opcode;
 }
