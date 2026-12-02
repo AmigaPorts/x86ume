@@ -198,10 +198,8 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
     if (fused) { mask = M68K_GetSRMask(ctx->tc_M68kCodePtr + extensions + fused - 1); }
     if (!movea) {
         if (immediate) {
-            // The original immediate path classifies the encoded value using
-            // the final (possibly fused) size, independently of the load.
-            int32_t flag_value = result_size == 1 ? int8_t(immediate_value) :
-                result_size == 2 ? int16_t(immediate_value) : int32_t(immediate_value);
+            int32_t flag_value = size == 1 ? int8_t(immediate_value) :
+                size == 2 ? int16_t(immediate_value) : int32_t(immediate_value);
             immediateFlags(tc, mask, mask & (flag_value < 0 ? SR_N : flag_value == 0 ? SR_Z : 0));
         } else { moveFlags(tc, mask, result_size, value); }
     }
