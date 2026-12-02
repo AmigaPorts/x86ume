@@ -766,12 +766,22 @@ uint32_t EMIT_ByteSwap(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
-    uint8_t mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
+    uint16_t* last = ctx->tc_M68kCodePtr + 1;
+    uint8_t mask = M68K_GetSRMask(last);
     Register reg = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
     e.swap32(reg);
+
+    // The final word rotate sets N/Z from the low word and leaves X alone.
     Emu68::M68k::FlagUpdate flags(tc, mask, mask & SR_NZ);
-    if (mask & SR_NZ) { e.test(Width::LONG, reg, reg); }
+    if (mask & SR_NZ) { e.test(Width::WORD, reg, reg); }
     flags.finish();
+    if (mask & SR_C) {
+        bool left = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(last)) & 0x100;
+        Register cc = static_cast<Register>(RA_ModifyCC(ctx));
+        e.bit(Bit::TEST, Width::LONG, reg, left ? 0 : 15);
+        e.arithmeticImmediate(Arithmetic::ADC, Width::LONG, cc, 0);
+    }
+
     EMIT_AdvancePC(ctx, 6);
     ctx->tc_M68kCodePtr += 2;
     return 3;
