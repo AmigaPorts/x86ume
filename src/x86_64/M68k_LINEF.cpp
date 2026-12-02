@@ -967,6 +967,8 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
     uint8_t ext_words = 1;
     VectorRegister dest;
     VectorRegister source;
+    bool round_to_single = (extension & 0x44) == 0x40;
+
     if (!(extension & 0x4000)) {
         source = static_cast<VectorRegister>(RA_MapFPURegister(ctx, (extension >> 10) & 7));
         dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
@@ -977,8 +979,14 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
             static_cast<uint8_t>(tc.fpr.mapFPRForWrite((extension >> 7) & 7));
         FPU_FetchData(ctx, &reg, opcode, extension, &ext_words, 0);
         source = dest = static_cast<VectorRegister>(reg);
+
+        // A single-precision operand is already exact after FPU_FetchData widens it.
+        if (size == 1) {
+            round_to_single = false;
+        }
     }
-    if ((extension & 0x44) == 0x40) {
+
+    if (round_to_single) {
         e.convertScalar(Precision::DOUBLE, Precision::SINGLE, dest, source, source);
         e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
     } else if (dest != source) {
