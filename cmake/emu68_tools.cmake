@@ -16,6 +16,8 @@ function(add_emu68_tools source_dir)
     set(BOARD_RESIDENTS OFF)
     if(AMIGA_MEMORY_LAYOUT OR FORCE_ROM_BOOT)
         set(BOARD_RESIDENTS ON)
+        list(TRANSFORM PC_ROM_MODULES APPEND "_header" OUTPUT_VARIABLE PC_ROM_TARGETS)
+        set(TOOLS_BUILD_ARGS --target AROSBootstrap bootstrap_modules_rom_header pc_emu68rom_header ${PC_ROM_TARGETS})
     endif()
 
     ExternalProject_Add(
@@ -28,10 +30,11 @@ function(add_emu68_tools source_dir)
             -DM68K_FPU=custom
             -DM68K_CRT=custom
             -DCMAKE_BUILD_TYPE=Release
+            "-DCMAKE_C_FLAGS=-fomit-frame-pointer -finline-stringops=memcpy"
             -DEMU68_BOARD_RESIDENTS=${BOARD_RESIDENTS}
             "-DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/emu68-tools"
         BUILD_COMMAND "${source_dir}/build-scripts/build-m68k-amigaos-cmake"
-            --build <BINARY_DIR>
+            --build <BINARY_DIR> ${TOOLS_BUILD_ARGS}
         BUILD_IN_SOURCE 0
         BUILD_ALWAYS TRUE
         BUILD_BYPRODUCTS ${PC_ROM_HEADERS}
