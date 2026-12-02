@@ -583,9 +583,16 @@ void boot(void *dtree)
 
     const char* interrupt_error = pcDescribeInterruptVectors(guest_interrupt_vectors, 4);
     if (interrupt_error) { startupFailure(interrupt_error); }
-    for (unsigned i = 0; i < 4; ++i) { cpu_caches[i].apic_id = pcCpuId(i); }
+    uint32_t common_cache_block_size = cpu_caches[0].block_size;
+    for (unsigned i = 0; i < 4; ++i) {
+        cpu_caches[i].apic_id = pcCpuId(i);
+        if (cpu_caches[i].block_size != cpu_caches[0].block_size) {
+            common_cache_block_size = 0;
+        }
+    }
     const char* cache_error = pcDescribeCpuCaches(cpu_caches, 4);
     if (cache_error) { startupFailure(cache_error); }
+    cpuSetCommonCacheBlockSize(common_cache_block_size);
 
     kprintf("[BOOT] IDT set to %p\n", cpu_tables[0].idt);
     kprintf("[BOOT] Timer frequency: %d kHz\n", ((uint64_t)pcTimerFrequency() + 500) / 1000);

@@ -8,9 +8,22 @@
 */
 
 #include "support.h"
+#include "emu68/x86_64/cpu.h"
+
+static uint32_t common_cache_block_size;
+
+void cpuSetCommonCacheBlockSize(uint32_t size)
+{
+    __atomic_store_n(&common_cache_block_size, size, __ATOMIC_RELAXED);
+}
 
 static uintptr_t cacheLineSize(void)
 {
+    uint32_t common = __atomic_load_n(&common_cache_block_size, __ATOMIC_RELAXED);
+    if (common) {
+        return common;
+    }
+
     uint32_t eax = 1;
     uint32_t ebx, ecx, edx;
     __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : : "memory");

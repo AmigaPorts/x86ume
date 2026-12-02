@@ -22,6 +22,9 @@ const char* cpuInit(void);
 // Returns zero for unavailable/invalid enumeration; no assumed line size.
 uint32_t cpuCacheBlockSize(void);
 
+// Set after all CPUs have reported their CLFLUSH size. Zero selects per-CPU CPUID.
+void cpuSetCommonCacheBlockSize(uint32_t size);
+
 // The caller supplies resident, writable, 64-byte-aligned kernel storage.
 // Restore changes architectural x87/SSE/AVX state, including rounding/status.
 void cpuSaveFpState(struct CpuFpState* state);
