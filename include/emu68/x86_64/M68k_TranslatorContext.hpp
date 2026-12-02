@@ -50,6 +50,8 @@ public:
     X86_64::GPRAllocator gpr;
     X86_64::FPRAllocator fpr;
     uint8_t reg_ctx = 0xff;
+    // CMP and TST leave these native condition flags available to the next Bcc.
+    uint8_t next_branch_flags = 0;
     // Native counterpart of MARKER_STOP. The builder stops decoding after
     // this handler and emits the ordinary block epilogue.
     bool stop_translation = false;
@@ -80,7 +82,7 @@ public:
         X86_64::FPRAllocator::Snapshot registers;
         ControlRegister cc, fpcr, fpsr;
         uint16_t changed_mask;
-        uint8_t reg_ctx, flags;
+        uint8_t reg_ctx, flags, next_branch_flags;
         uint16_t* code_ptr;
         int32_t pc_rel;
         uint32_t count, fpiar;

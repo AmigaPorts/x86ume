@@ -1013,6 +1013,7 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
     if (!flags_emitted) {
         Emu68::M68k::logicalFlags(tc, static_cast<Register>(source), static_cast<Width>(size), mask);
     }
+    tc.next_branch_flags = host_flags & mask & SR_NZ;
     RA_FreeARMRegister(ctx, source);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
