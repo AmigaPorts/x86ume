@@ -20,6 +20,8 @@ const char* pcTimerInit(const struct PcAcpiHpet* hpet, uintptr_t mapped_base);
 // Valid after successful initialization. These provide the physical counter
 // and frequency used by both original guest interfaces (CNTVAL/TB and CNTFRQ).
 // No locks or floating-point state are used; reads may run in an interrupt.
+// The mapped main counter is fixed before guest code is translated.
+uintptr_t pcTimerCounterAddress(void);
 uint64_t pcTimerCount(void);
 uint32_t pcTimerFrequency(void);
 

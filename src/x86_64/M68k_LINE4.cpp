@@ -1383,11 +1383,12 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
             e.mov32(reg, value);
         }
     } else if (control >= 0xe0 && control <= 0xe6 && !write) {
-        if (control <= 0xe2) {
-            callControl(tc, control == 0xe0 ? reinterpret_cast<uintptr_t>(pcTimerFrequency) :
-                reinterpret_cast<uintptr_t>(pcTimerCount), reg);
-            if (control == 0xe2) { e.shift(Shift::SHR, Width::QUAD, reg, 32); }
-            else { e.mov32(reg, reg); }
+        if (control == 0xe0) {
+            e.mov32(reg, pcTimerFrequency());
+        } else if (control <= 0xe2) {
+            // Each MOVEC reads one counter half independently.
+            e.mov64(reg, pcTimerCounterAddress() + (control - 0xe1) * sizeof(uint32_t));
+            e.load32(reg, reg);
         } else if (control <= 0xe4) {
             if (control == 0xe3) {
                 // Only the low word contributes to a low-word read, including

@@ -71,6 +71,11 @@ const char* pcTimerInit(const struct PcAcpiHpet* hpet, uintptr_t mapped_base)
     return NULL;
 }
 
+uintptr_t pcTimerCounterAddress(void)
+{
+    return hpet_base + HPET_COUNTER;
+}
+
 uint64_t pcTimerCount(void)
 {
     uint32_t high, low, next_high;
