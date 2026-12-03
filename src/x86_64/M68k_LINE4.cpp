@@ -73,14 +73,24 @@ uint32_t EMIT_JMP(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+static void loadReturnPC(M68kTranslatorContext& tc, Register sp)
+{
+    auto& e = tc.native();
+    if (tc.gpr.useMovbe()) {
+        e.loadBE32(M68kTranslatorContext::NATIVE_PC, sp, 0);
+    } else {
+        e.load32(M68kTranslatorContext::NATIVE_PC, sp);
+        e.swap32(M68kTranslatorContext::NATIVE_PC);
+    }
+}
+
 uint32_t EMIT_RTD(struct TranslatorContext* ctx, uint16_t)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     int16_t addend = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
-    e.load32(M68kTranslatorContext::NATIVE_PC, sp);
-    e.swap32(M68kTranslatorContext::NATIVE_PC);
+    loadReturnPC(tc, sp);
     if (addend != -4) { e.address(Width::LONG, sp, Address(sp, 4 + addend)); }
     EMIT_ResetOffsetPC(ctx);
     tc.stop_translation = true;
@@ -103,8 +113,7 @@ uint32_t EMIT_RTR(struct TranslatorContext* ctx, uint16_t)
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, SR_CCR);
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cc, ~SR_CCR);
     e.arithmetic(Arithmetic::OR, Width::LONG, cc, value);
-    e.load32(M68kTranslatorContext::NATIVE_PC, sp);
-    e.swap32(M68kTranslatorContext::NATIVE_PC);
+    loadReturnPC(tc, sp);
     e.address(Width::LONG, sp, Address(sp, 4));
     RA_FreeARMRegister(ctx, value);
     host_flags = 0;
@@ -118,8 +127,7 @@ uint32_t EMIT_RTS(struct TranslatorContext* ctx, uint16_t)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
-    e.load32(M68kTranslatorContext::NATIVE_PC, sp);
-    e.swap32(M68kTranslatorContext::NATIVE_PC);
+    loadReturnPC(tc, sp);
     e.address(Width::LONG, sp, Address(sp, 4));
     EMIT_ResetOffsetPC(ctx);
     uint16_t* ret_addr = M68K_PopReturnAddress(nullptr);
@@ -578,8 +586,7 @@ uint32_t EMIT_RTE(struct TranslatorContext* ctx, uint16_t)
     // RTE restores all sixteen stacked SR bits, unlike MOVE to SR. Preserve
     // the original word-pop/longword-pop order and contiguous accesses at 4 GiB.
     e.address(Width::QUAD, sp, Address(sp, 2));
-    e.load32(M68kTranslatorContext::NATIVE_PC, sp);
-    e.swap32(M68kTranslatorContext::NATIVE_PC);
+    loadReturnPC(tc, sp);
     e.address(Width::LONG, sp, Address(sp, 6));
     e.testImmediate(Width::LONG, format, 0x20);
     auto short_frame = e.jump(EQUAL);
