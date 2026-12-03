@@ -107,15 +107,15 @@ static __attribute__((always_inline)) inline uint32_t executeCode(void* code, st
     register uint32_t native_pc __asm__("r14") = pc;
     register struct M68KState* native_ctx __asm__("r15") = ctx;
     // Inline in MainLoop: GCC preserves the caller's callee-saved registers
-    // once in the loop prologue, not around every JIT call. RAX holds the
-    // call target on entry and may be overwritten by the unit.
+    // once in the loop prologue, not around every JIT call. Keep the cached
+    // entry in RBX through the verification-tag check and indirect call.
     // R15 is an input: units preserve the context pointer across all exits.
     // Compile without the red zone; MainLoop's C calls also require an aligned
     // outgoing stack. The unit enters with the normal SysV stack alignment.
     __asm__ volatile("call *%[entry]"
-        : "+r"(native_pc), [entry] "+a"(code)
+        : "+r"(native_pc), [entry] "+b"(code)
         : "r"(native_ctx)
-        : "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
+        : "rax", "rcx", "rdx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
           "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
           "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
     return native_pc;
