@@ -259,6 +259,54 @@ static void resourceTemplate(struct AcpiTreeBuilder* builder, of_node_t* node,
     uacpi_object_unref(object);
 }
 
+static int hasPnpId(of_node_t* node, const char* property_name, const char* id)
+{
+    const of_property_t* prop = dt_find_property(node, property_name);
+    if (!prop) { return 0; }
+    // Both identifier() and compatibleIds() store complete NUL-terminated IDs.
+    const char* ids = prop->op_value;
+    for (size_t i = 0; i < prop->op_length; i += strlen(ids + i) + 1) {
+        if (!strcmp(ids + i, id)) { return 1; }
+    }
+    return 0;
+}
+
+static void hidDescriptorAddress(struct AcpiTreeBuilder* builder, of_node_t* node, uacpi_namespace_node* source)
+{
+    // HID over I2C 1.0, firmware device-specific method, revision 1.
+    static const uint8_t uuid[] = {0xf7, 0xf6, 0xdf, 0x3c, 0x67, 0x42, 0x55, 0x45,
+        0xad, 0x05, 0xb3, 0x0a, 0x3d, 0x89, 0x38, 0xde};
+    static const char name[] = "hid-descr-addr";
+    if ((!hasPnpId(node, "acpi,cid", "PNP0C50") && !hasPnpId(node, "acpi,hid", "PNP0C50")) ||
+        !hasObject(builder, node, source, "_DSM", name)) { return; }
+
+    uacpi_object* argv[] = {
+        uacpi_object_create_buffer((uacpi_data_view){.const_bytes = uuid, .length = sizeof(uuid)}),
+        uacpi_object_create_integer(1), uacpi_object_create_integer(0),
+        uacpi_object_create_package((uacpi_object_array){0})
+    };
+    uacpi_object_array args = {.objects = argv, .count = 4};
+    uacpi_object* mask = NULL;
+    uacpi_data_view bytes;
+    uacpi_status status = UACPI_STATUS_OUT_OF_MEMORY;
+    if (argv[0] && argv[1] && argv[2] && argv[3]) {
+        status = uacpi_eval_buffer(source, "_DSM", &args, &mask);
+        if (status == UACPI_STATUS_OK) { status = uacpi_object_get_buffer(mask, &bytes); }
+        if (status == UACPI_STATUS_OK && bytes.length && (bytes.const_bytes[0] & 3) == 3) {
+            uacpi_u64 reg;
+            status = uacpi_object_assign_integer(argv[2], 1);
+            if (status == UACPI_STATUS_OK) { status = uacpi_eval_integer(source, "_DSM", &args, &reg); }
+            if (status == UACPI_STATUS_OK) {
+                if (reg <= UINT16_MAX) { integerProperty(builder, node, name, reg, 1); }
+                else { status = UACPI_STATUS_INVALID_ARGUMENT; }
+            }
+        }
+    }
+    if (status != UACPI_STATUS_OK) { evaluationError(builder, node, name, status); }
+    uacpi_object_unref(mask);
+    for (unsigned i = 0; i < args.count; ++i) { uacpi_object_unref(argv[i]); }
+}
+
 static void objectInfo(struct AcpiTreeBuilder* builder, of_node_t* node,
     uacpi_namespace_node* source, uacpi_object_type type)
 {
@@ -356,6 +404,9 @@ static uacpi_iteration_decision describeDevice(void* context, uacpi_namespace_no
         // PowerResource._STA returns its on/off state, not Device._STA flags.
         if (device_state) {
             textProperty(builder, node, "status", (state & 3) == 3 ? "okay" : "disabled");
+            if (type == UACPI_OBJECT_DEVICE && (state & 3) == 3 && !uacpi_namespace_node_is_alias(source)) {
+                hidDescriptorAddress(builder, node, source);
+            }
         }
     } else if (status != UACPI_STATUS_NOT_FOUND) {
         evaluationError(builder, node, "acpi,sta", status);
