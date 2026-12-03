@@ -139,9 +139,11 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
         }
     } else {
         bool reserved = loadShiftCount(tc, (opcode >> 9) & 7);
-        Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
         // The zero-extended longword stays zero above bit 31 after LSR.
         bool in_place = size == 4 && !left && !arithmetic;
+        // A new mapping loads the operand with a zero-extending 32-bit load.
+        bool fresh_dest = in_place && tc.gpr.tryGetGPR(opcode & 7) == NO_REGISTER;
+        Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
         Register result = in_place ? dest : tc.gpr.allocGPR();
         Register cc = mask ? static_cast<Register>(RA_ModifyCC(ctx)) : NO_REGISTER;
         Register carry = mask & SR_XC ? tc.gpr.allocGPR() : NO_REGISTER;
@@ -149,7 +151,7 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
         if (carry != NO_REGISTER) { e.mov32(carry, 0); }
         if (!left && arithmetic) { e.extend(width, Width::QUAD, result, dest, true); }
         else if (!left && size < 4) { e.extend(width, Width::LONG, result, dest, false); }
-        else { e.mov32(result, dest); }
+        else if (!fresh_dest) { e.mov32(result, dest); }
         Fixup zero{};
         if (mask & SR_XC) {
             e.testImmediate(Width::LONG, RCX, 63);
