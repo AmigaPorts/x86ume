@@ -158,7 +158,10 @@ Register GPRAllocator::map(unsigned guest, bool load, bool dirty)
     }
     changed(reg);
     m_state.pinned |= 1u << reg;
-    if (dirty) { m_state.dirty |= 1u << reg; }
+    if (dirty) {
+        m_state.dirty |= 1u << reg;
+        m_state.fixed_zero_extended &= ~(1u << reg);
+    }
     touch(reg);
     return reg;
 }
@@ -170,6 +173,7 @@ void GPRAllocator::setDirtyGPR(unsigned guest)
     if (reg == NO_REGISTER) { fail(); return; }
     changed(reg);
     m_state.dirty |= 1u << reg;
+    m_state.fixed_zero_extended &= ~(1u << reg);
 }
 
 void GPRAllocator::exchangeGPRs(unsigned first, unsigned second)
@@ -186,7 +190,9 @@ void GPRAllocator::exchangeGPRs(unsigned first, unsigned second)
         m_state.guest[first_reg] = second;
         m_state.guest[second_reg] = first;
     }
-    m_state.dirty |= (1u << first_reg) | (1u << second_reg);
+    uint16_t exchanged = (1u << first_reg) | (1u << second_reg);
+    m_state.dirty |= exchanged;
+    m_state.fixed_zero_extended &= ~exchanged;
 }
 
 void GPRAllocator::storeDirtyGPRs()
@@ -208,11 +214,18 @@ void GPRAllocator::flushAllGPRs()
     }
 }
 
+void GPRAllocator::noteZeroExtended(Register reg)
+{
+    if (reg < NO_REGISTER) {
+        m_state.fixed_zero_extended |= m_fixed & (1u << reg);
+    }
+}
+
 void GPRAllocator::finishFixedGPRs()
 {
     // The following unit expects a 32-bit value, just like a context reload.
     // Native address calculations within this unit may have used wider values.
-    uint16_t changed = m_fixed & m_state.dirty;
+    uint16_t changed = m_fixed & m_state.dirty & ~m_state.fixed_zero_extended;
     while (changed) {
         Register reg = static_cast<Register>(__builtin_ctz(changed));
         m_emitter.mov32(reg, reg);

@@ -18,6 +18,7 @@ class GPRAllocator {
         uint16_t dirty;
         uint16_t pinned;
         uint16_t temporary;
+        uint16_t fixed_zero_extended;
     } m_state{};
 
     Emitter& m_emitter;
@@ -60,6 +61,9 @@ public:
     // Install an already live entry mapping before emitting the unit.
     void bindFixedGPR(unsigned guest, Register reg);
     bool hasFixedGPRs() const { return m_fixed != 0; }
+    // Record a fixed mapping overwritten on every path with a 32-bit result.
+    // Mapping it for another write discards this proof.
+    void noteZeroExtended(Register reg);
     void finishFixedGPRs();
     void setMovbe(bool enabled) { m_use_movbe = enabled; }
     bool useMovbe() const { return m_use_movbe; }

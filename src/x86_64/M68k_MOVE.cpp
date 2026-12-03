@@ -59,6 +59,7 @@ uint32_t EMIT_moveq(struct TranslatorContext* ctx)
         e.arithmetic(Arithmetic::XOR, Width::LONG, dest, dest);
         host_flags = 0;
     } else { e.mov32(dest, static_cast<uint32_t>(value)); }
+    tc.gpr.noteZeroExtended(dest);
     // The original sets N or Z whenever any result flags are live, including
     // when that particular flag was removed by the look-ahead scanner.
     immediateFlags(tc, mask, value < 0 ? SR_N : value == 0 ? SR_Z : 0);
@@ -117,8 +118,11 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
             } else {
                 e.load32(first, base, predecrement ? 4 : 0); e.swap32(first);
                 e.load32(last, base, predecrement ? 0 : 4); e.swap32(last);
+                tc.gpr.noteZeroExtended(first);
+                tc.gpr.noteZeroExtended(last);
             }
             if (!predecrement) { e.address(Width::LONG, base, Address(base, 8)); }
+            tc.gpr.noteZeroExtended(base);
             Register flags_value = last;
             if (storing || second_guest < 8) { mask = M68K_GetSRMask(ctx->tc_M68kCodePtr + 1); }
             else if (first_guest < 8) { flags_value = first; }
@@ -170,6 +174,9 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
             extensions = size == 4 ? 2 : 1;
         } else if (sign) { e.extend(static_cast<Width>(size), Width::LONG, value, source, true); }
         else if (value != source) { e.mov(static_cast<Width>(size), value, source); }
+        if (result_size == 4 && (sign || value != source)) {
+            tc.gpr.noteZeroExtended(value);
+        }
         loaded_in_dest = true;
     } else {
         uint8_t reg = 0xff;
@@ -194,6 +201,7 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
         }
         EMIT_LoadFromEffectiveAddress(ctx, size | (sign ? 0x80 : 0), &reg, source_ea, &extensions, 1, nullptr);
         value = static_cast<Register>(reg);
+        if (loaded_in_dest) { tc.gpr.noteZeroExtended(value); }
     }
     if (fused) { mask = M68K_GetSRMask(ctx->tc_M68kCodePtr + extensions + fused - 1); }
     if (!movea) {
