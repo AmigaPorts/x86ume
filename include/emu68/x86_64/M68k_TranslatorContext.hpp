@@ -116,6 +116,9 @@ public:
     size_t restore(const Snapshot& snapshot, bool retain_code = false);
 };
 
+// Apply the effective-address width used for guest memory accesses.
+X86_64::Address guestMemoryAddress(X86_64::Address address, uint8_t size, bool displacement_mode);
+
 // Shared by the native privileged instruction handlers.
 void privilegeExit(M68kTranslatorContext& tc, const M68kTranslatorContext::Snapshot& entry, X86_64::Fixup branch,
     bool conditional = false);

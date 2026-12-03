@@ -58,18 +58,22 @@ static bool directOffset(uint8_t size, int32_t offset)
         (offset >= 0 && offset < 4096 * size && (offset & (size - 1)) == 0);
 }
 
+Address Emu68::M68k::guestMemoryAddress(Address operand, uint8_t size, bool displacement_mode)
+{
+    if (operand.base == NO_REGISTER || operand.index != NO_REGISTER ||
+        (operand.displacement != 0 && !(displacement_mode && directOffset(size, operand.displacement)))) {
+        // The address-size prefix retains guest wraparound.
+        operand.address32 = true;
+    }
+    return operand;
+}
+
 static void load(M68kTranslatorContext& tc, uint8_t size, Register dest, const Address& operand, bool sign,
     bool displacement_mode = false)
 {
     if (!size) { address(tc, dest, operand); return; }
     auto& e = tc.native();
-    Address memory = operand;
-    if (operand.base == NO_REGISTER || operand.index != NO_REGISTER ||
-        (operand.displacement != 0 && !(displacement_mode && directOffset(size, operand.displacement)))) {
-        // Fold the original 32-bit effective-address calculation into the
-        // memory operand. The address-size prefix retains guest wraparound.
-        memory.address32 = true;
-    }
+    Address memory = Emu68::M68k::guestMemoryAddress(operand, size, displacement_mode);
     if (size == 1 && sign) { e.loadSigned(Width::BYTE, Width::LONG, dest, memory); }
     else { e.load(static_cast<Width>(size), dest, memory); }
     if (size == 4) { e.swap32(dest); }
@@ -84,11 +88,7 @@ static void store(M68kTranslatorContext& tc, uint8_t size, Register source, cons
 {
     if (!size) { address(tc, source, operand); return; }
     auto& e = tc.native();
-    Address memory = operand;
-    if (operand.base == NO_REGISTER || operand.index != NO_REGISTER ||
-        (operand.displacement != 0 && !(displacement_mode && directOffset(size, operand.displacement)))) {
-        memory.address32 = true;
-    }
+    Address memory = Emu68::M68k::guestMemoryAddress(operand, size, displacement_mode);
 
     if (size == 4 && tc.gpr.useMovbe()) {
         e.storeBE32(source, memory);

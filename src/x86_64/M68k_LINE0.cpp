@@ -442,17 +442,20 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
     bool inverse_carry = compound && operation != Arithmetic::ADD && !(mask & SR_XC);
     uint8_t value = 0xff, base = 0xff;
     bool arithmetic = mask || (!compare && immediate);
-    bool memory_arithmetic = arithmetic && mode != 0 && (!compare || mode <= 4) &&
+    unsigned ea = opcode & 0x3f;
+    bool displaced_compare = compare && (mode == 5 || ea == 58);
+    bool memory_arithmetic = arithmetic && mode != 0 && (!compare || mode <= 4 || displaced_compare) &&
         (size == 1 || (compare && written == SR_Z));
+    int32_t offset = 0;
     if (mode == 0) {
         if (arithmetic) {
             value = compare ? RA_MapM68kRegister(ctx, opcode & 7) : RA_MapM68kRegisterForWrite(ctx, opcode & 7);
         }
-    } else if (compare && mode > 4) {
-        EMIT_LoadFromEffectiveAddress(ctx, size, &value, opcode & 0x3f, &ext_words, 1, nullptr);
+    } else if (compare && mode > 4 && !memory_arithmetic) {
+        EMIT_LoadFromEffectiveAddress(ctx, size, &value, ea, &ext_words, 1, nullptr);
     } else {
-        EMIT_LoadFromEffectiveAddress(ctx, 0, &base, opcode & 0x3f, &ext_words,
-            mode != 3 && mode != 4, nullptr);
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &base, ea, &ext_words,
+            mode != 3 && mode != 4, displaced_compare ? &offset : nullptr);
         if (!memory_arithmetic) { value = RA_AllocARMRegister(ctx); }
         unsigned step = size == 1 && (opcode & 7) == 7 ? 2 : size;
         if (mode == 4) {
@@ -474,7 +477,11 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
             // Byte arithmetic needs no conversion. Equality also commutes
             // with byte reversal, so wider Z-only compares reverse the constant.
             uint32_t encoded = size == 4 ? BE32(immediate) : size == 2 ? BE16(immediate) : immediate;
-            e.arithmeticMemoryImmediate(operation, width, Address(static_cast<Register>(base)), encoded, false);
+            Address operand(static_cast<Register>(base), offset);
+            if (displaced_compare) {
+                operand = Emu68::M68k::guestMemoryAddress(operand, size, true);
+            }
+            e.arithmeticMemoryImmediate(operation, width, operand, encoded, false);
         } else { e.arithmeticImmediate(operation, width, static_cast<Register>(value), immediate); }
         flags.finish();
         if (inverse_carry) {
