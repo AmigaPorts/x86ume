@@ -82,7 +82,39 @@ uint32_t EMIT_CMPA_ext(struct TranslatorContext* ctx, uint16_t opcode)
 
 uint32_t EMIT_CMPM(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    return emitCompare(ctx, opcode, false, true);
+    uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
+    unsigned size = 1u << ((opcode >> 6) & 3);
+    if (!update_mask || (size != 1 && update_mask != SR_Z)) {
+        return emitCompare(ctx, opcode, false, true);
+    }
+
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
+    Width width = static_cast<Width>(size);
+    unsigned source = 8 + (opcode & 7);
+    unsigned dest = 8 + ((opcode >> 9) & 7);
+    unsigned source_step = size == 1 && source == 15 ? 2 : size;
+    unsigned dest_step = size == 1 && dest == 15 ? 2 : size;
+
+    // Both operands can stay in memory byte order when only equality matters.
+    // Advance the source first because both operands may use the same An.
+    Register value = tc.gpr.allocGPR();
+    Register source_base = tc.gpr.mapGPRForRead(source);
+    e.load(width, value, Address(source_base));
+    e.address(Width::QUAD, source_base, Address(source_base, source_step));
+    tc.gpr.setDirtyGPR(source);
+
+    Register dest_base = tc.gpr.mapGPRForRead(dest);
+    {
+        Emu68::M68k::FlagUpdate flags(tc, update_mask, update_mask);
+        e.arithmeticMemory(Arithmetic::CMP, width, Address(dest_base), value, false);
+        e.address(Width::QUAD, dest_base, Address(dest_base, dest_step));
+        flags.finish();
+    }
+    tc.gpr.setDirtyGPR(dest);
+    tc.gpr.freeGPR(value);
+    EMIT_AdvancePC(ctx, 2);
+    return 1;
 }
 
 uint32_t EMIT_EOR(struct TranslatorContext* ctx, uint16_t opcode) __attribute__((alias("EMIT_EOR_ext")));
