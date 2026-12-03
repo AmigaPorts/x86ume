@@ -106,16 +106,13 @@ Condition testCondition(Emitter& e, uint8_t condition, Register ccr, Register sc
         result = EQUAL;
     } else if ((native_flags & required[pair]) == required[pair]) {
         result = direct[pair];
-    } else if (pair == 1) {
-        e.testImmediate(Width::LONG, ccr, SR_ZC);
-        result = EQUAL;
     } else if (pair <= 5) {
-        static constexpr uint8_t bit[] = {0, 0, SRB_C, SRB_Z, SRB_V, SRB_N};
-        e.bit(Bit::TEST, Width::LONG, ccr, bit[pair]);
-        result = ABOVE_EQUAL;
+        // TEST can fuse with the following conditional branch.
+        e.testImmediate(Width::BYTE, ccr, required[pair]);
+        result = EQUAL;
     } else if (pair == 6) {
         // With only N and V selected, even parity means N == V.
-        e.testImmediate(Width::LONG, ccr, SR_NV);
+        e.testImmediate(Width::BYTE, ccr, SR_NV);
         result = PARITY;
     } else {
         // GT = !Z && N == V. BT indexes the complete five-bit CCR truth table;
