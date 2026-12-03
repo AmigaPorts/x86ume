@@ -46,7 +46,6 @@ void LRU_InvalidateByARMAddress(uint32_t *addr)
             LRU_cache[i].m68k = 0xffffffff;
 
             LRU_alloc[set] |= (0x80000000 >> way);
-            break;
         }
     }
 }
@@ -63,7 +62,6 @@ void LRU_InvalidateByM68kAddress(uint32_t addr)
             e[i].arm= (void*)0;
             e[i].m68k = 0xffffffff;
             LRU_alloc[set] |= (0x80000000 >> i);
-            break;
         }
     }
 }
