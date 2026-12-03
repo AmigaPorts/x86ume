@@ -927,6 +927,15 @@ public:
         else { word32(value); }
     }
 
+    // A register exchange preserves flags and has no implicit lock.
+    void exchange(Register first, Register second)
+    {
+        instruction();
+        operandPrefix(Width::QUAD, first, second);
+        byte(0x87);
+        byte(0xc0 | ((first & 7) << 3) | (second & 7));
+    }
+
     // XCHG with memory is implicitly locked. It exchanges the source register
     // and memory without changing flags. CMPXCHG uses AL/AX/EAX/RAX as its
     // expected value and returns the observed value there on failure. Success

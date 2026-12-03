@@ -25,6 +25,7 @@ class GPRAllocator {
     const int32_t* m_offsets;
     unsigned m_guest_count;
     uint16_t m_pool;
+    uint16_t m_fixed = 0;
     uint16_t* m_changed_mask;
     bool m_use_movbe = false;
 
@@ -56,6 +57,10 @@ public:
     GPRAllocator& operator=(const GPRAllocator&) = delete;
 
     bool good() const { return m_emitter.good(); }
+    // Install an already live entry mapping before emitting the unit.
+    void bindFixedGPR(unsigned guest, Register reg);
+    bool hasFixedGPRs() const { return m_fixed != 0; }
+    void finishFixedGPRs();
     void setMovbe(bool enabled) { m_use_movbe = enabled; }
     bool useMovbe() const { return m_use_movbe; }
     // Exclude native registers whose current values the caller must copy before
@@ -76,6 +81,7 @@ public:
     // Temporaries have explicit lifetimes and survive this boundary.
     void endInstruction() { m_state.pinned = 0; }
     void storeDirtyGPRs();
+    // The execution loop owns the fixed mappings across unit exits.
     void flushAllGPRs();
     // As in the original PPC pool, this includes both cached and temporary GPRs.
     uint16_t getTempAllocMask() const;

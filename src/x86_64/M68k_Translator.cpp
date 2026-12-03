@@ -8,6 +8,7 @@
 */
 #include <cpuid.h>
 #define restrict __restrict__
+#include "emu68/x86_64/M68k_ExecutionLoop.h"
 #include "globals.h"
 #include "emu68/x86_64/M68k_TranslatorContext.hpp"
 
@@ -107,7 +108,7 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
     } else {
         RA_StoreDirtyFPURegs(ctx);
     }
-    // Native values die at RET; do not swap them back after their stores.
+    // Dynamic mappings die at RET; do not swap them back after their stores.
     // The allocator snapshot restores mappings for the continuing path.
     RA_FlushM68kRegs(ctx);
     EMIT_FlushPC(ctx);
@@ -130,6 +131,7 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
         e.storeImmediate(Width::LONG, Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, FPIAR)),
             __builtin_bswap32(val_FPIAR));
     }
+    tc.gpr.finishFixedGPRs();
     if (inner_loop) {
         // Keep the entire interrupt check in one memory comparison.
         e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
@@ -211,6 +213,20 @@ void EMIT_InjectPrintContext(struct TranslatorContext* ctx)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     auto frame = saveDebugFrame(tc);
+    if (tc.gpr.hasFixedGPRs()) {
+        constexpr unsigned resident[] = {0, 8};
+        for (unsigned guest : resident) {
+            Register reg = tc.gpr.tryGetGPR(guest);
+            int offset = guest < 8 ? offsetof(M68KState, D[0]) : offsetof(M68KState, A[0]);
+            if (tc.gpr.useMovbe()) {
+                e.storeBE32(reg, M68kTranslatorContext::NATIVE_CTX, offset);
+            } else {
+                e.mov32(RAX, reg);
+                e.swap32(RAX);
+                e.store32(RAX, M68kTranslatorContext::NATIVE_CTX, offset);
+            }
+        }
+    }
     e.mov64(RDI, M68kTranslatorContext::NATIVE_CTX);
     e.mov64(RAX, reinterpret_cast<uintptr_t>(M68K_PrintContext));
     e.call(RAX);
@@ -690,6 +706,8 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
         bool translated, buffer_full;
         {
             M68kTranslatorContext ctx(reinterpret_cast<uint8_t*>(unit->mt_ARMCode), capacity);
+            ctx.gpr.bindFixedGPR(0, static_cast<Register>(M68K_NATIVE_D0_NUMBER));
+            ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
             ctx.gpr.setMovbe(cpu_has_movbe);
             translated = ctx.translate(guest, local_state);
             buffer_full = ctx.native().bufferFull();

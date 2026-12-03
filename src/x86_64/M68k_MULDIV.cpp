@@ -115,6 +115,7 @@ static void divideByZero(M68kTranslatorContext& tc, unsigned bytes)
 #endif
     // The original DIV exit counts preceding instructions without the local
     // exit's 12-bit mask, and does not write the pending FPIAR value.
+    tc.gpr.finishFixedGPRs();
     e.ret();
     tc.restore(saved, true);
 }

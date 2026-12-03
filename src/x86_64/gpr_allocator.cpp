@@ -44,6 +44,19 @@ Register GPRAllocator::tryGetGPR(unsigned guest) const
     return NO_REGISTER;
 }
 
+void GPRAllocator::bindFixedGPR(unsigned guest, Register reg)
+{
+    if (guest >= m_guest_count || reg >= NO_REGISTER || !(m_pool & (1u << reg)) ||
+        (getTempAllocMask() & (1u << reg)) || tryGetGPR(guest) != NO_REGISTER) {
+        fail();
+        return;
+    }
+
+    m_state.guest[reg] = guest;
+    m_fixed |= 1u << reg;
+    touch(reg);
+}
+
 void GPRAllocator::touch(Register reg)
 {
     unsigned pos = 0;
@@ -86,7 +99,7 @@ void GPRAllocator::store(Register reg, bool retain)
 Register GPRAllocator::acquire(Register required, uint16_t excluded)
 {
     if (!good()) { return NO_REGISTER; }
-    uint16_t allowed = m_pool & ~(m_state.temporary | m_state.pinned | excluded);
+    uint16_t allowed = m_pool & ~(m_state.temporary | m_state.pinned | m_fixed | excluded);
     if (required != NO_REGISTER) {
         if (required >= NO_REGISTER || !(allowed & (1u << required))) { return fail(); }
         allowed &= 1u << required;
@@ -167,8 +180,12 @@ void GPRAllocator::exchangeGPRs(unsigned first, unsigned second)
     Register first_reg = mapGPRForRead(first);
     Register second_reg = mapGPRForRead(second);
     if (!good()) { return; }
-    m_state.guest[first_reg] = second;
-    m_state.guest[second_reg] = first;
+    if (m_fixed & ((1u << first_reg) | (1u << second_reg))) {
+        m_emitter.exchange(first_reg, second_reg);
+    } else {
+        m_state.guest[first_reg] = second;
+        m_state.guest[second_reg] = first;
+    }
     m_state.dirty |= (1u << first_reg) | (1u << second_reg);
 }
 
@@ -182,11 +199,24 @@ void GPRAllocator::storeDirtyGPRs()
 
 void GPRAllocator::flushAllGPRs()
 {
-    if (!good()) { return; }
-    while (m_state.count && good()) {
-        Register reg = static_cast<Register>(m_state.order[m_state.count - 1]);
-        store(reg, false);
-        if (good()) { remove(reg); }
+    for (unsigned i = m_state.count; i > 0 && good(); --i) {
+        Register reg = static_cast<Register>(m_state.order[i - 1]);
+        if (!(m_fixed & (1u << reg))) {
+            store(reg, false);
+            if (good()) { remove(reg); }
+        }
+    }
+}
+
+void GPRAllocator::finishFixedGPRs()
+{
+    // The following unit expects a 32-bit value, just like a context reload.
+    // Native address calculations within this unit may have used wider values.
+    uint16_t changed = m_fixed & m_state.dirty;
+    while (changed) {
+        Register reg = static_cast<Register>(__builtin_ctz(changed));
+        m_emitter.mov32(reg, reg);
+        changed &= ~(1u << reg);
     }
 }
 
