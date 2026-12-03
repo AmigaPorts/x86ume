@@ -18,7 +18,7 @@
 extern struct M68KState* __m68k_state;
 extern struct List ICache[EMU68_HASHSIZE];
 
-// The dispatcher keeps the guest PC, D0 and A0 live between native units.
+// The dispatcher keeps the guest PC, D0, A0 and A7 live between native units.
 // Retain the original Load/SaveContext stack-bank boundaries.
 static uint32_t loadContext(struct M68KState* ctx)
 {
@@ -37,20 +37,11 @@ static void saveContext(struct M68KState* ctx, uint32_t pc)
     } else { ctx->USP.u32 = ctx->A[7].u32; }
 }
 
-struct ResidentRegisters {
-    uint32_t d0;
-    uint32_t a0;
-};
-
-static struct ResidentRegisters loadResidentRegisters(const struct M68KState* ctx)
+static void saveResidentRegisters(struct M68KState* ctx, uint32_t d0, uint32_t a0, uint32_t a7)
 {
-    return (struct ResidentRegisters){BE32(ctx->D[0].u32), BE32(ctx->A[0].u32)};
-}
-
-static void saveResidentRegisters(struct M68KState* ctx, struct ResidentRegisters regs)
-{
-    ctx->D[0].u32 = BE32(regs.d0);
-    ctx->A[0].u32 = BE32(regs.a0);
+    ctx->D[0].u32 = BE32(d0);
+    ctx->A[0].u32 = BE32(a0);
+    ctx->A[7].u32 = BE32(a7);
 }
 
 static uint32_t* FindUnitQuick(uint32_t pc)
@@ -118,32 +109,21 @@ static void* validateCode(void* code)
     return unit->mt_ARMEntryPoint;
 }
 
-static __attribute__((always_inline)) inline uint32_t executeCode(void* code, struct M68KState* ctx, uint32_t pc,
-    struct ResidentRegisters* regs)
+static __attribute__((noinline, cold)) void* findOrTranslateCode(struct M68KState* ctx, uint32_t pc)
 {
-    if (unlikely((uintptr_t)code & LRU_VERIFY_TAG)) {
-        saveResidentRegisters(ctx, *regs);
-        code = validateCode(code);
-        *regs = loadResidentRegisters(ctx);
+    bool cache_enabled = (ctx->CACR & BE32(CACR_IE)) != 0;
+    if (!cache_enabled) { m68k_last_pc = UINT32_MAX; }
+    saveContext(ctx, pc);
+    struct M68KTranslationUnit* unit = FindUnitNoLRU(pc);
+    if (unit) {
+        unit = cache_enabled ? M68K_VerifyUnit(unit) : M68K_VerifyUnitCRC32(unit);
     }
-    register uint32_t d0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_D0_NUMBER)) = regs->d0;
-    register uint32_t a0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_A0_NUMBER)) = regs->a0;
-    register uint32_t native_pc __asm__("r14") = pc;
-    register struct M68KState* native_ctx __asm__("r15") = ctx;
-    // Inline in MainLoop: GCC preserves the caller's callee-saved registers
-    // once in the loop prologue, not around every JIT call. Keep the cached
-    // entry in RBX through the verification-tag check and indirect call.
-    // R15 is an input: units preserve the context pointer across all exits.
-    // Compile without the red zone; MainLoop's C calls also require an aligned
-    // outgoing stack. The unit enters with the normal SysV stack alignment.
-    __asm__ volatile("call *%[entry]"
-        : "+r"(native_pc), "+r"(d0), "+r"(a0), [entry] "+b"(code)
-        : "r"(native_ctx)
-        : "rax", "rcx", "rdx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
-          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
-          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
-    *regs = (struct ResidentRegisters){d0, a0};
-    return native_pc;
+    if (!unit) { unit = M68K_GetTranslationUnit((void*)(uintptr_t)pc); }
+    if (!unit) { translationFailed(pc); }
+#if EMU68_USE_LRU
+    if (cache_enabled) { LRU_InsertBlock(unit); }
+#endif
+    return unit->mt_ARMEntryPoint;
 }
 
 void MainLoop(void)
@@ -151,11 +131,13 @@ void MainLoop(void)
     struct M68KState* ctx = __m68k_state;
     LRU_InvalidateAll();
     uint32_t pc = loadContext(ctx);
-    struct ResidentRegisters regs = loadResidentRegisters(ctx);
+    register uint32_t d0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_D0_NUMBER)) = BE32(ctx->D[0].u32);
+    register uint32_t a0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_A0_NUMBER)) = BE32(ctx->A[0].u32);
+    register uint32_t a7 __asm__(M68K_NATIVE_A7_NAME) = BE32(ctx->A[7].u32);
 
     for (;;) {
         if (unlikely(pc == 0)) {
-            saveResidentRegisters(ctx, regs);
+            saveResidentRegisters(ctx, d0, a0, a7);
             saveContext(ctx, pc);
             return;
         }
@@ -174,8 +156,8 @@ void MainLoop(void)
             uint32_t sr = BE16(ctx->SR);
             int mask = (sr & SR_IPL) >> SRB_IPL;
             if (level == 7 || level > mask) {
-                saveResidentRegisters(ctx, regs);
-                uint32_t sp = BE32(ctx->A[7].u32);
+                saveResidentRegisters(ctx, d0, a0, a7);
+                uint32_t sp = a7;
                 if (likely(!(sr & SR_S))) {
                     ctx->USP.u32 = BE32(sp);
                     sp = BE32(sr & SR_M ? ctx->MSP.u32 : ctx->ISP.u32);
@@ -192,6 +174,7 @@ void MainLoop(void)
                 frame->sr = BE16(sr);
                 frame->pc = BE32(pc);
                 frame->vector = BE16(vector);
+                a7 = sp;
                 ctx->A[7].u32 = BE32(sp);
                 sr = (sr | SR_S) & ~(SR_T0 | SR_T1 | SR_IPL);
                 ctx->SR = BE16(sr | (level << SRB_IPL));
@@ -200,36 +183,30 @@ void MainLoop(void)
             }
         }
 
-        if (likely(ctx->CACR & BE32(CACR_IE))) {
-            void* code = FindUnitQuick(pc);
-            if (likely(code != NULL)) {
-                pc = executeCode(code, ctx, pc, &regs);
-                continue;
+        void* code = (ctx->CACR & BE32(CACR_IE)) ? FindUnitQuick(pc) : NULL;
+        if (unlikely(code == NULL || ((uintptr_t)code & LRU_VERIFY_TAG))) {
+            saveResidentRegisters(ctx, d0, a0, a7);
+            if (code == NULL) {
+                code = findOrTranslateCode(ctx, pc);
+                pc = loadContext(ctx);
             }
-            saveResidentRegisters(ctx, regs);
-            saveContext(ctx, pc);
-            struct M68KTranslationUnit* unit = FindUnitNoLRU(pc);
-            if (unit) { unit = M68K_VerifyUnit(unit); }
-            if (!unit) { unit = M68K_GetTranslationUnit((void*)(uintptr_t)pc); }
-            if (!unit) { translationFailed(pc); }
-#if EMU68_USE_LRU
-            LRU_InsertBlock(unit);
-#endif
-            pc = loadContext(ctx);
-            regs = loadResidentRegisters(ctx);
-            pc = executeCode(unit->mt_ARMEntryPoint, ctx, pc, &regs);
-        } else {
-            m68k_last_pc = UINT32_MAX;
-            saveResidentRegisters(ctx, regs);
-            saveContext(ctx, pc);
-            struct M68KTranslationUnit* unit = FindUnitNoLRU(pc);
-            if (likely(unit != NULL)) { unit = M68K_VerifyUnitCRC32(unit); }
-            if (unlikely(unit == NULL)) { unit = M68K_GetTranslationUnit((void*)(uintptr_t)pc); }
-            if (!unit) { translationFailed(pc); }
-            pc = loadContext(ctx);
-            regs = loadResidentRegisters(ctx);
-            pc = executeCode(unit->mt_ARMEntryPoint, ctx, pc, &regs);
+            if ((uintptr_t)code & LRU_VERIFY_TAG) { code = validateCode(code); }
+            d0 = BE32(ctx->D[0].u32);
+            a0 = BE32(ctx->A[0].u32);
+            a7 = BE32(ctx->A[7].u32);
         }
+
+        register uint32_t native_pc __asm__("r14") = pc;
+        register struct M68KState* native_ctx __asm__("r15") = ctx;
+        // The JIT keeps its guest register bank live and uses the SysV stack
+        // alignment so translated code can call native helpers.
+        __asm__ volatile("call *%[entry]"
+            : "+r"(native_pc), "+r"(d0), "+r"(a0), "+r"(a7), [entry] "+b"(code)
+            : "r"(native_ctx)
+            : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+              "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+              "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
+        pc = native_pc;
     }
 }
 

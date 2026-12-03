@@ -214,10 +214,11 @@ void EMIT_InjectPrintContext(struct TranslatorContext* ctx)
     auto& e = tc.native();
     auto frame = saveDebugFrame(tc);
     if (tc.gpr.hasFixedGPRs()) {
-        constexpr unsigned resident[] = {0, 8};
+        constexpr unsigned resident[] = {0, 8, 15};
         for (unsigned guest : resident) {
             Register reg = tc.gpr.tryGetGPR(guest);
-            int offset = guest < 8 ? offsetof(M68KState, D[0]) : offsetof(M68KState, A[0]);
+            int offset = guest < 8 ? offsetof(M68KState, D) + 4 * guest :
+                offsetof(M68KState, A) + 4 * (guest - 8);
             if (tc.gpr.useMovbe()) {
                 e.storeBE32(reg, M68kTranslatorContext::NATIVE_CTX, offset);
             } else {
@@ -708,6 +709,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
             M68kTranslatorContext ctx(reinterpret_cast<uint8_t*>(unit->mt_ARMCode), capacity);
             ctx.gpr.bindFixedGPR(0, static_cast<Register>(M68K_NATIVE_D0_NUMBER));
             ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
+            ctx.gpr.bindFixedGPR(15, static_cast<Register>(M68K_NATIVE_A7_NUMBER));
             ctx.gpr.setMovbe(cpu_has_movbe);
             translated = ctx.translate(guest, local_state);
             buffer_full = ctx.native().bufferFull();
