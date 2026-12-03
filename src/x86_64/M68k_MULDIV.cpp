@@ -108,10 +108,8 @@ static void divideByZero(M68kTranslatorContext& tc, unsigned bytes)
 #if EMU68_INSN_COUNTER
     if (insn_count) {
         e.load64(counter, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
-        e.swap64(counter);
         e.mov32(increment, insn_count);
         e.arithmetic(Arithmetic::ADD, Width::QUAD, counter, increment);
-        e.swap64(counter);
         e.store64(counter, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
     }
 #endif

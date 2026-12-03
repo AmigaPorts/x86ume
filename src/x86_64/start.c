@@ -688,7 +688,7 @@ void M68K_StartEmu(void* addr, void* fdt)
     kprintf("[JIT]\n");
     M68K_PrintContext(&m68k);
     M68K_DumpStats();
-    kprintf("[JIT] Number of m68k instructions executed (rough): %lld\n", BE64(m68k.INSN_COUNT));
+    kprintf("[JIT] Number of m68k instructions executed (rough): %lld\n", m68k.INSN_COUNT);
     // TSC is the native host counter already exposed by MOVEC; its ticks are
     // not a measurement of frequency-dependent core cycles.
     kprintf("[JIT] Number of x86_64 TSC ticks consumed: %lld\n", cnt2 - cnt1);

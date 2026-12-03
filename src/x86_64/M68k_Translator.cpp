@@ -102,10 +102,9 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
     uint32_t count = 0;
     (void)insn_fixup;
 #endif
-    // Reserve once before storing the cache, so counter/FPIAR writes do not
-    // spill a dirty mapping that the exit has already stored.
+    // Reserve the FPIAR temporary before spilling the cached registers.
     Register scratch = NO_REGISTER;
-    if (count || val_FPIAR != 0xffffffff) { scratch = tc.gpr.allocGPR(); }
+    if (val_FPIAR != 0xffffffff) { scratch = tc.gpr.allocGPR(); }
 
     if (final_exit) {
         RA_FlushFPURegs(ctx);
@@ -126,12 +125,10 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
         tc.storeControl(tc.fpsr, false);
     }
 
-    if (count && scratch != NO_REGISTER) {
-        e.load64(scratch, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
-        e.swap64(scratch);
-        e.address(Width::QUAD, scratch, Address(scratch, count));
-        e.swap64(scratch);
-        e.store64(scratch, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
+    if (count) {
+        // Keep the instruction counter in host byte order for a direct add.
+        e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::QUAD,
+            Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT)), count, false);
     }
     if (val_FPIAR != 0xffffffff && scratch != NO_REGISTER) {
         e.mov32(scratch, __builtin_bswap32(val_FPIAR));

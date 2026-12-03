@@ -1419,12 +1419,11 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
             e.load32(reg, reg);
         } else if (control <= 0xe4) {
             if (control == 0xe3) {
-                // Only the low word contributes to a low-word read, including
-                // carry out of bit 31. The context stores that word last.
-                e.load32(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT) + 4); e.swap32(reg);
+                // Only the low word contributes to a low-word read.
+                e.load32(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
                 if (insn_count & 0xffffff) { e.address(Width::LONG, reg, Address(reg, insn_count & 0xffffff)); }
             } else {
-                e.load64(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT)); e.swap64(reg);
+                e.load64(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT));
                 if (insn_count & 0xffffff) { e.address(Width::QUAD, reg, Address(reg, insn_count & 0xffffff)); }
                 e.shift(Shift::SHR, Width::QUAD, reg, 32);
             }
