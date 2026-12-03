@@ -999,22 +999,27 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
     bool flags_emitted = false;
     if (ea >= 16 && ea < 60) {
         uint8_t native_base = 0xff;
-        EMIT_LoadFromEffectiveAddress(ctx, 0, &native_base, ea, &ext_words, mode != 3 && mode != 4, nullptr);
+        int32_t offset = 0;
+        EMIT_LoadFromEffectiveAddress(ctx, 0, &native_base, ea, &ext_words, mode != 3 && mode != 4, &offset);
         auto& e = tc.native();
         Register base = static_cast<Register>(native_base);
         unsigned step = size == 1 && (opcode & 7) == 7 ? 2 : size;
         if (mode == 4) { e.address(Width::QUAD, base, Address(base, -static_cast<int>(step))); }
+        // Keep 32-bit guest address wraparound when folding a displacement
+        // into the test or load.
+        bool deferred_address = mode == 5 || ea == 58;
+        Address operand(base, offset);
+        operand.address32 = deferred_address;
         if ((mask & SR_NZ) && (size == 1 || !(mask & SR_N))) {
             // Zero is independent of byte order. A byte's sign is also native;
             // wider live N still needs the converted guest value below.
-            Address operand(base);
             Emu68::M68k::logicalFlags(tc, NO_REGISTER, static_cast<Width>(size), mask, &operand);
             flags_emitted = true;
         } else {
-            // Complex EAs already own a temporary; the load can replace it.
-            source = mode <= 4 ? RA_AllocARMRegister(ctx) : native_base;
+            // Replace the address in place only when it is a temporary.
+            source = (mode <= 4 || deferred_address) ? RA_AllocARMRegister(ctx) : native_base;
             Register value = static_cast<Register>(source);
-            e.load(static_cast<Width>(size), value, Address(base));
+            e.load(static_cast<Width>(size), value, operand);
             if (mask & SR_NZ) {
                 if (size == 4) { e.swap32(value); }
                 else if (size == 2) { e.shift(Shift::ROR, Width::WORD, value, 8); }
