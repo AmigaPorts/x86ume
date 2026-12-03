@@ -102,10 +102,6 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
     uint32_t count = 0;
     (void)insn_fixup;
 #endif
-    // Reserve the FPIAR temporary before spilling the cached registers.
-    Register scratch = NO_REGISTER;
-    if (val_FPIAR != 0xffffffff) { scratch = tc.gpr.allocGPR(); }
-
     if (final_exit) {
         RA_FlushFPURegs(ctx);
     } else {
@@ -130,9 +126,9 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
         e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::QUAD,
             Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INSN_COUNT)), count, false);
     }
-    if (val_FPIAR != 0xffffffff && scratch != NO_REGISTER) {
-        e.mov32(scratch, __builtin_bswap32(val_FPIAR));
-        e.store32(scratch, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, FPIAR));
+    if (val_FPIAR != UINT32_MAX) {
+        e.storeImmediate(Width::LONG, Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, FPIAR)),
+            __builtin_bswap32(val_FPIAR));
     }
     if (inner_loop) {
         // Keep the entire interrupt check in one memory comparison.
@@ -140,7 +136,6 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
             Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
         e.bind(e.jump(EQUAL), 0);
     }
-    if (scratch != NO_REGISTER) { tc.gpr.freeGPR(scratch); }
     e.ret();
 
     // Retain the generated exit bytes, but undo exit-only evictions and frees.
