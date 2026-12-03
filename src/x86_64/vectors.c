@@ -232,13 +232,13 @@ int SYSDecodeMemoryAccess(const uint8_t* code, size_t code_size,
     } else {
         switch (opcode) {
             case 0x38:
-                // MOVBE r32,m32 and MOVBE m32,r32 use the same memory
-                // addressing as MOV. Swap the data only at the bus boundary.
+                // Word and longword MOVBE use the same memory addressing
+                // as MOV. Swap the data only at the bus boundary.
                 opcode = readInstructionByte(&bytes);
-                if (width != 4 || (opcode != 0xf0 && opcode != 0xf1)) { return 0; }
+                if ((width != 2 && width != 4) || (opcode != 0xf0 && opcode != 0xf1)) { return 0; }
                 result.operation = opcode == 0xf0 ? CPU_MEMORY_LOAD : CPU_MEMORY_STORE;
                 result.size = width;
-                result.swap32 = 1;
+                result.byte_swap = 1;
                 break;
             case 0xb6: case 0xb7: case 0xbe: case 0xbf:
                 result.operation = CPU_MEMORY_LOAD;
@@ -634,7 +634,9 @@ int SYSPageFaultReadHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, 
         if (!SYSReadValFromAddr(&value, NULL, access.size, access.address)) {
             return 0;
         }
-        if (access.swap32) { value = __builtin_bswap32(value); }
+        if (access.byte_swap) {
+            value = access.size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
+        }
         if (access.sign_extend) {
             uint64_t sign = UINT64_C(1) << (8 * access.size - 1);
             value = (value ^ sign) - sign;
@@ -679,7 +681,9 @@ int SYSPageFaultWriteHandler(struct CpuExceptionFrame* ctx, const uint8_t* code,
     if (access.operation == CPU_MEMORY_STORE) {
         uint64_t value = access.reg == 0xff ? access.immediate :
             SYSGetValueFromReg(access.reg, ctx) >> access.reg_shift;
-        if (access.swap32) { value = __builtin_bswap32(value); }
+        if (access.byte_swap) {
+            value = access.size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
+        }
         if (!SYSWriteValToAddr(value, 0, access.size, access.address)) {
             return 0;
         }

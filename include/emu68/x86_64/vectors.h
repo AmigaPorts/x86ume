@@ -71,7 +71,7 @@ struct CpuMemoryAccess {
     uint8_t reg_size;
     uint8_t reg_shift;
     uint8_t sign_extend;
-    uint8_t swap32;
+    uint8_t byte_swap;
     uint8_t locked;
 };
 

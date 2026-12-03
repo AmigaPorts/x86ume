@@ -90,9 +90,15 @@ static void store(M68kTranslatorContext& tc, uint8_t size, Register source, cons
     auto& e = tc.native();
     Address memory = Emu68::M68k::guestMemoryAddress(operand, size, displacement_mode);
 
-    if (size == 4 && tc.gpr.useMovbe()) {
-        e.storeBE32(source, memory);
-        return;
+    if (tc.gpr.useMovbe()) {
+        if (size == 4) {
+            e.storeBE32(source, memory);
+            return;
+        }
+        if (size == 2) {
+            e.storeBE16(source, memory);
+            return;
+        }
     }
 
     Register value = source;
