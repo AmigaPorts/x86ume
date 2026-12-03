@@ -360,6 +360,21 @@ void EMIT_RejectTranslation(struct TranslatorContext* ctx)
 
 extern "C" { extern M68KState* __m68k_state; }
 
+uint16_t M68kTranslatorContext::followingZeroBranch(unsigned ext_words) const
+{
+    if (globals.debug >= 2 || (debug_cnt & 1)) { return 0; }
+
+    unsigned depth = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+    if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
+    if (insn_count + 1 >= depth) { return 0; }
+
+    uintptr_t next = reinterpret_cast<uintptr_t>(tc_M68kCodePtr + ext_words);
+    if (next < 0x200000 && (BE32(__m68k_state->JIT_CONTROL2) & JC2F_CHIP_SLOWDOWN)) { return 0; }
+
+    uint16_t branch = cache_read_16(ICACHE, next);
+    return (branch & 0xfe00) == 0x6600 ? branch : 0;
+}
+
 static uint32_t slowdown_counter;
 
 // The original software-increment PMU events count dispatch groups and unit

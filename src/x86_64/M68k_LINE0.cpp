@@ -471,8 +471,11 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
             }
         }
     }
+    uint16_t branch = compare && written == SR_Z ? tc.followingZeroBranch(ext_words) : 0;
     if (arithmetic) {
-        Emu68::M68k::FlagUpdate flags(tc, written, written);
+        if (branch) { RA_ModifyCC(ctx); }
+        uint8_t update = branch ? 0 : written;
+        Emu68::M68k::FlagUpdate flags(tc, update, update);
         if (memory_arithmetic) {
             // Byte arithmetic needs no conversion. Equality also commutes
             // with byte reversal, so wider Z-only compares reverse the constant.
@@ -508,6 +511,7 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
     }
     RA_FreeARMRegister(ctx, value);
     RA_FreeARMRegister(ctx, base);
+    if (branch) { return tc.branchOnZero(branch, ext_words); }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     return 1;

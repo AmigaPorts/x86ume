@@ -105,7 +105,8 @@ public:
     bool good() const { return emitter.good(); }
     void endInstruction() { gpr.endInstruction(); fpr.endInstruction(); }
     void pushReturnPC(X86_64::Register sp, int32_t offset);
-    uint32_t branchOnZero(uint16_t opcode);
+    uint16_t followingZeroBranch(unsigned ext_words) const;
+    uint32_t branchOnZero(uint16_t opcode, unsigned ext_words);
     uint8_t changed(X86_64::Register reg);
     uint8_t getControl(ControlRegister& control);
     void storeControl(ControlRegister& control, bool retain = true);

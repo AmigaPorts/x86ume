@@ -137,7 +137,9 @@ uint32_t EMIT_Bcc(struct TranslatorContext* ctx, uint16_t opcode)
     return emitBranch(ctx, opcode, false);
 }
 
-uint32_t M68kTranslatorContext::branchOnZero(uint16_t opcode)
+uint32_t M68kTranslatorContext::branchOnZero(uint16_t opcode, unsigned ext_words)
 {
-    return emitBranch(this, opcode, true);
+    EMIT_AdvancePC(this, 2 * (ext_words + 1));
+    tc_M68kCodePtr += ext_words + 1;
+    return 1 + emitBranch(this, opcode, true);
 }

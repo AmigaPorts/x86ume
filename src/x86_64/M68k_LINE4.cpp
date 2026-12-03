@@ -875,14 +875,15 @@ uint32_t EMIT_MOVEM(struct TranslatorContext* ctx, uint16_t opcode)
 namespace Emu68::M68k {
 
 static void logicalFlags(M68kTranslatorContext& tc, Register value, Width width, uint8_t mask,
-    const Address* address = nullptr)
+    const Address* address = nullptr, bool branch_on_zero = false)
 {
     uint8_t native_mask = mask & SR_NZ;
     // Preserve GetNZ00's additional CCR clears for compound liveness masks.
     if (__builtin_popcount(mask) > 1 && (native_mask != SR_NZ || (mask & SR_VC))) {
         mask |= native_mask ? SR_NZVC : SR_VC;
     }
-    FlagUpdate flags(tc, mask, native_mask);
+    if (branch_on_zero) { RA_ModifyCC(&tc); }
+    FlagUpdate flags(tc, branch_on_zero ? 0 : mask, branch_on_zero ? 0 : native_mask);
     if (native_mask) {
         if (address) { tc.native().arithmeticMemoryImmediate(Arithmetic::CMP, width, *address, 0, false); }
         else { tc.native().test(width, value, value); }
@@ -996,6 +997,7 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
     unsigned size = 1u << ((opcode >> 6) & 3);
     uint8_t source = 0xff, ext_words = 0;
     unsigned ea = opcode & 0x3f, mode = ea >> 3;
+    uint16_t branch = 0;
     bool flags_emitted = false;
     if (ea >= 16 && ea < 60) {
         uint8_t native_base = 0xff;
@@ -1013,7 +1015,8 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
         if ((mask & SR_NZ) && (size == 1 || !(mask & SR_N))) {
             // Zero is independent of byte order. A byte's sign is also native;
             // wider live N still needs the converted guest value below.
-            Emu68::M68k::logicalFlags(tc, NO_REGISTER, static_cast<Width>(size), mask, &operand);
+            if (mask == SR_Z) { branch = tc.followingZeroBranch(ext_words); }
+            Emu68::M68k::logicalFlags(tc, NO_REGISTER, static_cast<Width>(size), mask, &operand, branch != 0);
             flags_emitted = true;
         } else {
             // Replace the address in place only when it is a temporary.
@@ -1034,9 +1037,12 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
         EMIT_LoadFromEffectiveAddress(ctx, size, &source, ea, &ext_words, 1, nullptr);
     }
     if (!flags_emitted) {
-        Emu68::M68k::logicalFlags(tc, static_cast<Register>(source), static_cast<Width>(size), mask);
+        if (mask == SR_Z) { branch = tc.followingZeroBranch(ext_words); }
+        Emu68::M68k::logicalFlags(tc, static_cast<Register>(source), static_cast<Width>(size), mask, nullptr,
+            branch != 0);
     }
     RA_FreeARMRegister(ctx, source);
+    if (branch) { return tc.branchOnZero(branch, ext_words); }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     return 1;
