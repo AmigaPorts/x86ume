@@ -65,7 +65,7 @@ uint32_t EMIT_BRA(struct TranslatorContext* ctx, uint16_t opcode)
 
 uint32_t EMIT_BSR(struct TranslatorContext* ctx, uint16_t opcode) __attribute__((alias("EMIT_BRA")));
 
-uint32_t EMIT_Bcc(struct TranslatorContext* ctx, uint16_t opcode)
+static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, bool compare_zero)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
@@ -90,13 +90,26 @@ uint32_t EMIT_Bcc(struct TranslatorContext* ctx, uint16_t opcode)
 
     intptr_t target = relative + displacement;
     intptr_t following = reinterpret_cast<intptr_t>(ctx->tc_M68kCodePtr);
+    if (compare_zero && following > reinterpret_cast<intptr_t>(tc.result.high)) {
+        // A fused backward branch skips the builder's intermediate PC update.
+        // Keep its opcode and displacement inside the verified guest range.
+        tc.result.high = ctx->tc_M68kCodePtr;
+    }
 #if EMU68_DEF_BRANCH_AUTO
     bool take_branch = target < following && following - target < EMU68_DEF_BRANCH_AUTO_RANGE;
 #else
     bool take_branch = EMU68_DEF_BRANCH_TAKEN;
 #endif
     uint8_t condition = ((opcode >> 8) & 15) ^ (take_branch ? 1 : 0);
-    auto branch = e.jump(static_cast<Condition>(EMIT_TestCondition(ctx, condition)));
+    Condition native_condition = compare_zero ? (condition == M_CC_EQ ? EQUAL : NOT_EQUAL) :
+        static_cast<Condition>(EMIT_TestCondition(ctx, condition));
+    auto branch = e.jump(native_condition);
+    auto setZero = [&](bool zero) {
+        e.arithmeticImmediate(zero ? Arithmetic::OR : Arithmetic::AND, Width::LONG, tc.cc.reg,
+            zero ? uint32_t(SR_Z) : ~uint32_t(SR_Z));
+        host_flags = 0;
+    };
+    if (compare_zero) { setZero(native_condition != EQUAL); }
     int32_t taken_offset = static_cast<uint32_t>(pc_offset) + static_cast<uint32_t>(displacement);
     int32_t following_offset = pc_offset + static_cast<int>(extension_size);
     int32_t main_offset = take_branch ? taken_offset : following_offset;
@@ -107,13 +120,24 @@ uint32_t EMIT_Bcc(struct TranslatorContext* ctx, uint16_t opcode)
 
     auto saved = tc.save();
     auto start = e.position();
+    if (compare_zero) { setZero(native_condition == EQUAL); }
     // The side branch skips the main-path PC update. Its offset is relative
     // to the same PC as at the condition, and includes the current instruction.
     if (exit_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, exit_offset)); }
-    EMIT_LocalExit(ctx, 1);
+    EMIT_LocalExit(ctx, compare_zero ? 2 : 1);
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), branch, true};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
     return 1;
+}
+
+uint32_t EMIT_Bcc(struct TranslatorContext* ctx, uint16_t opcode)
+{
+    return emitBranch(ctx, opcode, false);
+}
+
+uint32_t M68kTranslatorContext::branchOnZero(uint16_t opcode)
+{
+    return emitBranch(this, opcode, true);
 }

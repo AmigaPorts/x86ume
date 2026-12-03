@@ -13,9 +13,15 @@
 #include "emu68/x86_64/M68k_CC.hpp"
 #include "RegisterAllocator.h"
 #include "cache.h"
+#include "globals.h"
 
 using Emu68::M68k::M68kTranslatorContext;
 using namespace Emu68::X86_64;
+
+extern "C" {
+extern struct M68KState* __m68k_state;
+extern const int debug_cnt;
+}
 
 static uint32_t emitCompare(struct TranslatorContext* ctx, uint16_t opcode, bool address, bool memory)
 {
@@ -45,6 +51,29 @@ static uint32_t emitCompare(struct TranslatorContext* ctx, uint16_t opcode, bool
         dest = RA_MapM68kRegister(ctx, (address ? 8 : 0) + ((opcode >> 9) & 7));
         EMIT_LoadFromEffectiveAddress(ctx, address && size == 2 ? 0x82 : size, &source, opcode & 0x3f,
             &ext_words, !(address && size == 2), nullptr);
+    }
+    if (update_mask == SR_Z && !memory && (opcode & 0x3f) < 16 && globals.debug < 2 && !(debug_cnt & 1)) {
+        const uint16_t* next = ctx->tc_M68kCodePtr + ext_words;
+        unsigned depth = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
+        if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
+        bool slowdown = (BE32(__m68k_state->JIT_CONTROL2) & JC2F_CHIP_SLOWDOWN) &&
+            reinterpret_cast<uintptr_t>(next) < 0x200000;
+        if (insn_count + 1 < depth && !slowdown) {
+            uint16_t branch = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(next));
+            if ((branch & 0xfe00) == 0x6600) {
+                // Emit CMP and Jcc together. Each successor knows the guest
+                // Z value, so neither needs a SETcc or a temporary register.
+                RA_ModifyCC(ctx);
+                Width width = address ? Width::LONG : static_cast<Width>(size);
+                tc.native().arithmetic(Arithmetic::CMP, width, static_cast<Register>(dest),
+                    static_cast<Register>(source));
+                RA_FreeARMRegister(ctx, source);
+                RA_FreeARMRegister(ctx, dest);
+                EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
+                ctx->tc_M68kCodePtr += ext_words + 1;
+                return 1 + tc.branchOnZero(branch);
+            }
+        }
     }
     // Retain EA reads/updates even when no comparison flags remain live.
     if (update_mask) {
