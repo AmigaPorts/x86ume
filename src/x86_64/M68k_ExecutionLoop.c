@@ -124,12 +124,10 @@ static __attribute__((always_inline)) inline uint32_t executeCode(void* code, st
 void MainLoop(void)
 {
     struct M68KState* ctx = __m68k_state;
-    void* code = NULL;
     LRU_InvalidateAll();
     uint32_t pc = loadContext(ctx);
 
     for (;;) {
-        uint32_t last_pc = m68k_last_pc;
         if (unlikely(pc == 0)) {
             saveContext(ctx, pc);
             return;
@@ -175,14 +173,8 @@ void MainLoop(void)
         }
 
         if (likely(ctx->CACR & BE32(CACR_IE))) {
-            if (last_pc == pc) {
-                pc = executeCode(code, ctx, pc);
-                continue;
-            }
-            void* found = FindUnitQuick(pc);
-            if (found != NULL) {
-                m68k_last_pc = pc;
-                code = found;
+            void* code = FindUnitQuick(pc);
+            if (likely(code != NULL)) {
                 pc = executeCode(code, ctx, pc);
                 continue;
             }
@@ -195,9 +187,7 @@ void MainLoop(void)
             LRU_InsertBlock(unit);
 #endif
             pc = loadContext(ctx);
-            m68k_last_pc = pc;
-            code = unit->mt_ARMEntryPoint;
-            pc = executeCode(code, ctx, pc);
+            pc = executeCode(unit->mt_ARMEntryPoint, ctx, pc);
         } else {
             m68k_last_pc = UINT32_MAX;
             saveContext(ctx, pc);
@@ -206,8 +196,7 @@ void MainLoop(void)
             if (unlikely(unit == NULL)) { unit = M68K_GetTranslationUnit((void*)(uintptr_t)pc); }
             if (!unit) { translationFailed(pc); }
             pc = loadContext(ctx);
-            code = unit->mt_ARMEntryPoint;
-            pc = executeCode(code, ctx, pc);
+            pc = executeCode(unit->mt_ARMEntryPoint, ctx, pc);
         }
     }
 }
