@@ -105,7 +105,7 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
     // Reserve once before storing the cache, so counter/FPIAR writes do not
     // spill a dirty mapping that the exit has already stored.
     Register scratch = NO_REGISTER;
-    if (count || val_FPIAR != 0xffffffff || inner_loop) { scratch = tc.gpr.allocGPR(); }
+    if (count || val_FPIAR != 0xffffffff) { scratch = tc.gpr.allocGPR(); }
 
     if (final_exit) {
         RA_FlushFPURegs(ctx);
@@ -137,11 +137,10 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
         e.mov32(scratch, __builtin_bswap32(val_FPIAR));
         e.store32(scratch, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, FPIAR));
     }
-    if (inner_loop && scratch != NO_REGISTER) {
-        // Testing zero is independent of byte order. The original INT64 test
-        // repeats the whole unit only when neither interrupt word is pending.
-        e.load64(scratch, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INT64));
-        e.test(Width::QUAD, scratch, scratch);
+    if (inner_loop) {
+        // Keep the entire interrupt check in one memory comparison.
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
         e.bind(e.jump(EQUAL), 0);
     }
     if (scratch != NO_REGISTER) { tc.gpr.freeGPR(scratch); }

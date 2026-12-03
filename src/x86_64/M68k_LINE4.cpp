@@ -716,12 +716,17 @@ static uint32_t link(struct TranslatorContext* ctx, uint16_t opcode, bool long_d
 
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
     Register reg = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 8 + (opcode & 7)));
-    Register saved = static_cast<Register>(RA_AllocARMRegister(ctx));
+    Register saved = NO_REGISTER;
+    if (!tc.gpr.useMovbe()) { saved = static_cast<Register>(RA_AllocARMRegister(ctx)); }
     e.address(Width::LONG, sp, Address(sp, -4));
     // LINK A7 saves the decremented SP, as in the original implementation.
-    e.mov32(saved, reg);
-    e.swap32(saved);
-    e.store32(saved, sp);
+    if (tc.gpr.useMovbe()) {
+        e.storeBE32(reg, sp, 0);
+    } else {
+        e.mov32(saved, reg);
+        e.swap32(saved);
+        e.store32(saved, sp);
+    }
     if (reg != sp) { e.mov32(reg, sp); }
     if (displacement) { e.address(Width::LONG, sp, Address(sp, static_cast<int32_t>(displacement))); }
     RA_FreeARMRegister(ctx, saved);
@@ -757,8 +762,12 @@ uint32_t EMIT_UNLK(struct TranslatorContext* ctx, uint16_t opcode)
     } else {
         sp = static_cast<Register>(tc.changed(tc.gpr.mapGPRForWrite(15)));
         e.mov32(sp, reg);
-        e.load32(reg, sp);
-        e.swap32(reg);
+        if (tc.gpr.useMovbe()) {
+            e.loadBE32(reg, sp, 0);
+        } else {
+            e.load32(reg, sp);
+            e.swap32(reg);
+        }
     }
     e.address(Width::LONG, sp, Address(sp, 4));
     EMIT_AdvancePC(ctx, 2);
