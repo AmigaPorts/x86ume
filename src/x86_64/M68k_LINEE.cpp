@@ -140,7 +140,9 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
     } else {
         bool reserved = loadShiftCount(tc, (opcode >> 9) & 7);
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
-        Register result = tc.gpr.allocGPR();
+        // The zero-extended longword stays zero above bit 31 after LSR.
+        bool in_place = size == 4 && !left && !arithmetic;
+        Register result = in_place ? dest : tc.gpr.allocGPR();
         Register cc = mask ? static_cast<Register>(RA_ModifyCC(ctx)) : NO_REGISTER;
         Register carry = mask & SR_XC ? tc.gpr.allocGPR() : NO_REGISTER;
         if (mask & SR_VC) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cc, ~uint32_t(SR_VC)); }
@@ -173,7 +175,7 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
             e.address(Width::LONG, cc, Address(cc, overflow, 1));
             tc.gpr.freeGPR(overflow);
         }
-        e.mov(width, dest, result);
+        if (!in_place) { e.mov(width, dest, result); }
         if (mask & SR_XC) { e.bind(zero, e.size()); }
         if (nz) {
             Emu68::M68k::FlagUpdate flags(tc, nz, nz);
@@ -181,7 +183,7 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
             flags.finish();
         } else { host_flags = 0; }
         if (carry != NO_REGISTER) { addCarry(e, cc, carry, mask & SR_XC); tc.gpr.freeGPR(carry); }
-        tc.gpr.freeGPR(result);
+        if (!in_place) { tc.gpr.freeGPR(result); }
         if (reserved) { tc.gpr.freeGPR(RCX); }
     }
     EMIT_AdvancePC(ctx, 2);
