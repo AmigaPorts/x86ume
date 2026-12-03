@@ -24,10 +24,7 @@ void LRU_MarkForVerify(uint32_t *addr)
     {
         if (LRU_cache[i].arm == addr)
         {
-            uintptr_t e = (uintptr_t)addr;
-            e &= 0x00ffffffffffffffULL;
-            e |= 0xaa00000000000000ULL;
-            LRU_cache[i].arm = (uint32_t *)e;
+            LRU_cache[i].arm = (uint32_t *)((uintptr_t)addr | LRU_VERIFY_TAG);
             break;
         }
     }

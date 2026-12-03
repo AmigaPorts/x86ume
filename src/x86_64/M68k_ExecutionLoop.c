@@ -84,7 +84,7 @@ static void* validateCode(void* code)
 {
     // Original SYSValidateUnit path. Resolve the LRU verification tag before
     // the call: x86 has no AArch64 tagged instruction-abort address contract.
-    uintptr_t entry = (uintptr_t)((intptr_t)((uintptr_t)code << 8) >> 8);
+    uintptr_t entry = (uintptr_t)code & ~LRU_VERIFY_TAG;
     uintptr_t address = (entry & ~UINT64_C(0x1000000000)) - offsetof(struct M68KTranslationUnit, mt_ARMCode);
     struct M68KTranslationUnit* unit = (void*)address;
     uint32_t pc = unit->mt_M68kAddress;
@@ -103,7 +103,7 @@ static void* validateCode(void* code)
 
 static __attribute__((always_inline)) inline uint32_t executeCode(void* code, struct M68KState* ctx, uint32_t pc)
 {
-    if (unlikely((uintptr_t)code >> 56 == 0xaa)) { code = validateCode(code); }
+    if (unlikely((uintptr_t)code & LRU_VERIFY_TAG)) { code = validateCode(code); }
     register uint32_t native_pc __asm__("r14") = pc;
     register struct M68KState* native_ctx __asm__("r15") = ctx;
     // Inline in MainLoop: GCC preserves the caller's callee-saved registers

@@ -12,6 +12,9 @@
 #include "config.h"
 #include "support.h"
 
+// Every translated unit entry is aligned to 64 bytes.
+#define LRU_VERIFY_TAG ((uintptr_t)1)
+
 struct Entry {
     uint32_t m68k;
     uint32_t *arm;
