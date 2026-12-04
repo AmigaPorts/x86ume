@@ -21,6 +21,7 @@
 #include "tlsf.h"
 #include "emu68/x86_64/M68k_Cache.h"
 #include "emu68/x86_64/M68k_ExitBlock.hpp"
+#include "emu68/x86_64/cpu.h"
 
 using Emu68::M68k::M68kTranslatorContext;
 using namespace Emu68::X86_64;
@@ -750,8 +751,9 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     // x86_64 virtual addresses; startup maps the same underlying JIT pages.
     unit->mt_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->mt_ARMCode) |
         UINT64_C(0x0000001000000000));
-    // CLFLUSH through the executable alias also writes back the writable alias's dirty lines.
-    arm_flush_icache_for_jit(reinterpret_cast<uintptr_t>(unit->mt_ARMEntryPoint), unit->mt_CodeSize);
+    // The translating CPU executes these write-back pages through their
+    // second alias. Serialize its instruction fetch after the final write.
+    cpuSynchronizeInstructions();
     __builtin_prefetch(unit->mt_ARMEntryPoint, 0, 3);
     if (unit->mt_CodeSize > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->mt_ARMEntryPoint) + 64, 0, 3); }
     unit->mt_Epoch = EPOCH;

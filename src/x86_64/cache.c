@@ -52,14 +52,6 @@ static void flushCacheRange(uintptr_t addr, uint32_t length)
     __asm__ volatile("mfence" : : : "memory");
 }
 
-static void synchronizeInstructions(void)
-{
-    uint32_t eax = 0;
-    uint32_t ebx, ecx, edx;
-    // Serialize instruction fetch after publishing or modifying native code.
-    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : : "memory");
-}
-
 void arm_flush_cache(uintptr_t addr, uint32_t length)
 {
     flushCacheRange(addr, length);
@@ -73,13 +65,13 @@ void arm_flush_dcache_for_jit(uintptr_t addr, uint32_t length)
 void arm_flush_icache_for_jit(uintptr_t addr, uint32_t length)
 {
     flushCacheRange(addr, length);
-    synchronizeInstructions();
+    cpuSynchronizeInstructions();
 }
 
 void arm_icache_invalidate(uintptr_t addr, uint32_t length)
 {
     flushCacheRange(addr, length);
-    synchronizeInstructions();
+    cpuSynchronizeInstructions();
 }
 
 void clear_entire_dcache(void)

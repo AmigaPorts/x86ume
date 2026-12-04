@@ -25,6 +25,14 @@ uint32_t cpuCacheBlockSize(void);
 // Set after all CPUs have reported their CLFLUSH size. Zero selects per-CPU CPUID.
 void cpuSetCommonCacheBlockSize(uint32_t size);
 
+// Serialize instruction fetch on the calling CPU.
+static inline void cpuSynchronizeInstructions(void)
+{
+    uint32_t eax = 0;
+    uint32_t ebx, ecx, edx;
+    __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : : "memory");
+}
+
 // The caller supplies resident, writable, 64-byte-aligned kernel storage.
 // Restore changes architectural x87/SSE/AVX state, including rounding/status.
 void cpuSaveFpState(struct CpuFpState* state);
