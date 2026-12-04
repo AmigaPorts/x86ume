@@ -970,9 +970,10 @@ public:
     }
 
     // Both operations retain integer flags and use the supplied byte address.
-    void flushCacheLine(const Address& address)
+    void flushCacheLine(const Address& address, bool optimized = false)
     {
         instruction();
+        if (optimized) { byte(0x66); }
         memoryPrefix(Width::LONG, 7, address);
         byte(0x0f); byte(0xae);
         memoryOperand(7, address);

@@ -9,6 +9,8 @@
 #define restrict __restrict__
 #include "emu68/x86_64/M68k_TranslatorContext.hpp"
 
+#include <cpuid.h>
+
 #include "M68k_FPU.h"
 #include "emu68/x86_64/M68k_CC.hpp"
 #include "RegisterAllocator.h"
@@ -1654,13 +1656,18 @@ void EMIT_CacheRange(struct TranslatorContext* ctx, uint16_t opcode, uint16_t ex
     e.arithmetic(Arithmetic::ADD, Width::QUAD, end, line);
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, line, -line_size);
 
-    // CLFLUSH writes back dirty data before invalidating a coherent PC cache line.
+    // CLFLUSHOPT permits independent lines to be flushed concurrently. Keep
+    // CLFLUSH for unfenced operations, where callers may rely on its ordering.
+    const bool synchronize = !(extension & 0x0200);
+    uint32_t eax, ebx, ecx, edx;
+    const bool optimized = synchronize && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) &&
+        (ebx & bit_CLFLUSHOPT);
     auto loop = e.size();
-    e.flushCacheLine(Address(line));
+    e.flushCacheLine(Address(line), optimized);
     e.arithmeticImmediate(Arithmetic::ADD, Width::QUAD, line, line_size);
     e.arithmetic(Arithmetic::CMP, Width::QUAD, line, end);
     e.bind(e.jump(BELOW), loop);
-    if (!(extension & 0x0200)) {
+    if (synchronize) {
         e.memoryFence();
     }
     e.bind(empty, e.size());
