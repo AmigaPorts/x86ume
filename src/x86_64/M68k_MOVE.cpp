@@ -107,17 +107,33 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
             Register last = storing ? static_cast<Register>(RA_MapM68kRegister(ctx, second_guest)) :
                 tc.gpr.mapGPRForWrite(second_guest);
             bool predecrement = storing ? (opcode & 0x01f0) == 0x0100 : (opcode & 0x01b8) == 0x0020;
+            int32_t first_offset = predecrement ? 4 : 0;
+            int32_t last_offset = predecrement ? 0 : 4;
             if (predecrement) { e.address(Width::LONG, base, Address(base, -8)); }
             if (storing) {
-                Register temporary = tc.gpr.allocGPR();
-                e.mov32(temporary, first); e.swap32(temporary);
-                e.store32(temporary, base, predecrement ? 4 : 0);
-                e.mov32(temporary, last); e.swap32(temporary);
-                e.store32(temporary, base, predecrement ? 0 : 4);
-                tc.gpr.freeGPR(temporary);
+                if (tc.gpr.useMovbe()) {
+                    e.storeBE32(first, base, first_offset);
+                    e.storeBE32(last, base, last_offset);
+                } else {
+                    Register temporary = tc.gpr.allocGPR();
+                    e.mov32(temporary, first);
+                    e.swap32(temporary);
+                    e.store32(temporary, base, first_offset);
+                    e.mov32(temporary, last);
+                    e.swap32(temporary);
+                    e.store32(temporary, base, last_offset);
+                    tc.gpr.freeGPR(temporary);
+                }
             } else {
-                e.load32(first, base, predecrement ? 4 : 0); e.swap32(first);
-                e.load32(last, base, predecrement ? 0 : 4); e.swap32(last);
+                if (tc.gpr.useMovbe()) {
+                    e.loadBE32(first, base, first_offset);
+                    e.loadBE32(last, base, last_offset);
+                } else {
+                    e.load32(first, base, first_offset);
+                    e.swap32(first);
+                    e.load32(last, base, last_offset);
+                    e.swap32(last);
+                }
                 tc.gpr.noteZeroExtended(first);
                 tc.gpr.noteZeroExtended(last);
             }
