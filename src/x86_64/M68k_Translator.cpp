@@ -589,12 +589,14 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
 
 static M68KLocalState* local_state;
 static bool cpu_has_movbe;
+static bool cpu_has_bmi2;
 
 void M68K_InitializeCache()
 {
     unsigned eax, ebx, ecx, edx;
     __cpuid(1, eax, ebx, ecx, edx);
     cpu_has_movbe = (ecx & bit_MOVBE) != 0;
+    cpu_has_bmi2 = __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && (ebx & bit_BMI2);
 
     kprintf("[ICache] Initializing caches\n");
     kprintf("[ICache] Setting up LRU\n");
@@ -713,6 +715,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
             ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
             ctx.gpr.bindFixedGPR(15, static_cast<Register>(M68K_NATIVE_A7_NUMBER));
             ctx.gpr.setMovbe(cpu_has_movbe);
+            ctx.use_bmi2 = cpu_has_bmi2;
             translated = ctx.translate(guest, local_state);
             buffer_full = ctx.native().bufferFull();
             if (translated) {

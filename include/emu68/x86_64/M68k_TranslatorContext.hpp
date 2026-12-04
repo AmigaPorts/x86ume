@@ -56,6 +56,7 @@ public:
     // MARKER_BREAK requests a soft translation boundary, including DBcc's
     // backward jump before the current unit and its configured slowdown.
     bool soft_break = false;
+    bool use_bmi2 = false;
     // Native counterpart of MARKER_EXIT_BLOCK / MARKER_DOUBLE_EXIT. The builder collects this
     // trailing span before emitting the next instruction, then appends it
     // after the ordinary epilogue and binds the branch to its new location.

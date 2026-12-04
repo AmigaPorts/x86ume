@@ -398,6 +398,14 @@ public:
         byte(0xc0 | (static_cast<uint8_t>(operation) << 3) | (reg & 7));
     }
 
+    void shiftRightByRegister64(Register dest, Register source, Register count)
+    {
+        instruction();
+        vex(2, 3, true, dest, source, count);
+        byte(0xf7);
+        byte(0xc0 | ((dest & 7) << 3) | (source & 7));
+    }
+
     void shiftLeft32(Register reg, uint8_t amount) { shift(Shift::SHL, Width::LONG, reg, amount); }
     void shiftRight32(Register reg, uint8_t amount) { shift(Shift::SHR, Width::LONG, reg, amount); }
     void shiftSigned32(Register reg, uint8_t amount) { shift(Shift::SAR, Width::LONG, reg, amount); }

@@ -138,12 +138,17 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
             flags.finish();
         }
     } else {
-        bool reserved = loadShiftCount(tc, (opcode >> 9) & 7);
         // The zero-extended longword stays zero above bit 31 after LSR.
         bool in_place = size == 4 && !left && !arithmetic;
+        // SHRX accepts the count where it is already mapped. Its 64-bit form
+        // consumes all six guest count bits, but does not produce carry.
+        bool use_shrx = in_place && !(mask & SR_XC) && tc.use_bmi2;
+        unsigned count_guest = (opcode >> 9) & 7;
+        bool reserved = !use_shrx && loadShiftCount(tc, count_guest);
         // A new mapping loads the operand with a zero-extending 32-bit load.
         bool fresh_dest = in_place && tc.gpr.tryGetGPR(opcode & 7) == NO_REGISTER;
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
+        Register count = use_shrx ? tc.gpr.mapGPRForRead(count_guest) : RCX;
         Register result = in_place ? dest : tc.gpr.allocGPR();
         Register cc = mask ? static_cast<Register>(RA_ModifyCC(ctx)) : NO_REGISTER;
         Register carry = mask & SR_XC ? tc.gpr.allocGPR() : NO_REGISTER;
@@ -160,7 +165,12 @@ static uint32_t shiftRegister(struct TranslatorContext* ctx, uint16_t opcode)
         if (mask & SR_X) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cc, ~uint32_t(SR_CCR)); }
         // A widened shift consumes exactly the guest's low six count bits and
         // naturally produces zero or sign fill beyond the guest operand width.
-        e.shiftCl(operation, Width::QUAD, result);
+        if (use_shrx) {
+            e.shiftRightByRegister64(result, result, count);
+            tc.gpr.noteZeroExtended(result);
+        } else {
+            e.shiftCl(operation, Width::QUAD, result);
+        }
         if (carry != NO_REGISTER) {
             if (left) { e.bit(Bit::TEST, Width::QUAD, result, static_cast<uint8_t>(8 * size)); }
             e.set8(carry, BELOW);
