@@ -17,20 +17,20 @@
 
 struct Entry {
     uint32_t m68k;
+    uint32_t available; // Replacement mask in the first way of each set.
     uint32_t *arm;
 };
 
 extern struct Entry LRU_cache[EMU68_LRU_WAY_COUNT * EMU68_LRU_SET_COUNT];
-extern uint32_t LRU_alloc[EMU68_LRU_SET_COUNT];
 
 #define ADDR_2_SET(addr) (((addr) >> 2) % EMU68_LRU_SET_COUNT)
 #define LRU_WAY_MASK (UINT32_MAX << (32 - EMU68_LRU_WAY_COUNT))
 
-static inline void touchWay(uint32_t set, uint32_t mask)
+static inline void touchWay(struct Entry* set, uint32_t mask)
 {
     // Only the high way bits are stored, so zero means every way was used.
-    uint32_t available = LRU_alloc[set] & ~mask;
-    LRU_alloc[set] = available ? available : (LRU_WAY_MASK & ~mask);
+    uint32_t available = set->available & ~mask;
+    set->available = available ? available : (LRU_WAY_MASK & ~mask);
 }
 
 static inline uint32_t *findCachedBlock(uint32_t address)
@@ -43,7 +43,7 @@ static inline uint32_t *findCachedBlock(uint32_t address)
     {
         if (likely(e[i].m68k == address))
         {
-            touchWay(set, mask);
+            touchWay(e, mask);
 
             return e[i].arm;
         }

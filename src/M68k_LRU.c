@@ -11,7 +11,6 @@
 #include "emu68/x86_64/M68k_LRU.h"
 
 struct Entry    LRU_cache[EMU68_LRU_WAY_COUNT * EMU68_LRU_SET_COUNT] __attribute__((aligned(64)));
-uint32_t        LRU_alloc[EMU68_LRU_SET_COUNT];
 
 uint32_t *LRU_FindBlock(uint32_t address)
 {
@@ -42,7 +41,7 @@ void LRU_InvalidateByARMAddress(uint32_t *addr)
             LRU_cache[i].arm = (void*)0;
             LRU_cache[i].m68k = 0xffffffff;
 
-            LRU_alloc[set] |= (0x80000000 >> way);
+            LRU_cache[set * EMU68_LRU_WAY_COUNT].available |= (0x80000000 >> way);
         }
     }
 }
@@ -58,7 +57,7 @@ void LRU_InvalidateByM68kAddress(uint32_t addr)
         {
             e[i].arm= (void*)0;
             e[i].m68k = 0xffffffff;
-            LRU_alloc[set] |= (0x80000000 >> i);
+            e->available |= (0x80000000 >> i);
         }
     }
 }
@@ -73,7 +72,7 @@ void LRU_InvalidateAll()
 
     for (int i = 0; i < EMU68_LRU_SET_COUNT; i++)
     {
-        LRU_alloc[i] = LRU_WAY_MASK;
+        LRU_cache[i * EMU68_LRU_WAY_COUNT].available = LRU_WAY_MASK;
     }
 }
 
@@ -81,7 +80,7 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
 {
     const uint32_t set = ADDR_2_SET(unit->mt_M68kAddress);
     struct Entry *e = &LRU_cache[set * EMU68_LRU_WAY_COUNT];
-    int loc = __builtin_clz(LRU_alloc[set]);
+    int loc = __builtin_clz(e->available);
     uint32_t mask = 0x80000000 >> loc;
 
     // Insert new entry
@@ -89,5 +88,5 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
     e[loc].arm = unit->mt_ARMEntryPoint;
 
     // Touch the last used
-    touchWay(set, mask);
+    touchWay(e, mask);
 }
