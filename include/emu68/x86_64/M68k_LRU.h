@@ -43,8 +43,6 @@ static inline uint32_t *findCachedBlock(uint32_t address)
     {
         if (likely(e[i].m68k == address))
         {
-            __builtin_prefetch(e[i].arm, 0, 3);
-
             touchWay(set, mask);
 
             return e[i].arm;
