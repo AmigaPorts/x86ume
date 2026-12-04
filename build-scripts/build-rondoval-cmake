@@ -1,0 +1,7 @@
+#!/bin/bash
+# The USB projects use the upstream GCC 16 toolchain in isolated CMake builds.
+docker_map=${DOCKER_MAP:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
+source_parent=$(dirname -- "$docker_map")
+exec docker run --rm ${TTY_ENABLED} -u "$(id -u):$(id -g)" \
+    -v "$source_parent:$source_parent" -v "$PWD:$PWD" -w "$PWD" \
+    ghcr.io/rondoval/amiga-build-container:gcc-v16.2 cmake "$@"

@@ -1,0 +1,254 @@
+/*
+    Copyright © 2019-2025 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+#define restrict __restrict__
+
+#include <emu68/List>
+#include <emu68/LRUCache>
+
+#include "PPC.h"
+#include "config.h"
+#include "support.h"
+#include "tlsf.h"
+#include "spinlock.h"
+#include "mmu.h"
+#include "emu68/x86_64/timer.h"
+
+namespace Emu68::PPC {
+
+LRUCache __used__ cache __attribute__((aligned(64)));
+__attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
+__attribute__((aligned(4096)))
+#include "../boards/ppc_rom.h"
+
+List<PPCTranslationUnit> ICache[EMU68_HASHSIZE] __attribute__((aligned(256)));
+List<TranslationUnitLRU> LRU;
+extern TLSF jit_ppc;
+extern PPCTranslatorContext local_translator;
+extern PPCLocalState* local_state;
+
+PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit);
+PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* ppccodeptr);
+
+// Native units keep PC in R14D and flush their guest register caches on exit.
+// Host-only cache/context state replaces the resident ARM SIMD lanes.
+uint32_t ppc_epoch;
+uint32_t ppc_last_pc = UINT32_MAX;
+PPCState* ppc_context;
+static void* native_code;
+uint64_t native_counter_start;
+
+static uint32_t* FindUnitQuick(uint32_t pc)
+{
+#if EMU68_USE_LRU
+    uint32_t* code = cache.findBlock(pc);
+    if (likely(code != nullptr)) { return code; }
+#endif
+    union {
+        struct { uint32_t epoch, address; } parts;
+        uint64_t key;
+    } key = { .parts = { GET_EPOCH(), pc } };
+
+    uint32_t hash = (pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
+    for (auto node : ICache[hash]) {
+        if (node->ptu_Key == key.key) {
+            __builtin_prefetch(node->ptu_ARMEntryPoint, 0, 3);
+#if EMU68_USE_LRU
+            cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_ARMEntryPoint);
+#endif
+            return (uint32_t*)node->ptu_ARMEntryPoint;
+        }
+    }
+    return nullptr;
+}
+
+static __attribute__((noreturn)) void translationFailed(uint32_t pc)
+{
+    kprintf("[PPC] Unable to translate unit at %08x\n", pc);
+    __builtin_trap();
+}
+
+static __attribute__((always_inline)) inline uint32_t executeCode(void* code, PPCState* ctx, uint32_t pc)
+{
+    register uint32_t native_pc __asm__("r14") = pc;
+    register PPCState* native_ctx __asm__("r15") = ctx;
+    // As in the M68k loop, save the C caller's registers once at loop entry.
+    // The JIT may change every other GPR/XMM register, including SysV callee
+    // saves. Build with no red zone and an omitted frame pointer.
+    __asm__ volatile("call *%2"
+        : "+r"(native_pc)
+        : "r"(native_ctx), "m"(code)
+        : "rax", "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
+          "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+          "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
+    return native_pc;
+}
+
+void PPCMainLoop()
+{
+    PPCState* ctx = GET_HOST_CTX();
+    cache.invalidateAll();
+    uint32_t pc = BE32(ctx->PC);
+
+    for (;;) {
+        uint32_t last_pc = ppc_last_pc;
+        if (unlikely(pc == 0)) {
+            ctx->PC = BE32(pc);
+            return;
+        }
+
+        if (unlikely(ctx->INT64)) {
+            uint32_t vector = 0;
+            uint32_t msr = BE32(ctx->MSR);
+            // Preserve the original priority: a pending external interrupt
+            // prevents checking DEC even when EE masks both sources.
+            if (ctx->INT.EXT) {
+                if (msr & MSR_EE) { vector = 0x500; }
+            } else if (ctx->INT.DEC) {
+                if (msr & MSR_EE) {
+                    ctx->INT.DEC = 0;
+                    vector = 0x900;
+                }
+            }
+            if (vector == 0x500) { ctx->INT.EXT = 0; }
+            if (vector) {
+                ctx->SRR0 = BE32(pc);
+                ctx->SRR1 = ctx->MSR;
+                if (msr & MSR_IP) { vector |= 0xfff00000; }
+                ctx->MSR = BE32(msr & (MSR_IP | MSR_ILE));
+                last_pc = UINT32_MAX;
+                pc = vector;
+            }
+        }
+
+        if (last_pc != pc) {
+            uint32_t* code = FindUnitQuick(pc);
+            if (likely(code != nullptr)) {
+                ppc_last_pc = pc;
+                native_code = code;
+            } else {
+                ctx->PC = BE32(pc);
+                uint32_t copy_pc = BE32(GET_HOST_CTX()->PC);
+                PPCTranslationUnit* node = nullptr;
+                uint32_t hash = (copy_pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
+                for (auto candidate : ICache[hash]) {
+                    if (candidate->ptu_PPCAddress == copy_pc) {
+                        node = ppcVerifyUnit(candidate);
+                        break;
+                    }
+                }
+                if (!node) { node = PPC_GetTranslationUnit((uint32_t*)(uintptr_t)copy_pc); }
+                // A failed native translation must not execute a prefix or
+                // look like a normal standalone return.
+                if (!node) { translationFailed(copy_pc); }
+#if EMU68_USE_LRU
+                cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_ARMEntryPoint);
+#endif
+                ctx = GET_HOST_CTX();
+                pc = BE32(ctx->PC);
+                ppc_last_pc = pc;
+                native_code = node->ptu_ARMEntryPoint;
+            }
+        }
+        pc = executeCode(native_code, ctx, pc);
+    }
+}
+
+} // namespace Emu68::PPC
+
+spinlock_t PPCStart;
+uint32_t ppc_boot_addr;
+extern struct M68KState* volatile __m68k_state;
+
+static __attribute__((noreturn)) void startupFailure(const char* reason)
+{
+    kprintf("[PPC] Startup failed: %s\n", reason);
+    for (;;) { cpu_wait(); }
+}
+
+extern "C" void InitPPC()
+{
+    kprintf("[PPC] InitPPC()\n");
+    kprintf("[PPC] Setting up LRU\n");
+    kprintf("[PPC] LRU Cache @ %p\n", &Emu68::PPC::cache);
+    Emu68::PPC::ppc_epoch = 0;
+    kprintf("[PPC] Setting up ICache\n");
+
+    constexpr size_t code_size = (JCCB_INSN_DEPTH_MASK + 1) * 16 * 64;
+    auto* code = (uint8_t*)Emu68::PPC::jit_ppc.malloc(code_size);
+    if (!code) { startupFailure("Unable to allocate translation buffer"); }
+    Emu68::PPC::local_translator.reset(code, code_size);
+    kprintf("[PPC] Temporary code at %p\n", code);
+    Emu68::PPC::local_state = (Emu68::PPC::PPCLocalState*)tlsf_malloc(tlsf,
+        sizeof(Emu68::PPC::PPCLocalState) * (JCCB_INSN_DEPTH_MASK + 1) * 2);
+    if (!Emu68::PPC::local_state) { startupFailure("Unable to allocate local state"); }
+    kprintf("[PPC] ICache array at %p\n", Emu68::PPC::ICache);
+
+    kprintf("[PPC] Mapping PPC ROM at 0x%08x - 0x%08x\n", 0xfff00000,
+        0xfff00000 + Emu68::PPC::ppc_rom_img_len - 1);
+    kprintf("[PPC] Mapping PPC boot stack at 0x%08x - 0x%08x\n",
+        0xfff00000 - sizeof(Emu68::PPC::ppc_tmp_stack), 0xfff00000 - 1);
+    mmu_map(mmu_virt2phys((uintptr_t)Emu68::PPC::ppc_rom_img), 0xfff00000, Emu68::PPC::ppc_rom_img_len,
+        MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+    mmu_map(mmu_virt2phys((uintptr_t)Emu68::PPC::ppc_tmp_stack),
+        0xfff00000 - sizeof(Emu68::PPC::ppc_tmp_stack), sizeof(Emu68::PPC::ppc_tmp_stack),
+        MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
+}
+
+extern "C" void StartupPPC()
+{
+    static Emu68::PPC::PPCState ppc;
+    PPCStart.lock = 1;
+    Emu68::PPC::InitContext(&ppc);
+
+    extern uint16_t* framebuffer;
+    extern uint32_t pitch;
+    extern uint32_t fb_width;
+    extern uint32_t fb_height;
+    Emu68::PPC::ppc_context = &ppc;
+
+    kprintf("[PPC] Waiting for startup\n");
+    spinlock_acquire(&PPCStart);
+    kprintf("[PPC] Starting up!\n");
+
+    ppc.GPR[3] = BE32((uint32_t)(uintptr_t)framebuffer);
+    ppc.GPR[4] = BE32(fb_width);
+    ppc.GPR[5] = BE32(fb_height);
+    ppc.GPR[6] = BE32(pitch);
+    ppc.CTR = BE32(ppc_boot_addr);
+    Emu68::PPC::PrintContext(&ppc);
+
+    // CPU 3 already has its local APIC and IDT. The original decrementer
+    // interface is supplied by the shared physical counter and APIC timer.
+    const char* error = ppcTimerInit(0x40);
+    if (error) { startupFailure(error); }
+    __asm__ volatile("sti" : : : "memory");
+
+    uint32_t low, high;
+    __asm__ volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
+    Emu68::PPC::native_counter_start = ((uint64_t)high << 32) | low;
+
+    __m68k_state->PPC_EE_FLAG = &ppc.INT.EXT;
+    ppc.M68K_FLAG = &__m68k_state->INTF.PPC;
+    Emu68::PPC::PPCMainLoop();
+    Emu68::PPC::PrintContext(&ppc);
+}
+
+extern "C" void PPCReportInterrupt(int interrupt)
+{
+    Emu68::PPC::PPCState* ctx = Emu68::PPC::GET_HOST_CTX();
+    switch (interrupt) {
+        case 0x900:
+            ctx->INT.DEC = 1;
+            break;
+        case 0x500:
+            ctx->INT.EXT = 1;
+            break;
+    }
+}

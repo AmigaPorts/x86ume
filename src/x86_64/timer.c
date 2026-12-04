@@ -1,0 +1,171 @@
+/*
+    Copyright © 2019-2025 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+#include "emu68/x86_64/timer.h"
+
+#include "emu68/pc/timer.h"
+#include "emu68/x86_64/mmu.h"
+#include "support.h"
+
+// Preserve the timer behavior in PPC_SystemInstructions.cpp and the CPU-3
+// branch of aarch64/vectors.c. The APIC schedules interrupts; guest-visible
+// values and expiry decisions always use the shared physical counter.
+#pragma GCC target("general-regs-only")
+
+#define APIC_EOI           0x0b0
+#define APIC_TIMER_LVT     0x320
+#define APIC_TIMER_INITIAL 0x380
+#define APIC_TIMER_CURRENT 0x390
+#define APIC_TIMER_DIVIDE  0x3e0
+#define APIC_MASKED        0x10000
+
+static unsigned timer_vector;
+static unsigned x2apic;
+static uint32_t apic_ticks;
+static uint64_t counter_ticks;
+static volatile uint64_t compare_value;
+static volatile unsigned timer_armed;
+
+static uint64_t readMsr(uint32_t index)
+{
+    uint32_t low, high;
+    __asm__ volatile("rdmsr" : "=a"(low), "=d"(high) : "c"(index));
+    return ((uint64_t)high << 32) | low;
+}
+
+static uint32_t readApic(unsigned offset)
+{
+    if (x2apic) {
+        return readMsr(0x800 + (offset >> 4));
+    }
+    return rd32le(X86_APIC_VIRT_BASE + offset);
+}
+
+static void writeApic(unsigned offset, uint32_t value)
+{
+    if (x2apic) {
+        __asm__ volatile("wrmsr" : : "c"(0x800 + (offset >> 4)), "a"(value), "d"(0) : "memory");
+    } else {
+        wr32le(X86_APIC_VIRT_BASE + offset, value);
+    }
+}
+
+const char* ppcTimerInit(unsigned vector)
+{
+    uintptr_t flags;
+    __asm__ volatile("pushfq; pop %0" : "=r"(flags));
+    if (timer_vector) {
+        return "PPC timer is already initialized";
+    }
+    if (flags & (1u << 9)) {
+        return "PPC timer initialization requires IRQs masked";
+    }
+    if (vector < 32 || vector >= 255) {
+        return "Invalid PPC timer vector";
+    }
+    uint64_t apic = readMsr(0x1b);
+    if (!(apic & (1u << 11)) || !pcTimerFrequency()) {
+        return "PPC timer requires the local APIC and shared counter";
+    }
+    x2apic = !!(apic & (1u << 10));
+    writeApic(APIC_TIMER_LVT, vector | APIC_MASKED);
+    writeApic(APIC_TIMER_DIVIDE, 3); // Divide the APIC clock by 16.
+    writeApic(APIC_TIMER_INITIAL, UINT32_MAX);
+    uint64_t start = pcTimerCount();
+    uint32_t initial = readApic(APIC_TIMER_CURRENT);
+    pcTimerDelay(10000);
+    uint32_t current = readApic(APIC_TIMER_CURRENT);
+    uint64_t end = pcTimerCount();
+    writeApic(APIC_TIMER_INITIAL, 0);
+    if (!current || current >= initial || end <= start) {
+        return "PPC timer calibration failed";
+    }
+    apic_ticks = initial - current;
+    counter_ticks = end - start;
+    timer_vector = vector;
+    return NULL;
+}
+
+static void scheduleTimer(uint64_t now)
+{
+    uint64_t count = 1;
+    // CNTP's comparison is unsigned. In particular, a negative TVAL written
+    // near counter zero can underflow CVAL and must not expire immediately.
+    if (now < compare_value) {
+        uint64_t remaining = compare_value - now;
+        if (remaining > UINT64_MAX / apic_ticks) {
+            count = UINT32_MAX;
+        } else {
+            uint64_t product = remaining * apic_ticks;
+            count = product / counter_ticks + (product % counter_ticks != 0);
+            if (count > UINT32_MAX) {
+                count = UINT32_MAX;
+            }
+        }
+    }
+    writeApic(APIC_TIMER_LVT, timer_vector);
+    writeApic(APIC_TIMER_INITIAL, count);
+}
+
+void ppcWriteDecrementer(uint32_t value)
+{
+    uintptr_t flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+    writeApic(APIC_TIMER_LVT, timer_vector | APIC_MASKED);
+    writeApic(APIC_TIMER_INITIAL, 0);
+    uint64_t now = pcTimerCount();
+    compare_value = now + (int64_t)(int32_t)value;
+    timer_armed = 1;
+    scheduleTimer(pcTimerCount());
+    __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
+}
+
+uint32_t ppcReadDecrementer(void)
+{
+    return compare_value - pcTimerCount();
+}
+
+static void ppcServiceTimer(void) __attribute__((used));
+static void ppcServiceTimer(void)
+{
+    if (timer_armed) {
+        uint64_t now = pcTimerCount();
+        if (now >= compare_value) {
+            // Keep CVAL unchanged: reads continue through negative values.
+            timer_armed = 0;
+            writeApic(APIC_TIMER_LVT, timer_vector | APIC_MASKED);
+            writeApic(APIC_TIMER_INITIAL, 0);
+            void PPCReportInterrupt(int interrupt);
+            PPCReportInterrupt(0x900);
+        } else {
+            // Calibration rounding, a long interval, or a pending interrupt
+            // from an earlier write must not report the new timer prematurely.
+            scheduleTimer(now);
+        }
+    }
+    writeApic(APIC_EOI, 0);
+}
+
+__asm__(
+".text\n.global ppcTimerInterrupt\n.type ppcTimerInterrupt, @function\n"
+"ppcTimerInterrupt:\n"
+"    push %rax\n    push %rbx\n    push %rcx\n    push %rdx\n"
+"    push %rsi\n    push %rdi\n    push %rbp\n"
+"    push %r8\n    push %r9\n    push %r10\n    push %r11\n"
+"    push %r12\n    push %r13\n    push %r14\n    push %r15\n"
+"    cld\n    mov %rsp, %rbp\n    sub $896, %rsp\n    and $-64, %rsp\n"
+"    mov %rsp, %rdi\n    call cpuSaveFpState\n"
+"    fninit\n    movl $0x1f80, 832(%rsp)\n    ldmxcsr 832(%rsp)\n"
+"    call ppcServiceTimer\n"
+"    mov %rsp, %rdi\n    call cpuRestoreFpState\n    mov %rbp, %rsp\n"
+"    pop %r15\n    pop %r14\n    pop %r13\n    pop %r12\n"
+"    pop %r11\n    pop %r10\n    pop %r9\n    pop %r8\n"
+"    pop %rbp\n    pop %rdi\n    pop %rsi\n"
+"    pop %rdx\n    pop %rcx\n    pop %rbx\n    pop %rax\n    iretq\n"
+".size ppcTimerInterrupt, .-ppcTimerInterrupt\n"
+);

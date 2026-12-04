@@ -1,0 +1,588 @@
+/*
+    Copyright © 2019-2025 Michal Schulz <michal.schulz@gmx.de>
+    https://github.com/michalsc
+
+    This Source Code Form is subject to the terms of the
+    Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
+    with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
+*/
+
+#define restrict __restrict__
+
+#include <emu68/ReturnStack>
+#include <emu68/LRUCache>
+
+#include "PPC.h"
+#include "support.h"
+#include "emu68/pc/timer.h"
+#include "emu68/x86_64/timer.h"
+
+namespace Emu68::PPC {
+extern ReturnStack return_stack;
+extern LRUCache cache;
+}
+
+namespace Emu68::PPC::Emit {
+
+using namespace Emu68::X86_64;
+
+static Register nativeRegister(const GPR& reg)
+{
+    return static_cast<Register>(reg.get());
+}
+
+// As in the original handler, capture the exception before modifying the
+// instruction's destination. Its register mappings belong to the check site.
+class SupervisorCheck {
+    PPCTranslatorContext* tc;
+    Fixup branch{};
+    uint8_t* exception = nullptr;
+    size_t size = 0;
+    size_t instruction_count = 0;
+
+public:
+    explicit SupervisorCheck(PPCTranslatorContext* context) : tc(context)
+    {
+        if (tc->tc_SupervisorChecked || !tc->good()) { return; }
+        if (tc->pending_exit.branch_count) { tc->native().invalidate(); return; }
+        auto& e = tc->native();
+        tc->flushPC();
+        // Test PR directly in the big-endian context: no scratch register or
+        // endian conversion is needed on the normal path.
+        e.testImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR) + 2), 0x40);
+        branch = e.jump(NOT_EQUAL);
+        uint8_t* start = tc->save();
+        size_t count = e.instructionCount();
+        tc->emitException(0x700);
+        size = tc->tc_CodePtr - start;
+        instruction_count = e.instructionCount() - count;
+        if (tc->good()) {
+            exception = new uint8_t[size];
+            for (size_t i = 0; i < size; ++i) { exception[i] = start[i]; }
+        }
+        tc->restore();
+        tc->tc_SupervisorChecked = true;
+    }
+
+    ~SupervisorCheck()
+    {
+        if (exception) {
+            auto& e = tc->native();
+            auto& pending = tc->pending_exit;
+            pending.start = e.size();
+            pending.instruction_count = instruction_count;
+            pending.branches[0] = branch;
+            pending.branch_count = 1;
+            e.append(exception, size, instruction_count);
+            pending.end = e.size();
+            delete[] exception;
+        }
+    }
+};
+
+// All callees used here are compiled with general-regs-only, including their
+// callees. Keep guest FP mappings resident and save only live volatile GPRs.
+static void callTimer(PPCTranslatorContext* tc, uintptr_t target, Register result, Register argument = NO_REGISTER)
+{
+    if (!tc->good()) { return; }
+    constexpr uint16_t VOLATILE = (1u << RAX) | (1u << RCX) | (1u << RDX) | (1u << RSI) | (1u << RDI) |
+        (1u << R8) | (1u << R9) | (1u << R10) | (1u << R11);
+    uint16_t saved = tc->getTempAllocMask() & VOLATILE;
+    if (result != NO_REGISTER) { saved &= ~(1u << result); }
+    auto& e = tc->native();
+    e.saveRegisterFrame(saved);
+    // Units enter with RSP = 8 modulo 16; the register frame has even size.
+    e.address(Width::QUAD, RSP, Address(RSP, -8));
+    if (argument != NO_REGISTER && argument != RDI) { e.mov32(RDI, argument); }
+    e.mov64(RAX, target);
+    e.call(RAX);
+    if (result != NO_REGISTER && result != RAX) { e.mov64(result, RAX); }
+    e.address(Width::QUAD, RSP, Address(RSP, 8));
+    e.restoreRegisterFrame(saved);
+}
+
+static unsigned specialRegister(uint32_t opcode)
+{
+    unsigned spr = (opcode >> 11) & 0x3ff;
+    return (spr >> 5) | ((spr & 31) << 5);
+}
+
+int mftb(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 1) { return -1; }
+    unsigned tbr = specialRegister(opcode);
+    if (tbr != 268 && tbr != 269) { return -1; }
+    Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerCount), dest);
+    if (tbr == 269) { tc->native().shift(Shift::SHR, Width::QUAD, dest, 32); }
+    else { tc->native().mov32(dest, dest); }
+    tc->advancePC(4);
+    return 1;
+}
+
+static int specialOffset(unsigned spr)
+{
+    switch (spr) {
+        case 18: return offsetof(PPCState, DSISR);
+        case 19: return offsetof(PPCState, DAR);
+        case 26: return offsetof(PPCState, SRR0);
+        case 27: return offsetof(PPCState, SRR1);
+        case 272: case 273: case 274: case 275: case 276: case 277: case 278: case 279:
+            return offsetof(PPCState, SPRG) + 4 * (spr - 272);
+        case 916: return offsetof(PPCState, JIT_CACHE_TOTAL);
+        case 917: return offsetof(PPCState, JIT_CACHE_FREE);
+        case 918: return offsetof(PPCState, JIT_CACHE_MISS);
+        case 919: return offsetof(PPCState, JIT_UNIT_COUNT);
+        case 920: return offsetof(PPCState, JIT_CONTROL);
+        case 921: return offsetof(PPCState, JIT_CONTROL2);
+        case 944: return offsetof(PPCState, BASEREG);
+        default: return -1;
+    }
+}
+
+int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 1) { return -1; }
+    unsigned spr = specialRegister(opcode);
+    Register source = nativeRegister(tc->mapGPRForRead((opcode >> 21) & 31));
+    auto& e = tc->native();
+    if (spr & 0x10) {
+        SupervisorCheck sc(tc);
+        if (spr == 22) {
+            callTimer(tc, reinterpret_cast<uintptr_t>(ppcWriteDecrementer), NO_REGISTER, source);
+        } else {
+            int offset = specialOffset(spr);
+            // The original silently ignores privileged writes without a case,
+            // including writes to the four read-only JIT statistics registers.
+            if (offset >= 0 && (spr < 916 || spr > 919)) {
+                GPR temporary = GPR::allocate();
+                Register tmp = nativeRegister(temporary);
+                if (spr == 920) { kprintf("[PPC] JIT_CONTROL written to, need update\n"); }
+                if (spr == 921) {
+                    kprintf("[PPC] JIT_CONTROL2 written to, need update\n");
+                    e.bit(Bit::TEST, Width::LONG, source, uint8_t(31));
+                    Fixup no_interrupt = e.jump(ABOVE_EQUAL);
+                    e.load64(tmp, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, M68K_FLAG));
+                    e.storeImmediate(Width::BYTE, Address(tmp), 255);
+                    e.memoryFence();
+                    // Native waits poll with PAUSE; no host event instruction is needed.
+                    e.bind(no_interrupt, e.size());
+                }
+                e.mov32(tmp, source);
+                if (spr == 26) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~3u); }
+                if (spr == 27) { e.arithmeticImmediate(Arithmetic::OR, Width::LONG, tmp, MSR_IP); }
+                if (spr == 921) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, 0x7fffffff); }
+                e.swap32(tmp);
+                e.store32(tmp, PPCTranslatorContext::NATIVE_CTX, offset);
+            }
+        }
+    } else {
+        unsigned guest;
+        switch (spr) {
+            case 1: guest = XERn; break;
+            case 8: guest = LRn; return_stack.reset(); break;
+            case 9: guest = CTRn; break;
+            default: return -1;
+        }
+        Register dest = nativeRegister(tc->mapGPRForWrite(guest));
+        if (dest != source) { e.mov32(dest, source); }
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+static void readTimestamp(PPCTranslatorContext* tc, Register dest, bool high)
+{
+    if (!tc->good()) { return; }
+    constexpr uint16_t COUNTER_REGS = (1u << RAX) | (1u << RDX);
+    uint16_t live = tc->getTempAllocMask() & COUNTER_REGS & ~(1u << dest);
+    Register low_saved = NO_REGISTER, high_saved = NO_REGISTER;
+    auto& e = tc->native();
+    if (live & (1u << RAX)) {
+        low_saved = tc->allocNativeRegister(NO_REGISTER, COUNTER_REGS);
+        e.mov64(low_saved, RAX);
+    }
+    if (live & (1u << RDX)) {
+        high_saved = tc->allocNativeRegister(NO_REGISTER, COUNTER_REGS);
+        e.mov64(high_saved, RDX);
+    }
+    e.readTimestamp();
+    Register half = high ? RDX : RAX;
+    if (dest != half) { e.mov32(dest, half); }
+    if (low_saved != NO_REGISTER) { e.mov64(RAX, low_saved); tc->freeARMRegister(uint8_t(low_saved)); }
+    if (high_saved != NO_REGISTER) { e.mov64(RDX, high_saved); tc->freeARMRegister(uint8_t(high_saved)); }
+}
+
+int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 1) { return -1; }
+    unsigned spr = specialRegister(opcode);
+    unsigned rd = (opcode >> 21) & 31;
+    auto& e = tc->native();
+    if (spr & 0x10) {
+        SupervisorCheck sc(tc);
+        int offset = specialOffset(spr);
+        // Unhandled privileged reads leave an unwritten ARM register in the
+        // original. They cannot publish a native unit with an invented value.
+        if (offset < 0 && spr != 22 && spr != 287) { e.invalidate(); return -1; }
+        Register dest = nativeRegister(tc->mapGPRForWrite(rd));
+        if (spr == 22) {
+            callTimer(tc, reinterpret_cast<uintptr_t>(ppcReadDecrementer), dest);
+            e.mov32(dest, dest);
+        } else if (spr == 287) {
+            e.mov32(dest, 0xee680000u | (EMU68_VERSION_MAJOR << 8) | EMU68_VERSION_MINOR);
+        } else {
+            e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offset);
+            e.swap32(dest);
+        }
+    } else {
+        if (spr == 1 || spr == 8 || spr == 9) {
+            unsigned guest = spr == 1 ? XERn : spr == 8 ? LRn : CTRn;
+            Register source = nativeRegister(tc->mapGPRForRead(guest));
+            Register dest = nativeRegister(tc->mapGPRForWrite(rd));
+            if (dest != source) { e.mov32(dest, source); }
+        } else if (spr >= 900 && spr <= 904) {
+            Register dest = nativeRegister(tc->mapGPRForWrite(rd));
+            if (spr == 900) {
+                e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INSN_COUNT) + 4);
+                e.swap32(dest);
+                if (tc->tc_InsnCount & 0xffffff) {
+                    e.address(Width::LONG, dest, Address(dest, tc->tc_InsnCount & 0xffffff));
+                }
+            } else if (spr == 901) {
+                e.load64(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INSN_COUNT));
+                e.swap64(dest);
+                if (tc->tc_InsnCount & 0xffffff) {
+                    e.address(Width::QUAD, dest, Address(dest, tc->tc_InsnCount & 0xffffff));
+                }
+                e.shift(Shift::SHR, Width::QUAD, dest, 32);
+            } else if (spr == 904) {
+                callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerFrequency), dest);
+                e.mov32(dest, dest);
+            } else {
+                // Same native counter exposed by M68k MOVEC: TSC ticks, not
+                // retired instructions or frequency-independent core cycles.
+                readTimestamp(tc, dest, spr == 903);
+            }
+        } else { return -1; }
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int mfmsr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x001ff801) { return -1; }
+    SupervisorCheck sc(tc);
+    Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    tc->native().load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR));
+    tc->native().swap32(dest);
+    tc->advancePC(4);
+    return 1;
+}
+
+int mtmsr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x001ff801) { return -1; }
+    SupervisorCheck sc(tc);
+    Register source = nativeRegister(tc->mapGPRForRead((opcode >> 21) & 31));
+    GPR temporary = GPR::allocate();
+    Register tmp = nativeRegister(temporary);
+    auto& e = tc->native();
+    e.mov32(tmp, source);
+    // Original mask: keep bits 8..15, then force IP. Do not enable new MSR modes.
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, 0xff00);
+    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, tmp, MSR_IP);
+    e.swap32(tmp);
+    e.store32(tmp, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR));
+    tc->advancePC(4);
+    tc->emitStop();
+    return 1;
+}
+
+int sc(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode != 0x44000002) { return -1; }
+    tc->advancePC(4);
+    tc->flushPC();
+    GPR temporary = GPR::allocate();
+    Register tmp = nativeRegister(temporary);
+    auto& e = tc->native();
+    Register ctx = PPCTranslatorContext::NATIVE_CTX;
+    Register pc = PPCTranslatorContext::NATIVE_PC;
+    e.load32(tmp, ctx, offsetof(PPCState, MSR));
+    e.store32(tmp, ctx, offsetof(PPCState, SRR1));
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR | MSR_EE));
+    e.store32(tmp, ctx, offsetof(PPCState, MSR));
+    e.mov32(tmp, pc);
+    e.swap32(tmp);
+    e.store32(tmp, ctx, offsetof(PPCState, SRR0));
+    e.mov32(pc, 0xfff00c00u);
+    tc->emitStop();
+    return 1;
+}
+
+int rfi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode != 0x4c000064) { return -1; }
+    SupervisorCheck sc(tc);
+    GPR temporary = GPR::allocate();
+    Register tmp = nativeRegister(temporary);
+    auto& e = tc->native();
+    Register ctx = PPCTranslatorContext::NATIVE_CTX;
+    Register pc = PPCTranslatorContext::NATIVE_PC;
+    e.load32(tmp, ctx, offsetof(PPCState, SRR1));
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_POW));
+    e.store32(tmp, ctx, offsetof(PPCState, MSR));
+    e.load32(pc, ctx, offsetof(PPCState, SRR0));
+    e.swap32(pc);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, pc, ~3u);
+    tc->resetOffsetPC();
+    tc->emitStop();
+    return 1;
+}
+
+// Match the native instruction-cache publication path. CPUID is available on
+// every supported host; save only its live implicit operands, not guest flags.
+static void synchronizeInstructions(PPCTranslatorContext* tc)
+{
+    constexpr uint16_t CLOBBERS = (1u << RAX) | (1u << RBX) | (1u << RCX) | (1u << RDX);
+    uint16_t saved = tc->getTempAllocMask() & CLOBBERS;
+    auto& e = tc->native();
+    e.saveRegisterFrame(saved);
+    e.mov32(RAX, 0);
+    e.cpuId();
+    e.restoreRegisterFrame(saved);
+}
+
+int eieio(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03fff800) { return -1; }
+    tc->native().memoryFence();
+    tc->advancePC(4);
+    return 1;
+}
+
+int isync(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03fff801) { return -1; }
+    synchronizeInstructions(tc);
+    tc->emitStop();
+    tc->advancePC(4);
+    return 1;
+}
+
+int icbi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    GPR base_reg = GPR::allocate();
+    GPR count_reg = GPR::allocate();
+    FPR fill_reg = FPR::allocate();
+    Register base = nativeRegister(base_reg);
+    Register count = nativeRegister(count_reg);
+    VectorRegister fill = static_cast<VectorRegister>(fill_reg.get());
+    auto& e = tc->native();
+    static_assert(sizeof(Entry) == 16 && offsetof(Entry, ppc) == 0 && offsetof(Entry, arm) == 8);
+    static_assert(SET_COUNT % 4 == 0);
+
+    // As in the original, invalidate the entire LRU, regardless of the guest
+    // address. Each vector store writes an all-ones key and null code pointer;
+    // two entries per iteration amortize pointer and loop-counter updates.
+    e.mov64(base, cache.cacheLoc());
+    e.mov64(count, UINT64_MAX);
+    e.integerToVector(Width::QUAD, fill, count);
+    e.mov32(count, SET_COUNT * WAY_COUNT / 2);
+    size_t entries = e.size();
+    e.storeVector(fill, base);
+    e.storeVector(fill, base, 16);
+    e.arithmeticImmediate(Arithmetic::ADD, Width::QUAD, base, 32);
+    e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, count, 1);
+    e.bind(e.jump(NOT_EQUAL), entries);
+
+    e.mov64(base, cache.allocLoc());
+    e.mov64(count, UINT64_MAX);
+    e.insertLane(Width::QUAD, fill, fill, count, 1);
+    e.mov32(count, SET_COUNT / 4);
+    size_t allocation = e.size();
+    e.storeVector(fill, base);
+    e.arithmeticImmediate(Arithmetic::ADD, Width::QUAD, base, 16);
+    e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, count, 1);
+    e.bind(e.jump(NOT_EQUAL), allocation);
+
+    e.mov64(base, reinterpret_cast<uintptr_t>(&ppc_last_pc));
+    e.storeImmediate(Width::LONG, Address(base), UINT32_MAX);
+    e.mov64(base, reinterpret_cast<uintptr_t>(&ppc_epoch));
+    e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::LONG, Address(base), 1, false);
+    tc->advancePC(4);
+    return 1;
+}
+
+int wait(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    unsigned wc = (opcode >> 21) & 3;
+    if ((opcode & 0x039ff801) || wc > 1) { return -1; }
+
+    auto& e = tc->native();
+    if (wc == 0) {
+        auto poll = e.size();
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto ready = e.jump(NOT_EQUAL);
+        e.pause();
+        e.bind(e.jump(), poll);
+        e.bind(ready, e.size());
+        tc->advancePC(4);
+        tc->flushPC();
+        tc->emitStop();
+    } else {
+        e.pause();
+        tc->advancePC(4);
+    }
+    return 1;
+}
+
+int sync(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x001ff800) { return -1; }
+    switch ((opcode >> 21) & 31) {
+        case 0:
+        case 1: tc->native().memoryFence(); break;
+        default: return -1;
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+static GPR dataCacheAddress(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    unsigned ra = (opcode >> 16) & 31;
+    GPR index = tc->mapGPRForRead((opcode >> 11) & 31);
+    if (!ra) { return index; }
+
+    GPR base = tc->mapGPRForRead(ra);
+    GPR address = GPR::allocate();
+    tc->native().address(Width::LONG, nativeRegister(address), Address(nativeRegister(base), nativeRegister(index), 0));
+    return address;
+}
+
+int dcbst(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    GPR base = dataCacheAddress(tc, opcode);
+    auto& e = tc->native();
+    e.memoryFence();
+    e.flushCacheLine(Address(nativeRegister(base)));
+    e.memoryFence();
+    tc->advancePC(4);
+    return 1;
+}
+
+int dcbt(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    tc->native().prefetchData(Address(nativeRegister(dataCacheAddress(tc, opcode))));
+    tc->advancePC(4);
+    return 1;
+}
+
+int dcbtst(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    // The original store-prefetch is a hint too. Use the supported L1 hint
+    // without introducing an optional host feature requirement.
+    return dcbt(tc, opcode);
+}
+
+int dcbf(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    // CLFLUSH writes back and invalidates; it also implements DCBST's clean.
+    return dcbst(tc, opcode);
+}
+
+int dcbz(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    unsigned ra = (opcode >> 16) & 31;
+    Register index = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
+    Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
+    GPR address_reg = GPR::allocate();
+    Register address = nativeRegister(address_reg);
+    FPR zero_reg = FPR::allocate();
+    VectorRegister zero = static_cast<VectorRegister>(zero_reg.get());
+    auto& e = tc->native();
+    if (ra) { e.address(Width::LONG, address, Address(base, index, 0)); }
+    else { e.mov32(address, index); }
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, address, ~31u);
+    e.logicalVector(VectorLogical::XOR, zero, zero, zero);
+    e.storeVector(zero, address);
+    e.storeVector(zero, address, 16);
+    tc->advancePC(4);
+    return 1;
+}
+
+int dcba(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return dcbt(tc, opcode);
+}
+
+int dcbi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    SupervisorCheck sc(tc);
+    tc->native().flushCacheLine(Address(nativeRegister(dataCacheAddress(tc, opcode))));
+    tc->advancePC(4);
+    return 1;
+}
+
+static int trap(PPCTranslatorContext* tc, uint32_t opcode, bool immediate)
+{
+    if (!immediate && (opcode & 1)) { return -1; }
+    unsigned conditions = (opcode >> 21) & 31;
+    if (!conditions) { tc->advancePC(4); return 1; }
+    tc->flushPC();
+    if (conditions == 31) {
+        tc->emitException(0x700);
+        tc->emitStop();
+        return 1;
+    }
+    Register left = nativeRegister(tc->mapGPRForRead((opcode >> 16) & 31));
+    auto& e = tc->native();
+    if (immediate) { e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, left, int32_t(int16_t(opcode))); }
+    else {
+        Register right = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
+        e.arithmetic(Arithmetic::CMP, Width::LONG, left, right);
+    }
+    auto& pending = tc->pending_exit;
+    if (pending.branch_count) { e.invalidate(); return -1; }
+    const Condition native_conditions[] = {ABOVE, BELOW, EQUAL, GREATER, LESS};
+    for (unsigned i = 0; i < 5; ++i) {
+        if (conditions & (1u << i)) { pending.branches[pending.branch_count++] = e.jump(native_conditions[i]); }
+    }
+    uint8_t* code = tc->save();
+    size_t start = e.size();
+    size_t count = e.instructionCount();
+    tc->emitException(0x700);
+    size_t end = e.size();
+    size_t instruction_count = e.instructionCount() - count;
+    uint8_t* exception = new uint8_t[end - start];
+    for (size_t i = 0; i < end - start; ++i) { exception[i] = code[i]; }
+    tc->restore();
+    e.append(exception, end - start, instruction_count);
+    delete[] exception;
+    pending.start = start;
+    pending.end = end;
+    pending.instruction_count = instruction_count;
+    tc->advancePC(4);
+    return 1;
+}
+
+int tw(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return trap(tc, opcode, false);
+}
+
+int twi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return trap(tc, opcode, true);
+}
+
+} // namespace Emu68::PPC::Emit

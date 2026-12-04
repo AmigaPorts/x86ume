@@ -14,7 +14,11 @@
 #include <stdarg.h>
 #include <emu68/Node>
 
+#if defined(__x86_64__)
+#include "M68k.h"
+#else
 #include "A64.h"
+#endif
 
 #include <emu68/TranslatorContext>
 #include <emu68/ppc/PPCTranslatorContext.hpp>
@@ -83,6 +87,11 @@ struct PPCState
     uint32_t BASEREG;
     uint8_t * M68K_FLAG;
 };
+
+#if defined(__x86_64__)
+void InitContext(struct PPCState *ppc);
+void PrintContext(struct PPCState *ppc);
+#endif
 
 #define MSR_LE      0x000001
 #define MSR_RI      0x000002
@@ -373,18 +382,31 @@ uint32_t *PopReturnAddress(uint8_t *success);
 void PushReturnAddress(uint32_t *ret_addr);
 #endif
 /* Utility inlines */
+#if defined(__x86_64__)
+extern uint32_t ppc_epoch;
+extern uint32_t ppc_last_pc;
+extern PPCState* ppc_context;
+#endif
 static inline uint32_t GET_EPOCH()
 {
+#if defined(__x86_64__)
+    return ppc_epoch;
+#else
     uint32_t epoch;
     __asm__ volatile("mov %w0, " EPOCH_ASM :"=r"(epoch));
     return epoch;
+#endif
 }
 
 static inline struct PPCState *GET_HOST_CTX()
 {
+#if defined(__x86_64__)
+    return ppc_context;
+#else
     struct PPCState *ctx;
     __asm__ volatile("mov %0, " CTX_POINTER_ASM:"=r"(ctx));
     return ctx;
+#endif
 }
 
 /* Map between PPC integer/special purpose registers and AArch64 registers */
@@ -416,6 +438,25 @@ constexpr uint8_t FP_REG_MAPPING[] = {
 
 
 namespace Emit {
+#if defined(__x86_64__)
+    int bx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bcx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bclrx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bcctrx(PPCTranslatorContext* tc, uint32_t opcode);
+    int crand(PPCTranslatorContext* tc, uint32_t opcode);
+    int crandc(PPCTranslatorContext* tc, uint32_t opcode);
+    int crnand(PPCTranslatorContext* tc, uint32_t opcode);
+    int cror(PPCTranslatorContext* tc, uint32_t opcode);
+    int crorc(PPCTranslatorContext* tc, uint32_t opcode);
+    int crnor(PPCTranslatorContext* tc, uint32_t opcode);
+    int crxor(PPCTranslatorContext* tc, uint32_t opcode);
+    int creqv(PPCTranslatorContext* tc, uint32_t opcode);
+    int mcrf(PPCTranslatorContext* tc, uint32_t opcode);
+    int mfcr(PPCTranslatorContext* tc, uint32_t opcode);
+    int mtcrf(PPCTranslatorContext* tc, uint32_t opcode);
+    int mcrxr(PPCTranslatorContext* tc, uint32_t opcode);
+    int subfex(PPCTranslatorContext* tc, uint32_t opcode);
+#endif
 
 void setCRnLogic(PPCTranslatorContext *tc, uint8_t cr);
 void setCRnLogicNoMinus(PPCTranslatorContext *tc, uint8_t cr);

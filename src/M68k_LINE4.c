@@ -14,6 +14,7 @@
 #include "tlsf.h"
 #include "globals.h"
 
+#if defined(__aarch64__)
 extern uint32_t insn_count;
 
 uint32_t EMIT_CLR_B_REG(struct TranslatorContext *ctx, uint16_t opcode)
@@ -3096,6 +3097,12 @@ static uint32_t EMIT_CHK(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#else
+#define EMIT_CLR_B_REG EMIT_CLR
+#define EMIT_CLR_W_REG EMIT_CLR
+#define EMIT_CLR_L_REG EMIT_CLR
+#endif
+
 static struct OpcodeDef InsnTable[4096] = {
     [00300 ... 00307] = { EMIT_MOVEfromSR, NULL, SR_ALL, 0, 1, 0, 2 },
     [00320 ... 00347] = { EMIT_MOVEfromSR, NULL, SR_ALL, 0, 1, 0, 2 },
@@ -3321,6 +3328,9 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         if (globals.debug_not_implemented)
@@ -3337,10 +3347,12 @@ uint32_t EMIT_line4(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_Line4(uint16_t opcode)
 {
@@ -3377,6 +3389,7 @@ int M68K_GetLine4Length(uint16_t *insn_stream)
     return length;
 }
 
+#if defined(__aarch64__)
 void check_cacr()
 {
     extern struct List LRU;
@@ -3443,4 +3456,6 @@ void do_reset()
 
     ps_send_reset();
 }
+#endif
+
 #endif

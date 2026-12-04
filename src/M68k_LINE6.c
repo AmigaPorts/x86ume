@@ -16,6 +16,7 @@
 extern struct M68KState *__m68k_state;
 extern uint16_t * m68k_entry_point;
 
+#if defined(__aarch64__)
 uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode)
 {
     uint8_t bsr = 0;
@@ -287,6 +288,8 @@ uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode)
 
     return 1;
 }
+
+#endif
 
 static struct OpcodeDef InsnTable[16] = {
     [0]         = { EMIT_BRA, NULL, 0, 0, 0, 0, 0 },
