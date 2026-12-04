@@ -106,6 +106,10 @@ static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, uint8
         native_condition = condition == M_CC_CS ? BELOW : ABOVE_EQUAL;
     } else if (flag == SR_Z) {
         native_condition = condition == M_CC_EQ ? EQUAL : NOT_EQUAL;
+    } else if (flag == SR_N) {
+        native_condition = condition == M_CC_MI ? SIGN : NOT_SIGN;
+    } else if (flag == SR_V) {
+        native_condition = condition == M_CC_VS ? OVERFLOW : NO_OVERFLOW;
     } else {
         native_condition = static_cast<Condition>(EMIT_TestCondition(ctx, condition));
     }
@@ -115,7 +119,7 @@ static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, uint8
             set ? uint32_t(flag) : ~uint32_t(flag));
         host_flags = 0;
     };
-    // Both fused condition pairs use the odd code when the guest flag is set.
+    // Each fused condition pair uses the odd code when the guest flag is set.
     bool exit_flag = condition & 1;
     if (flag) { materializeFlag(!exit_flag); }
     int32_t taken_offset = static_cast<uint32_t>(pc_offset) + static_cast<uint32_t>(displacement);

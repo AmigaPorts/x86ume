@@ -882,15 +882,15 @@ uint32_t EMIT_MOVEM(struct TranslatorContext* ctx, uint16_t opcode)
 namespace Emu68::M68k {
 
 static void logicalFlags(M68kTranslatorContext& tc, Register value, Width width, uint8_t mask,
-    const Address* address = nullptr, bool branch_on_zero = false)
+    const Address* address = nullptr, bool branch_on_flag = false)
 {
     uint8_t native_mask = mask & SR_NZ;
     // Preserve GetNZ00's additional CCR clears for compound liveness masks.
     if (__builtin_popcount(mask) > 1 && (native_mask != SR_NZ || (mask & SR_VC))) {
         mask |= native_mask ? SR_NZVC : SR_VC;
     }
-    if (branch_on_zero) { RA_ModifyCC(&tc); }
-    FlagUpdate flags(tc, branch_on_zero ? 0 : mask, branch_on_zero ? 0 : native_mask);
+    if (branch_on_flag) { RA_ModifyCC(&tc); }
+    FlagUpdate flags(tc, branch_on_flag ? 0 : mask, branch_on_flag ? 0 : native_mask);
     if (native_mask) {
         if (address) { tc.native().arithmeticMemoryImmediate(Arithmetic::CMP, width, *address, 0, false); }
         else { tc.native().test(width, value, value); }
@@ -1022,7 +1022,7 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
         if ((mask & SR_NZ) && (size == 1 || !(mask & SR_N))) {
             // Zero is independent of byte order. A byte's sign is also native;
             // wider live N still needs the converted guest value below.
-            if (mask == SR_Z) { branch = tc.followingFlagBranch(ext_words, SR_Z); }
+            if (mask == SR_Z || mask == SR_N) { branch = tc.followingFlagBranch(ext_words, mask); }
             Emu68::M68k::logicalFlags(tc, NO_REGISTER, static_cast<Width>(size), mask, &operand, branch != 0);
             flags_emitted = true;
         } else {
@@ -1044,12 +1044,12 @@ uint32_t EMIT_TST(struct TranslatorContext* ctx, uint16_t opcode)
         EMIT_LoadFromEffectiveAddress(ctx, size, &source, ea, &ext_words, 1, nullptr);
     }
     if (!flags_emitted) {
-        if (mask == SR_Z) { branch = tc.followingFlagBranch(ext_words, SR_Z); }
+        if (mask == SR_Z || mask == SR_N) { branch = tc.followingFlagBranch(ext_words, mask); }
         Emu68::M68k::logicalFlags(tc, static_cast<Register>(source), static_cast<Width>(size), mask, nullptr,
             branch != 0);
     }
     RA_FreeARMRegister(ctx, source);
-    if (branch) { return tc.branchOnFlag(branch, ext_words, SR_Z); }
+    if (branch) { return tc.branchOnFlag(branch, ext_words, mask); }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     return 1;

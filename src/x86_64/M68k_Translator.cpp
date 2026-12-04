@@ -380,7 +380,14 @@ extern "C" { extern M68KState* __m68k_state; }
 
 uint16_t M68kTranslatorContext::followingFlagBranch(unsigned ext_words, uint8_t flag) const
 {
-    if (flag != SR_C && flag != SR_Z) { return 0; }
+    uint16_t pair;
+    switch (flag) {
+        case SR_C: pair = 0x6400; break;
+        case SR_Z: pair = 0x6600; break;
+        case SR_V: pair = 0x6800; break;
+        case SR_N: pair = 0x6a00; break;
+        default: return 0;
+    }
     if (globals.debug >= 2 || (debug_cnt & 1)) { return 0; }
 
     unsigned depth = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
@@ -391,7 +398,6 @@ uint16_t M68kTranslatorContext::followingFlagBranch(unsigned ext_words, uint8_t 
     if (next < 0x200000 && (BE32(__m68k_state->JIT_CONTROL2) & JC2F_CHIP_SLOWDOWN)) { return 0; }
 
     uint16_t branch = cache_read_16(ICACHE, next);
-    uint16_t pair = flag == SR_C ? 0x6400 : 0x6600;
     return (branch & 0xfe00) == pair ? branch : 0;
 }
 
