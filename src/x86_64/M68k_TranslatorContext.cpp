@@ -155,6 +155,7 @@ void M68kTranslatorContext::pushReturnPC(Register sp, int32_t offset)
     }
 
     emitter.address(Width::LONG, sp, Address(sp, -4));
+    gpr.noteZeroExtended(sp);
     if (gpr.useMovbe()) {
         emitter.storeBE32(value, Address(sp));
     } else {

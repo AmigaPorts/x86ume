@@ -91,7 +91,10 @@ uint32_t EMIT_RTD(struct TranslatorContext* ctx, uint16_t)
     int16_t addend = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
     loadReturnPC(tc, sp);
-    if (addend != -4) { e.address(Width::LONG, sp, Address(sp, 4 + addend)); }
+    if (addend != -4) {
+        e.address(Width::LONG, sp, Address(sp, 4 + addend));
+        tc.gpr.noteZeroExtended(sp);
+    }
     EMIT_ResetOffsetPC(ctx);
     tc.stop_translation = true;
     // Like the original terminal handler, leave the input pointer at the
@@ -115,6 +118,7 @@ uint32_t EMIT_RTR(struct TranslatorContext* ctx, uint16_t)
     e.arithmetic(Arithmetic::OR, Width::LONG, cc, value);
     loadReturnPC(tc, sp);
     e.address(Width::LONG, sp, Address(sp, 4));
+    tc.gpr.noteZeroExtended(sp);
     RA_FreeARMRegister(ctx, value);
     host_flags = 0;
     EMIT_ResetOffsetPC(ctx);
@@ -129,6 +133,7 @@ uint32_t EMIT_RTS(struct TranslatorContext* ctx, uint16_t)
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
     loadReturnPC(tc, sp);
     e.address(Width::LONG, sp, Address(sp, 4));
+    tc.gpr.noteZeroExtended(sp);
     EMIT_ResetOffsetPC(ctx);
     uint16_t* ret_addr = M68K_PopReturnAddress(nullptr);
     if (ret_addr == reinterpret_cast<uint16_t*>(UINT32_MAX)) {
@@ -704,6 +709,7 @@ uint32_t EMIT_PEA(struct TranslatorContext* ctx, uint16_t opcode)
     e.swap32(saved);
     e.address(Width::LONG, sp, Address(sp, -4));
     e.store32(saved, sp);
+    tc.gpr.noteZeroExtended(sp);
     if (saved != address) { RA_FreeARMRegister(ctx, saved); }
     RA_FreeARMRegister(ctx, address);
     ctx->tc_M68kCodePtr += ext_words;
@@ -734,8 +740,12 @@ static uint32_t link(struct TranslatorContext* ctx, uint16_t opcode, bool long_d
         e.swap32(saved);
         e.store32(saved, sp);
     }
-    if (reg != sp) { e.mov32(reg, sp); }
+    if (reg != sp) {
+        e.mov32(reg, sp);
+        tc.gpr.noteZeroExtended(reg);
+    }
     if (displacement) { e.address(Width::LONG, sp, Address(sp, static_cast<int32_t>(displacement))); }
+    tc.gpr.noteZeroExtended(sp);
     RA_FreeARMRegister(ctx, saved);
 
     ctx->tc_M68kCodePtr += long_displacement ? 2 : 1;
@@ -775,8 +785,10 @@ uint32_t EMIT_UNLK(struct TranslatorContext* ctx, uint16_t opcode)
             e.load32(reg, sp);
             e.swap32(reg);
         }
+        tc.gpr.noteZeroExtended(reg);
     }
     e.address(Width::LONG, sp, Address(sp, 4));
+    tc.gpr.noteZeroExtended(sp);
     EMIT_AdvancePC(ctx, 2);
     return 1;
 }
