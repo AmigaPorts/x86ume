@@ -63,6 +63,7 @@ uint32_t EMIT_DBcc(struct TranslatorContext* ctx, uint16_t opcode)
     int32_t target_offset = pc_offset + 2 + displacement;
     if (target_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, target_offset)); }
+    uint16_t* following = ctx->tc_M68kCodePtr;
     ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(relative + displacement);
 
     auto saved = tc.save();
@@ -72,10 +73,11 @@ uint32_t EMIT_DBcc(struct TranslatorContext* ctx, uint16_t opcode)
     unsigned exit_offset = (pc_offset + 4) & 0xfff;
     if (exit_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, exit_offset)); }
-    EMIT_LocalExit(ctx, 1);
+    auto loop = tc.localExit(1, following);
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), counter_exit, true, condition_exit, condition != M_CC_F};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
+    tc.pending_exit.loop = loop;
     tc.soft_break = slowdown || reinterpret_cast<uintptr_t>(ctx->tc_M68kCodeStart) >
         reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr);
     return 1;

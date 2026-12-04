@@ -137,10 +137,11 @@ static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, uint8
     // to the same PC as at the condition, and includes the current instruction.
     if (exit_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, exit_offset)); }
-    EMIT_LocalExit(ctx, flag ? 2 : 1);
+    auto loop = tc.localExit(flag ? 2 : 1, reinterpret_cast<uint16_t*>(take_branch ? following : target));
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), branch, true};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
+    tc.pending_exit.loop = loop;
     return 1;
 }
 

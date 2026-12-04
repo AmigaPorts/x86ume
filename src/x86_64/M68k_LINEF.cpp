@@ -253,6 +253,7 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     int32_t target_offset = pc_offset + 4 + displacement;
     if (target_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, target_offset)); }
+    uint16_t* following = ctx->tc_M68kCodePtr;
     ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(relative + displacement);
 
     auto saved = tc.save();
@@ -262,11 +263,12 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     unsigned exit_offset = (pc_offset + 6) & 0xfff;
     if (exit_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, exit_offset)); }
-    EMIT_LocalExit(ctx, 1);
+    auto loop = tc.localExit(1, following);
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), counter_exit, true, condition_exit,
         predicate != F_CC_F && predicate != F_CC_UEQ};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
+    tc.pending_exit.loop = loop;
     tc.soft_break = reinterpret_cast<uintptr_t>(ctx->tc_M68kCodeStart) >
         reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr);
     return 1;
@@ -325,16 +327,22 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
     int32_t exit_offset = take_branch ? following_offset : taken_offset;
     if (main_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, main_offset)); }
-    if (take_branch) { ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(relative + displacement); }
+    uint16_t* other_pc = reinterpret_cast<uint16_t*>(relative + displacement);
+    if (take_branch) {
+        uint16_t* following = ctx->tc_M68kCodePtr;
+        ctx->tc_M68kCodePtr = other_pc;
+        other_pc = following;
+    }
 
     auto saved = tc.save();
     auto start = e.position();
     if (exit_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, exit_offset)); }
-    EMIT_LocalExit(ctx, 1);
+    auto loop = tc.localExit(1, other_pc);
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), branch, true};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
+    tc.pending_exit.loop = loop;
     return 1;
 }
 

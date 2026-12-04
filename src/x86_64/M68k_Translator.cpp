@@ -81,7 +81,7 @@ void EMIT_LoadImmediate(struct TranslatorContext* ctx, uint8_t reg, uint32_t imm
     tc.native().mov32(static_cast<Register>(reg), immediate);
 }
 
-static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool inner_loop, bool final_exit = false)
+static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool inner_loop, bool final_exit = false)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
@@ -133,11 +133,12 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
             __builtin_bswap32(val_FPIAR));
     }
     tc.gpr.finishFixedGPRs();
+    Fixup loop{};
     if (inner_loop) {
         // Keep the entire interrupt check in one memory comparison.
         e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
             Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
-        e.bind(e.jump(EQUAL), 0);
+        loop = e.jump(EQUAL);
     }
     e.ret();
 
@@ -145,11 +146,17 @@ static void emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool in
     // The translation-unit builder can relocate this exit using its byte span.
     if (!final_exit) { tc.fpr.restore(saved, true); }
     host_flags = final_exit ? 0 : saved_flags;
+    return loop;
 }
 
 void EMIT_LocalExit(struct TranslatorContext* ctx, uint32_t insn_fixup)
 {
     emitExit(ctx, insn_fixup, false);
+}
+
+Fixup M68kTranslatorContext::localExit(uint32_t insn_fixup, uint16_t* pc)
+{
+    return emitExit(this, insn_fixup, pc == tc_OrigM68kCodePtr);
 }
 
 void M68kTranslatorContext::conditionalExit(uint32_t insn_fixup)
@@ -467,6 +474,7 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     }
     uint32_t saved_slowdown = slowdown_counter;
     tc_M68kCodeStart = tc_M68kCodePtr = guest;
+    tc_OrigM68kCodePtr = guest;
     result = {};
     result.low = guest;
     result.high = guest + 2;
@@ -559,7 +567,8 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     if (guest != tc_M68kCodePtr) { inner_loop = false; }
     if (!good()) { slowdown_counter = saved_slowdown; return false; }
     auto epilogue = e.position();
-    emitExit(this, 0, inner_loop, true);
+    Fixup loop = emitExit(this, 0, inner_loop, true);
+    if (inner_loop) { e.bind(loop, 0); }
     result.epilogue_size += e.instructionCount() - epilogue.instruction_count;
     if (print_disasm) { *row++ = {nullptr, epilogue.offset, e.size() - epilogue.offset, 0}; }
     if (!exits.emit(print_disasm ? recordExit : nullptr, &row)) {

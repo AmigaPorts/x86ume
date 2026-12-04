@@ -336,28 +336,20 @@ static int loadDisplacementUpdate(PPCTranslatorContext* tc, uint32_t opcode, Wid
     unsigned rd = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     int16_t displacement = opcode;
-    // The original displacement forms accept RA=0 and RA=RD. Unlike the
-    // indexed forms, RA=0 names GPR0 here rather than an absent base.
+    if (ra == 0 || ra == rd) { return -1; }
+
     Register base = nativeRegister(tc->mapGPRForReadAndWrite(ra));
     Register dest = nativeRegister(tc->mapGPRForWrite(rd));
     bool preindex = displacement >= -256 && displacement <= 255;
     GPR address_reg;
     Address address = displacementAddress(tc, base, displacement, address_reg);
     auto& e = tc->native();
-    if (preindex && ra == rd) {
-        // Original preindexed overlap leaves the updated address in RA/RD.
-        // Still perform the memory access; its loaded value is discarded.
-        GPR loaded = GPR::allocate();
-        e.load(width, nativeRegister(loaded), address);
-    } else {
-        e.load(width, dest, address);
-        if (width != Width::BYTE) {
-            e.swap32(dest);
-            if (width == Width::WORD) { e.shift(sign_extend ? Shift::SAR : Shift::SHR, Width::LONG, dest, 16); }
-        }
+    e.load(width, dest, address);
+    if (width != Width::BYTE) {
+        e.swap32(dest);
+        if (width == Width::WORD) { e.shift(sign_extend ? Shift::SAR : Shift::SHR, Width::LONG, dest, 16); }
     }
-    // Preindexed writeback retains the full address. The original fallback
-    // adds in 32 bits, using the loaded value if the operands overlap.
+    // Preindexed writeback retains the full address; the original fallback adds in 32 bits.
     if (displacement) { e.address(preindex ? Width::QUAD : Width::LONG, base, Address(base, displacement)); }
     tc->advancePC(4);
     return 1;

@@ -11,6 +11,8 @@ extern uint32_t insn_count;
 extern uint32_t val_FPIAR;
 }
 
+void EMIT_LocalExit(struct TranslatorContext* ctx, uint32_t insn_fixup);
+
 namespace Emu68::M68k {
 
 // Native storage behind the original C TranslatorContext and RA_* interfaces.
@@ -44,6 +46,7 @@ public:
     // local_state has the original 2*(JCCB_INSN_DEPTH_MASK+1) entries. The
     // caller owns both it and the code buffer; good() gates code publication.
     bool translate(uint16_t* guest, M68KLocalState* local_state);
+    X86_64::Fixup localExit(uint32_t insn_fixup, uint16_t* pc);
     void conditionalExit(uint32_t insn_fixup);
 
     uint16_t changed_mask = 0;
@@ -67,6 +70,7 @@ public:
         X86_64::Fixup second_branch{};
         bool double_exit = false;
         size_t instruction_count = 0;
+        X86_64::Fixup loop{};
     } pending_exit;
     struct ControlRegister {
         X86_64::Register reg = X86_64::NO_REGISTER;

@@ -19,6 +19,7 @@ struct ExitBlockList::Block {
     size_t instruction_count;
     X86_64::Fixup branch;
     X86_64::Fixup second_branch;
+    X86_64::Fixup loop;
     bool double_exit;
     uint8_t code[];
 };
@@ -43,7 +44,9 @@ bool ExitBlockList::collect()
     if (pending.end != e.size() || pending.start >= pending.end ||
         pending.branch.displacement > pending.start || pending.start - pending.branch.displacement < 4 ||
         (pending.double_exit && (pending.second_branch.displacement > pending.start ||
-            pending.start - pending.second_branch.displacement < 4))) {
+            pending.start - pending.second_branch.displacement < 4)) ||
+        (pending.loop.displacement && (pending.loop.displacement < pending.start ||
+            pending.loop.displacement > pending.end || pending.end - pending.loop.displacement < 4))) {
         e.invalidate();
         return false;
     }
@@ -60,6 +63,8 @@ bool ExitBlockList::collect()
     block->instruction_count = pending.instruction_count;
     block->branch = pending.branch;
     block->second_branch = pending.second_branch;
+    // The branch back to the entry moves with the exit bytes.
+    block->loop = pending.loop.displacement ? X86_64::Fixup{pending.loop.displacement - pending.start} : X86_64::Fixup{};
     block->double_exit = pending.double_exit;
     for (size_t i = 0; i < size; ++i) { block->code[i] = context.tc_CodeStart[pending.start + i]; }
     ADDTAIL(&blocks, &block->node);
@@ -79,6 +84,7 @@ bool ExitBlockList::emit(void (*record)(void*, size_t, size_t), void* data)
             e.append(block->code, block->size, block->instruction_count);
             e.bind(block->branch, target);
             if (block->double_exit) { e.bind(block->second_branch, target); }
+            if (block->loop.displacement) { e.bind({target + block->loop.displacement}, 0); }
             if (context.good() && record) { record(data, target, block->size); }
         }
         tlsf_free(allocator, block);
