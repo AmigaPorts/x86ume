@@ -98,12 +98,18 @@ uint8_t M68kTranslatorContext::getControl(ControlRegister& control)
     if (control.reg == NO_REGISTER) {
         Register reg = gpr.allocGPR();
         if (reg == NO_REGISTER) { return 0xff; }
-        emitter.load(control.width, reg, Address(NATIVE_CTX, control.offset));
+        Address memory(NATIVE_CTX, control.offset);
         if (control.width == Width::WORD) {
+            emitter.load(Width::WORD, reg, memory);
             emitter.shift(Shift::ROR, Width::WORD, reg, 8);
             // A native word rotate preserves ZF/SF, but overwrites CF/OF.
             host_flags &= ~(SR_C | SR_V | FP_FLAGS);
-        } else { emitter.swap32(reg); }
+        } else if (gpr.useMovbe()) {
+            emitter.loadBE32(reg, memory);
+        } else {
+            emitter.load(Width::LONG, reg, memory);
+            emitter.swap32(reg);
+        }
         control.reg = reg;
         control.modified = false;
     }
@@ -114,14 +120,18 @@ void M68kTranslatorContext::storeControl(ControlRegister& control, bool retain)
 {
     if (control.reg == NO_REGISTER || !control.modified) { return; }
     changed(control.reg);
-    if (control.width == Width::WORD) {
+    Address memory(NATIVE_CTX, control.offset);
+    if (gpr.useMovbe()) {
+        if (control.width == Width::WORD) { emitter.storeBE16(control.reg, memory); }
+        else { emitter.storeBE32(control.reg, memory); }
+    } else if (control.width == Width::WORD) {
         emitter.shift(Shift::ROR, Width::WORD, control.reg, 8);
-        emitter.store16(control.reg, NATIVE_CTX, control.offset);
+        emitter.store(Width::WORD, control.reg, memory);
         if (retain) { emitter.shift(Shift::ROR, Width::WORD, control.reg, 8); }
         host_flags &= ~(SR_C | SR_V | FP_FLAGS);
     } else {
         emitter.swap32(control.reg);
-        emitter.store32(control.reg, NATIVE_CTX, control.offset);
+        emitter.store(Width::LONG, control.reg, memory);
         if (retain) { emitter.swap32(control.reg); }
     }
     // Side exits store without clearing the main path's dirty state.
