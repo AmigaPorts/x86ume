@@ -194,6 +194,10 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
             tc.gpr.noteZeroExtended(value);
         }
         loaded_in_dest = true;
+    } else if (dest_ea < 8 && result_size < 4 && source_ea >= 16 && source_ea < 48) {
+        value = tc.gpr.mapGPRForReadAndWrite(dest_ea);
+        tc.loadPartialEA(size, value, source_ea, &extensions);
+        loaded_in_dest = true;
     } else {
         uint8_t reg = 0xff;
         // Full results can load directly into their guest destination. A word

@@ -69,12 +69,19 @@ Address Emu68::M68k::guestMemoryAddress(Address operand, uint8_t size, bool disp
 }
 
 static void load(M68kTranslatorContext& tc, uint8_t size, Register dest, const Address& operand, bool sign,
-    bool displacement_mode = false)
+    bool displacement_mode = false, bool partial = false)
 {
     if (!size) { address(tc, dest, operand); return; }
     auto& e = tc.native();
     Address memory = Emu68::M68k::guestMemoryAddress(operand, size, displacement_mode);
-    if (size == 1 && sign) { e.loadSigned(Width::BYTE, Width::LONG, dest, memory); }
+    if (size == 2 && (sign || partial) && tc.gpr.useMovbe()) {
+        e.loadBE16(dest, memory);
+        if (sign) { e.extend(Width::WORD, Width::LONG, dest, dest, true); }
+        return;
+    }
+
+    if (partial) { e.loadPartial(static_cast<Width>(size), dest, memory); }
+    else if (size == 1 && sign) { e.loadSigned(Width::BYTE, Width::LONG, dest, memory); }
     else { e.load(static_cast<Width>(size), dest, memory); }
     if (size == 4) { e.swap32(dest); }
     if (size == 2) {
@@ -220,8 +227,8 @@ static void indexed(M68kTranslatorContext& tc, uint8_t size, Register reg, unsig
     if (index != NO_REGISTER && !(extension & 0x0800)) { tc.gpr.freeGPR(index); }
 }
 
-void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, uint8_t* arm_reg,
-    uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset)
+static void loadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, uint8_t* arm_reg,
+    uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset, bool partial)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
@@ -255,7 +262,7 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, 
             return;
         }
         int step = size == 1 && guest == 7 ? 2 : size;
-        load(tc, size, dest, Address(base, mode == 4 ? -step : 0), sign, true);
+        load(tc, size, dest, Address(base, mode == 4 ? -step : 0), sign, true, partial);
         if (size && mode != 2) {
             tc.gpr.setDirtyGPR(8 + guest);
             // MOVEA.L (An)+,An / -(An),An retains only the loaded value.
@@ -270,7 +277,7 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, 
             RA_FreeARMRegister(ctx, *arm_reg);
             *arm_reg = base;
             *imm_offset = offset;
-        } else { load(tc, size, dest, Address(base, offset), sign, true); }
+        } else { load(tc, size, dest, Address(base, offset), sign, true, partial); }
     } else if (mode == 6 || guest == 3) {
         indexed(tc, size, dest, guest, ext_words, mode == 7, false, sign);
     } else if (guest == 2) {
@@ -293,6 +300,18 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, 
         if (size == 2 && sign) { immediate = static_cast<int16_t>(immediate); }
         e.mov32(dest, immediate);
     }
+}
+
+void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, uint8_t* arm_reg,
+    uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset)
+{
+    loadFromEffectiveAddress(ctx, size, arm_reg, ea, ext_words, read_only, imm_offset, false);
+}
+
+void M68kTranslatorContext::loadPartialEA(uint8_t size, Register dest, uint8_t ea, uint8_t* ext_words)
+{
+    uint8_t reg = dest;
+    loadFromEffectiveAddress(this, size, &reg, ea, ext_words, 1, nullptr, true);
 }
 
 void EMIT_StoreToEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, uint8_t* arm_reg,

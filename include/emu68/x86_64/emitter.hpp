@@ -875,6 +875,7 @@ public:
     void storeBE32(Register source, Register base, int32_t offset) { storeBE32(source, Address(base, offset)); }
     void loadBE32(Register dest, const Address& address) { moveBE(Width::LONG, 0xf0, dest, address); }
     void storeBE32(Register source, const Address& address) { moveBE(Width::LONG, 0xf1, source, address); }
+    void loadBE16(Register dest, const Address& address) { moveBE(Width::WORD, 0xf0, dest, address); }
     void storeBE16(Register source, const Address& address) { moveBE(Width::WORD, 0xf1, source, address); }
 
     // LEA preserves flags. A LONG destination truncates the address to 32 bits.

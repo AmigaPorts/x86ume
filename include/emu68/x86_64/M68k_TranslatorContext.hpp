@@ -105,6 +105,8 @@ public:
     bool good() const { return emitter.good(); }
     void endInstruction() { gpr.endInstruction(); fpr.endInstruction(); }
     void pushReturnPC(X86_64::Register sp, int32_t offset);
+    // Load a byte or word from an address-register mode (2–5), preserving the upper bits.
+    void loadPartialEA(uint8_t size, X86_64::Register dest, uint8_t ea, uint8_t* ext_words);
     uint16_t followingFlagBranch(unsigned ext_words, uint8_t flag) const;
     uint32_t branchOnFlag(uint16_t opcode, unsigned ext_words, uint8_t flag);
     uint8_t changed(X86_64::Register reg);
