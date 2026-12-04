@@ -46,7 +46,7 @@ static uint32_t emitCompare(struct TranslatorContext* ctx, uint16_t opcode, bool
         EMIT_LoadFromEffectiveAddress(ctx, address && size == 2 ? 0x82 : size, &source, opcode & 0x3f,
             &ext_words, !(address && size == 2), nullptr);
     }
-    uint16_t branch = !memory && (opcode & 0x3f) < 16 ?
+    uint16_t branch = !memory && !immediate ?
         tc.followingFlagBranch(ext_words, update_mask) : 0;
     if (branch) {
         // Emit CMP and Jcc together. Each successor knows the guest
