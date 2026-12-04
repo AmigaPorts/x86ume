@@ -21,7 +21,8 @@ uint32_t EMIT_ADDA_mem(struct TranslatorContext* ctx, uint16_t opcode) __attribu
 uint32_t EMIT_ADDA_ext(struct TranslatorContext* ctx, uint16_t opcode) __attribute__((alias("EMIT_ADDA_reg")));
 uint32_t EMIT_ADDA_reg(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    auto& e = M68kTranslatorContext::from(ctx).native();
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
     uint8_t ext_words = 0;
     uint8_t size = opcode & 0x0100 ? 4 : 2;
     uint8_t dest_guest = 8 + ((opcode >> 9) & 7);
@@ -38,6 +39,7 @@ uint32_t EMIT_ADDA_reg(struct TranslatorContext* ctx, uint16_t opcode)
         if (immediate) {
             Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, dest_guest));
             e.address(Width::LONG, dest, Address(dest, static_cast<int32_t>(immediate)));
+            tc.gpr.noteZeroExtended(dest);
         }
     } else {
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, dest_guest));
@@ -47,6 +49,7 @@ uint32_t EMIT_ADDA_reg(struct TranslatorContext* ctx, uint16_t opcode)
         // Read the destination after EA side effects, including (An)+ and
         // -(An) aliases. LEA wraps to 32 bits without changing native flags.
         e.address(Width::LONG, dest, Address(dest, static_cast<Register>(source), 0));
+        tc.gpr.noteZeroExtended(dest);
         RA_FreeARMRegister(ctx, source);
     }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
@@ -104,6 +107,9 @@ uint32_t EMIT_ADD_ext(struct TranslatorContext* ctx, uint16_t opcode)
         if (immediate) { e.arithmeticImmediate(Arithmetic::ADD, width, dest, value); }
         else { e.arithmetic(Arithmetic::ADD, width, dest, static_cast<Register>(source)); }
         flags.finish();
+        if (width == Width::LONG) {
+            tc.gpr.noteZeroExtended(dest);
+        }
         RA_FreeARMRegister(ctx, source);
     } else {
         Register source = static_cast<Register>(RA_MapM68kRegister(ctx, (opcode >> 9) & 7));
@@ -180,6 +186,9 @@ uint32_t EMIT_ADDX_mem(struct TranslatorContext* ctx, uint16_t opcode)
     e.bit(Bit::TEST, Width::LONG, carry, uint8_t(SRB_X));
     e.arithmetic(Arithmetic::ADC, width, dest, source);
     flags.finish();
+    if (!memory && width == Width::LONG) {
+        tc.gpr.noteZeroExtended(dest);
+    }
     if (memory) { storeOperand(tc, width, dest, base); }
     RA_FreeARMRegister(ctx, dest);
     RA_FreeARMRegister(ctx, source);

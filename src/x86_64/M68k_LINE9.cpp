@@ -20,7 +20,8 @@ uint32_t EMIT_SUBA_ext(struct TranslatorContext* ctx, uint16_t opcode) __attribu
 uint32_t EMIT_SUBA_mem(struct TranslatorContext* ctx, uint16_t opcode) __attribute__((alias("EMIT_SUBA_reg")));
 uint32_t EMIT_SUBA_reg(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    auto& e = M68kTranslatorContext::from(ctx).native();
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
     uint8_t ext_words = 0;
     uint8_t size = opcode & 0x0100 ? 4 : 2;
     uint8_t dest_guest = 8 + ((opcode >> 9) & 7);
@@ -39,6 +40,7 @@ uint32_t EMIT_SUBA_reg(struct TranslatorContext* ctx, uint16_t opcode)
         if (immediate) {
             Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, dest_guest));
             e.address(Width::LONG, dest, Address(dest, static_cast<int32_t>(0u - immediate)));
+            tc.gpr.noteZeroExtended(dest);
         }
     } else {
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, dest_guest));
@@ -48,6 +50,7 @@ uint32_t EMIT_SUBA_reg(struct TranslatorContext* ctx, uint16_t opcode)
         // EA side effects occur before reading the destination for subtraction,
         // including (An)+ and -(An) when An is also the SUBA destination.
         e.sub32(dest, static_cast<Register>(source));
+        tc.gpr.noteZeroExtended(dest);
         host_flags = 0;
         RA_FreeARMRegister(ctx, source);
     }
@@ -105,6 +108,9 @@ uint32_t EMIT_SUB_reg(struct TranslatorContext* ctx, uint16_t opcode)
         if (immediate) { e.arithmeticImmediate(Arithmetic::SUB, width, dest, value); }
         else { e.arithmetic(Arithmetic::SUB, width, dest, static_cast<Register>(source)); }
         flags.finish();
+        if (width == Width::LONG) {
+            tc.gpr.noteZeroExtended(dest);
+        }
         RA_FreeARMRegister(ctx, source);
     } else {
         Register source = static_cast<Register>(RA_MapM68kRegister(ctx, (opcode >> 9) & 7));
@@ -181,6 +187,9 @@ uint32_t EMIT_SUBX_reg(struct TranslatorContext* ctx, uint16_t opcode)
     e.bit(Bit::TEST, Width::LONG, carry, uint8_t(SRB_X));
     e.arithmetic(Arithmetic::SBB, width, dest, source);
     flags.finish();
+    if (!memory && width == Width::LONG) {
+        tc.gpr.noteZeroExtended(dest);
+    }
     if (memory) { storeOperand(tc, width, dest, base); }
     RA_FreeARMRegister(ctx, dest);
     RA_FreeARMRegister(ctx, source);

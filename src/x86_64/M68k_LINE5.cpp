@@ -169,11 +169,15 @@ static uint32_t emitQuick(struct TranslatorContext* ctx, uint16_t opcode, Arithm
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 8 + (opcode & 7)));
         int offset = operation == Arithmetic::SUB ? -static_cast<int>(data) : static_cast<int>(data);
         e.address(Width::LONG, dest, Address(dest, offset));
+        tc.gpr.noteZeroExtended(dest);
     } else if (mode == 0) {
         Register dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, opcode & 7));
         Emu68::M68k::FlagUpdate flags(tc, update_mask, update_mask);
         e.arithmeticImmediate(operation, width, dest, data);
         flags.finish();
+        if (width == Width::LONG) {
+            tc.gpr.noteZeroExtended(dest);
+        }
     } else {
         uint8_t native_base = 0xff;
         EMIT_LoadFromEffectiveAddress(ctx, 0, &native_base, opcode & 0x3f, &ext_words,
