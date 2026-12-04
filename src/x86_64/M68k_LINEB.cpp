@@ -46,18 +46,18 @@ static uint32_t emitCompare(struct TranslatorContext* ctx, uint16_t opcode, bool
         EMIT_LoadFromEffectiveAddress(ctx, address && size == 2 ? 0x82 : size, &source, opcode & 0x3f,
             &ext_words, !(address && size == 2), nullptr);
     }
-    uint16_t branch = update_mask == SR_Z && !memory && (opcode & 0x3f) < 16 ?
-        tc.followingZeroBranch(ext_words) : 0;
+    uint16_t branch = !memory && (opcode & 0x3f) < 16 ?
+        tc.followingFlagBranch(ext_words, update_mask) : 0;
     if (branch) {
         // Emit CMP and Jcc together. Each successor knows the guest
-        // Z value, so neither needs a SETcc or a temporary register.
+        // flag value, so neither needs a SETcc or a temporary register.
         RA_ModifyCC(ctx);
         Width width = address ? Width::LONG : static_cast<Width>(size);
         tc.native().arithmetic(Arithmetic::CMP, width, static_cast<Register>(dest),
             static_cast<Register>(source));
         RA_FreeARMRegister(ctx, source);
         RA_FreeARMRegister(ctx, dest);
-        return tc.branchOnZero(branch, ext_words);
+        return tc.branchOnFlag(branch, ext_words, update_mask);
     }
     // Retain EA reads/updates even when no comparison flags remain live.
     if (update_mask) {

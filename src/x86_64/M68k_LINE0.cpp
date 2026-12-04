@@ -471,7 +471,7 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
             }
         }
     }
-    uint16_t branch = compare && written == SR_Z ? tc.followingZeroBranch(ext_words) : 0;
+    uint16_t branch = compare ? tc.followingFlagBranch(ext_words, written) : 0;
     if (arithmetic) {
         if (branch) { RA_ModifyCC(ctx); }
         uint8_t update = branch ? 0 : written;
@@ -511,7 +511,7 @@ static uint32_t immediateArithmetic(struct TranslatorContext* ctx, uint16_t opco
     }
     RA_FreeARMRegister(ctx, value);
     RA_FreeARMRegister(ctx, base);
-    if (branch) { return tc.branchOnZero(branch, ext_words); }
+    if (branch) { return tc.branchOnFlag(branch, ext_words, written); }
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     return 1;

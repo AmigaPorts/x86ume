@@ -220,6 +220,15 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
         if (loaded_in_dest) { tc.gpr.noteZeroExtended(value); }
     }
     if (fused) { mask = M68K_GetSRMask(ctx->tc_M68kCodePtr + extensions + fused - 1); }
+    if (loaded_in_dest && !movea && !immediate && !fused && mask == SR_Z) {
+        uint16_t branch = tc.followingFlagBranch(extensions, SR_Z);
+        if (branch) {
+            RA_ModifyCC(ctx);
+            e.test(static_cast<Width>(result_size), value, value);
+            RA_FreeARMRegister(ctx, value);
+            return tc.branchOnFlag(branch, extensions, SR_Z);
+        }
+    }
     if (!movea) {
         if (immediate) {
             int32_t flag_value = size == 1 ? int8_t(immediate_value) :

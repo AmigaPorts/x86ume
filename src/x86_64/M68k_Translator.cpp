@@ -377,8 +377,9 @@ void EMIT_RejectTranslation(struct TranslatorContext* ctx)
 
 extern "C" { extern M68KState* __m68k_state; }
 
-uint16_t M68kTranslatorContext::followingZeroBranch(unsigned ext_words) const
+uint16_t M68kTranslatorContext::followingFlagBranch(unsigned ext_words, uint8_t flag) const
 {
+    if (flag != SR_C && flag != SR_Z) { return 0; }
     if (globals.debug >= 2 || (debug_cnt & 1)) { return 0; }
 
     unsigned depth = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
@@ -389,7 +390,8 @@ uint16_t M68kTranslatorContext::followingZeroBranch(unsigned ext_words) const
     if (next < 0x200000 && (BE32(__m68k_state->JIT_CONTROL2) & JC2F_CHIP_SLOWDOWN)) { return 0; }
 
     uint16_t branch = cache_read_16(ICACHE, next);
-    return (branch & 0xfe00) == 0x6600 ? branch : 0;
+    uint16_t pair = flag == SR_C ? 0x6400 : 0x6600;
+    return (branch & 0xfe00) == pair ? branch : 0;
 }
 
 static uint32_t slowdown_counter;
