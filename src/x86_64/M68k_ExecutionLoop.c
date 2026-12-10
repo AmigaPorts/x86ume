@@ -182,6 +182,8 @@ void MainLoop(void)
                 ctx->SR = BE16(sr | (level << SRB_IPL));
                 uint32_t vbr = BE32(ctx->VBR);
                 pc = BE32(*(volatile uint32_t*)(uintptr_t)(vbr + vector));
+                // The handler came from the vector table, independently of the exit.
+                returned_slot = 0;
             }
         }
 
@@ -200,10 +202,9 @@ void MainLoop(void)
             // Only link directly to an already verified unit. The slow path
             // can evict the previous unit and invalidate its slot.
             struct M68kChainSlot* slot = (void*)(returned_slot & ~M68K_JIT_EXEC_ALIAS);
-            if (slot->pc == pc) {
-                slot->entry = (uintptr_t)code;
-                slot->epoch = ctx->JIT_EPOCH;
-            }
+            slot->entry = (uintptr_t)code;
+            slot->pc = pc;
+            slot->epoch = ctx->JIT_EPOCH;
         }
 
         register uint32_t native_pc __asm__("r14") = pc;

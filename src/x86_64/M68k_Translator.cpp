@@ -82,10 +82,16 @@ void EMIT_LoadImmediate(struct TranslatorContext* ctx, uint8_t reg, uint32_t imm
     tc.native().mov32(static_cast<Register>(reg), immediate);
 }
 
-static void emitChainJump(Emitter& e, uint32_t target)
+static void emitChainJump(Emitter& e, uint32_t target, bool check_pc)
 {
     using TC = M68kTranslatorContext;
     auto address = e.addressRelative(RAX);
+    Fixup wrong_pc{};
+    if (check_pc) {
+        e.arithmeticMemory(Arithmetic::CMP, Width::LONG,
+            Address(RAX, offsetof(M68kChainSlot, pc)), TC::NATIVE_PC, false);
+        wrong_pc = e.jump(NOT_EQUAL);
+    }
     e.load64(RCX, TC::NATIVE_CTX, offsetof(M68KState, JIT_EPOCH));
     e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(M68kChainSlot, epoch)),
         RCX, false);
@@ -94,6 +100,7 @@ static void emitChainJump(Emitter& e, uint32_t target)
         Address(TC::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
     auto interrupt = e.jump(NOT_EQUAL);
     e.jump(Address(RAX, offsetof(M68kChainSlot, entry)));
+    if (check_pc) { e.bind(wrong_pc, e.size()); }
     e.bind(stale, e.size());
     e.bind(interrupt, e.size());
     e.ret();
@@ -165,8 +172,9 @@ static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, uint16
         loop = e.jump(EQUAL);
     }
     uint32_t pc = reinterpret_cast<uintptr_t>(target);
-    if (!loop.displacement && pc && tc.chain_exits) {
-        emitChainJump(e, pc);
+    bool check_pc = final_exit && tc.stop_at_return;
+    if (!loop.displacement && tc.chain_exits && (pc || check_pc)) {
+        emitChainJump(e, pc, check_pc);
     } else {
         e.arithmetic(Arithmetic::XOR, Width::LONG, RAX, RAX);
         e.ret();

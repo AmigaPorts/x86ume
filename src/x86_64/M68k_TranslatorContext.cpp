@@ -56,7 +56,7 @@ M68kTranslatorContext::Snapshot::Snapshot(const M68kTranslatorContext& ctx)
       changed_mask(ctx.changed_mask), reg_ctx(ctx.reg_ctx), flags(host_flags), code_ptr(ctx.tc_M68kCodePtr),
       pc_rel(_pc_rel), count(insn_count), fpiar(val_FPIAR), stop_target(ctx.stop_target),
       epilogue_size(ctx.result.epilogue_size), conditionals_count(ctx.result.conditionals_count), stop_translation(ctx.stop_translation),
-      soft_break(ctx.soft_break), pending_exit(ctx.pending_exit)
+      stop_at_return(ctx.stop_at_return), soft_break(ctx.soft_break), pending_exit(ctx.pending_exit)
 {
 }
 
@@ -78,6 +78,7 @@ size_t M68kTranslatorContext::restore(const Snapshot& snapshot, bool retain_code
     val_FPIAR = snapshot.fpiar;
     stop_target = snapshot.stop_target;
     stop_translation = snapshot.stop_translation;
+    stop_at_return = snapshot.stop_at_return;
     soft_break = snapshot.soft_break;
     pending_exit = snapshot.pending_exit;
     if (!retain_code) {

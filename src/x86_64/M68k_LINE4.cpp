@@ -97,6 +97,7 @@ uint32_t EMIT_RTD(struct TranslatorContext* ctx, uint16_t)
     }
     EMIT_ResetOffsetPC(ctx);
     tc.stop_translation = true;
+    tc.stop_at_return = true;
     // Like the original terminal handler, leave the input pointer at the
     // displacement word. Its value is consumed only by translation.
     return 1;
@@ -138,6 +139,7 @@ uint32_t EMIT_RTS(struct TranslatorContext* ctx, uint16_t)
     uint16_t* ret_addr = M68K_PopReturnAddress(nullptr);
     if (ret_addr == reinterpret_cast<uint16_t*>(UINT32_MAX)) {
         tc.stop_translation = true;
+        tc.stop_at_return = true;
     } else {
         // Continue inlining only if guest memory still contains the expected
         // return address. A modified address returns to the execution loop.

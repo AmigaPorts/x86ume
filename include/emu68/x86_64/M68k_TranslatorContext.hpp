@@ -56,6 +56,7 @@ public:
     // Native counterpart of MARKER_STOP. The builder stops decoding after
     // this handler and emits the ordinary block epilogue.
     bool stop_translation = false;
+    bool stop_at_return = false;
     // Guest address of a fixed control transfer that ends this unit.
     uint32_t stop_target = 0;
     // MARKER_BREAK requests a soft translation boundary, including DBcc's
@@ -94,6 +95,7 @@ public:
         uint32_t count, fpiar, stop_target;
         uint32_t epilogue_size, conditionals_count;
         bool stop_translation;
+        bool stop_at_return;
         bool soft_break;
         PendingExit pending_exit;
         Snapshot(const M68kTranslatorContext& ctx);

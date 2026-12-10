@@ -20,6 +20,7 @@ extern uint32_t EPOCH;
 struct M68kChainSlot {
     uint64_t entry;
     uint64_t epoch;
+    // Guard the destination when the guest PC came from the stack.
     uint32_t pc;
 } __attribute__((packed, may_alias));
 
