@@ -261,7 +261,6 @@ void EMIT_InjectDebugStringV(struct TranslatorContext* ctx, const char* restrict
     auto continuation = e.jump();
     e.bind(literal, e.size());
     if (e.good()) { vkprintf_pc(put_to_stream, &e, format, args); }
-    e.data8(0);
     e.bind(continuation, e.size());
 }
 
@@ -618,7 +617,10 @@ void M68K_InitializeCache()
     kprintf("[ICache] Setting up LRU\n");
     NEWLIST(&LRU);
     kprintf("[ICache] Setting up ICache\n");
-    __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
+    // On first startup M68K_InitContext sets the context after cache setup.
+    if (__m68k_state) {
+        __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
+    }
     local_state = static_cast<M68KLocalState*>(tlsf_malloc(tlsf,
         sizeof(M68KLocalState) * (JCCB_INSN_DEPTH_MASK + 1) * 2));
     kprintf("[ICache] ICache array at %p\n", ICache);

@@ -69,7 +69,7 @@ static inline void waitSerOUT(void)
 static void putByte(void* data, char value)
 {
     (void)data;
-    if (serial_up) {
+    if (serial_up && value) {
         uintptr_t flags = lockSerial();
         waitSerOUT();
         if (value == '\n') {
@@ -111,8 +111,10 @@ void kprintf(const char* restrict format, ...)
 // Keep the original formatter, serial gate and whole-call locking.
 static void putCountedByte(void* data, char value)
 {
-    ++*(size_t*)data;
-    putByte(NULL, value);
+    if (value) {
+        ++*(size_t*)data;
+        putByte(NULL, value);
+    }
 }
 
 int printf(const char* restrict format, ...)

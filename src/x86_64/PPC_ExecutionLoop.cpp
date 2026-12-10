@@ -174,6 +174,9 @@ static __attribute__((noreturn)) void startupFailure(const char* reason)
 
 extern "C" void InitPPC()
 {
+    // Initialize before the secondary signals that it is ready.
+    PPCStart.lock = 1;
+
     kprintf("[PPC] InitPPC()\n");
     kprintf("[PPC] Setting up LRU\n");
     kprintf("[PPC] LRU Cache @ %p\n", &Emu68::PPC::cache);
@@ -204,7 +207,6 @@ extern "C" void InitPPC()
 extern "C" void StartupPPC()
 {
     static Emu68::PPC::PPCState ppc;
-    PPCStart.lock = 1;
     Emu68::PPC::InitContext(&ppc);
 
     extern uint16_t* framebuffer;

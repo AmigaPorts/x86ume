@@ -279,15 +279,18 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    if (opcode == 0xf280) {
+    if ((opcode & 0xffaf) == 0xf280) {
         static int shown = 0;
         if (!shown) {
             kprintf("FNOP\n");
             shown = 1;
         }
-        // The original dispatcher fetches this extension, even for FNOP.
-        cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr++));
-        EMIT_AdvancePC(ctx, 4);
+        // FBF and FBSF fall through. Fetch the first extension as the
+        // original dispatcher does, then skip the whole displacement.
+        cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
+        unsigned ext_words = opcode & 0x40 ? 2 : 1;
+        ctx->tc_M68kCodePtr += ext_words;
+        EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
         EMIT_FlushPC(ctx);
         return 1;
     }
@@ -318,8 +321,8 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
 #else
     bool take_branch = EMU68_DEF_BRANCH_TAKEN;
 #endif
-    // Outside the exact FNOP opcode, both constant predicates emit AL/NV in
-    // the original, including after inversion. Both always take the side exit.
+    // The remaining constant predicates retain the original AL/NV side
+    // exit, including when the predicted path is inverted.
     Fixup branch = constant ? e.jump() : e.jump(static_cast<Condition>(condition ^ take_branch));
     int32_t taken_offset = static_cast<uint32_t>(pc_offset) + static_cast<uint32_t>(displacement);
     int32_t following_offset = pc_offset + static_cast<int>(extension_size);

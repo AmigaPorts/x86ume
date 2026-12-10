@@ -1651,9 +1651,12 @@ void __clear_cache(void *begin, void *end);
 
 #define MAX_EPILOGUE_LENGTH 256
 uint32_t icache_epilogue[MAX_EPILOGUE_LENGTH];
-#endif
+#elif defined(__x86_64__)
 uint32_t EPOCH;
+#endif
+
 #if defined(__aarch64__)
+extern struct M68KState *__m68k_state;
 
 void *invalidate_instruction_cache(uintptr_t target_addr, uint16_t *pc, uint32_t *arm_pc)
 {
@@ -1693,7 +1696,7 @@ void *invalidate_instruction_cache(uintptr_t target_addr, uint16_t *pc, uint32_t
 
     LRU_InvalidateAll();
 
-    EPOCH++;
+    __m68k_state->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(__m68k_state->JIT_EPOCH);
 
 #if 0
     /* Get the scope */
@@ -1988,12 +1991,19 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 #endif
     }
-    /* FNOP as well as FBF.W to *any* target */
-    else if (opcode == 0xf280)
+    /*
+        FNOP as well as FBF/FBSF (.W and .L) to *any* target. These never branch.
+        They must not reach the FBcc code below: there F maps to A64_CC_NV, and
+        on AArch64 a b.nv is taken unconditionally.
+    */
+    else if ((opcode & 0xffaf) == 0xf280)
     {
 #if defined(__x86_64__)
         return EMIT_FBcc(ctx, opcode);
 #else
+        if (opcode & 0x0040)    /* 32-bit displacement */
+            ext_count++;
+
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
         ctx->tc_M68kCodePtr += ext_count;
         EMIT_FlushPC(ctx);
@@ -2328,8 +2338,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 EMIT(ctx, add_reg(REG_PC, REG_PC, 0, LSL, 0));
             }
         }
-        /* Insert local exit */
-        bool inner_loop = EMIT_LocalExit(ctx, 1, other_pc);
+        /* Insert local exit: back to the start of the unit, or chained with the unit of the other direction */
+        bool inner_loop = EMIT_ChainedExit(ctx, 1, other_pc);
         uint32_t *exit_code_end = ctx->tc_CodePtr;
 
         /* Insert fixup location */
@@ -2526,8 +2536,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             EMIT(ctx, add_immed(REG_PC, REG_PC, true_pc_addend));
 
-            /* Insert local exit */
-            bool inner_loop = EMIT_LocalExit(ctx, 1, other_pc);
+            /* Insert local exit: back to the start of the unit, or chained with the unit of the code following the loop */
+            bool inner_loop = EMIT_ChainedExit(ctx, 1, other_pc);
             uint32_t *exit_code_end = ctx->tc_CodePtr;
 
             /* Insert fixup location - if branch_1 is not NULL, insert double exit, otherwise single one */

@@ -162,14 +162,10 @@ uint32_t EMIT_ILLEGAL(struct TranslatorContext* ctx, uint16_t)
     return 1;
 }
 
-uint32_t EMIT_BKPT(struct TranslatorContext* ctx, uint16_t)
+uint32_t EMIT_BKPT(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    // The original BKPT stacks the following PC, unlike ILLEGAL.
-    EMIT_AdvancePC(ctx, 2);
-    EMIT_FlushPC(ctx);
-    EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
-    M68kTranslatorContext::from(ctx).stop_translation = true;
-    return 1;
+    // With no debugger acknowledging the breakpoint, stack the faulting PC.
+    return EMIT_ILLEGAL(ctx, opcode);
 }
 
 uint32_t EMIT_TRAP(struct TranslatorContext* ctx, uint16_t opcode)
