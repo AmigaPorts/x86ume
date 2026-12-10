@@ -519,6 +519,15 @@ public:
         byte(0xc0 | ((dest & 7) << 3) | (right & 7));
     }
 
+    void scalar(Scalar operation, Precision precision, VectorRegister dest,
+        VectorRegister left, Register base, int32_t offset = 0)
+    {
+        instruction();
+        vex(1, static_cast<uint8_t>(precision), false, dest, base, left);
+        byte(static_cast<uint8_t>(operation));
+        memoryOperand(dest, base, offset);
+    }
+
     // 132: dest*second +/- first; 213: first*dest +/- second;
     // 231: first*second +/- dest. NEGATE forms negate the product.
     // Bits above the scalar through bit 127 remain from dest; higher bits clear.
@@ -539,6 +548,14 @@ public:
         vex(1, precision == Precision::DOUBLE ? 1 : 0, false, left, right);
         byte(quiet ? 0x2e : 0x2f);
         byte(0xc0 | ((left & 7) << 3) | (right & 7));
+    }
+
+    void compareScalar(Precision precision, VectorRegister left, Register base, bool quiet, int32_t offset = 0)
+    {
+        instruction();
+        vex(1, precision == Precision::DOUBLE ? 1 : 0, false, left, base);
+        byte(quiet ? 0x2e : 0x2f);
+        memoryOperand(left, base, offset);
     }
 
     void convertScalar(Precision from, Precision to, VectorRegister dest,

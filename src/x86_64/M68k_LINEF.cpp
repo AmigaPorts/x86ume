@@ -839,6 +839,63 @@ static void loadPacked(M68kTranslatorContext& tc, VectorRegister dest, Register 
     host_flags = 0;
 }
 
+// The two exponent groups, four low exponent values and four fraction bits
+// encode the same finite immediates as AArch64 FMOV. Keep their binary64
+// encodings in read-only memory for x86 instructions with a memory operand.
+struct EmbeddedFPValues {
+    uint64_t values[256];
+
+    constexpr EmbeddedFPValues() : values{}
+    {
+        for (unsigned index = 0; index < 256; ++index) {
+            uint64_t sign = uint64_t(index & 128) << 56;
+            uint64_t exponent_group = index & 64 ? UINT64_C(0x3fc0000000000000) :
+                UINT64_C(0x4000000000000000);
+            values[index] = sign | exponent_group | (uint64_t(index & 63) << 48);
+        }
+    }
+};
+
+static constexpr EmbeddedFPValues embedded_fp_values;
+
+static const uint64_t* embeddedFPImmediate(unsigned size, uint64_t bits)
+{
+    if (size == 1) {
+        uint64_t exponent_group = bits & 0x7e000000;
+        if ((bits & 0x7ffff) || (exponent_group != 0x40000000 && exponent_group != 0x3e000000)) {
+            return nullptr;
+        }
+
+        bits = ((bits & 0x80000000) << 32) | (((bits >> 23) & 255) + 896) << 52 |
+            (bits & 0x7fffff) << 29;
+    } else {
+        uint64_t exponent_group = bits & UINT64_C(0x7fc0000000000000);
+        if ((bits & UINT64_C(0x0000ffffffffffff)) ||
+            (exponent_group != UINT64_C(0x4000000000000000) &&
+             exponent_group != UINT64_C(0x3fc0000000000000))) {
+            return nullptr;
+        }
+    }
+
+    unsigned index = ((bits >> 56) & 128) | ((bits >> 48) & 127);
+    return &embedded_fp_values.values[index];
+}
+
+static const uint64_t* embeddedFPSource(TranslatorContext& ctx, uint16_t opcode, uint16_t extension,
+    uint8_t& ext_words)
+{
+    unsigned size = (extension >> 10) & 7;
+    if ((opcode & 63) != 60 || !(extension & 0x4000) || (size != 1 && size != 5)) {
+        return nullptr;
+    }
+
+    uintptr_t at = reinterpret_cast<uintptr_t>(ctx.tc_M68kCodePtr + 1);
+    uint64_t bits = size == 1 ? cache_read_32(ICACHE, at) : cache_read_64(ICACHE, at);
+    const uint64_t* embedded = embeddedFPImmediate(size, bits);
+    if (embedded) { ext_words += size == 1 ? 2 : 4; }
+    return embedded;
+}
+
 void FPU_FetchData(struct TranslatorContext* ctx, uint8_t* reg, uint16_t opcode,
     uint16_t opcode2, uint8_t* ext_count, uint8_t single)
 {
@@ -885,20 +942,11 @@ void FPU_FetchData(struct TranslatorContext* ctx, uint8_t* reg, uint16_t opcode,
     if (ea == 60 && (size == 1 || size == 5)) {
         uintptr_t at = reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr + 1);
         uint64_t bits = size == 1 ? cache_read_32(ICACHE, at) : cache_read_64(ICACHE, at);
-        bool embedded = size == 1 ? (bits & 0x7ffff) == 0 &&
-            ((bits & 0x7e000000) == 0x40000000 || (bits & 0x7e000000) == 0x3e000000) :
-            (bits & UINT64_C(0x0000ffffffffffff)) == 0 &&
-            ((bits & UINT64_C(0x7fc0000000000000)) == UINT64_C(0x4000000000000000) ||
-             (bits & UINT64_C(0x7fc0000000000000)) == UINT64_C(0x3fc0000000000000));
+        const uint64_t* embedded = embeddedFPImmediate(size, bits);
         Register value = tc.gpr.allocGPR();
         if (embedded) {
-            // Preserve which original immediates are captured at translation
-            // time. Other floating immediates must still read guest memory.
-            if (size == 1) {
-                bits = ((bits & 0x80000000) << 32) | (((bits >> 23) & 255) + 896) << 52 |
-                    (bits & 0x7fffff) << 29;
-            }
-            e.mov64(value, bits);
+            // Other floating immediates must still read guest memory.
+            e.mov64(value, *embedded);
         } else {
             int8_t offset = 4;
             EMIT_GetOffsetPC(ctx, &offset);
@@ -1023,6 +1071,22 @@ static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, uns
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     uint8_t ext_words = 1, fp_source = 0xff;
+    if (operation == 0x38) {
+        if (const uint64_t* embedded = embeddedFPSource(*ctx, opcode, extension, ext_words)) {
+            EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
+            ctx->tc_M68kCodePtr += ext_words;
+            if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
+                uint8_t fpsr = RA_ModifyFPSR(ctx);
+                VectorRegister dest = static_cast<VectorRegister>(RA_MapFPURegister(ctx, (extension >> 7) & 7));
+                Register address = tc.gpr.allocGPR();
+                e.mov64(address, reinterpret_cast<uintptr_t>(embedded));
+                e.compareScalar(Precision::DOUBLE, dest, address, true);
+                tc.gpr.freeGPR(address);
+                EMIT_GetFPUFlags(ctx, fpsr);
+            }
+            return 1;
+        }
+    }
     if (operation == 0x18) { val_FPIAR = reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr - 1); }
     FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
     VectorRegister source = static_cast<VectorRegister>(fp_source);
@@ -1139,13 +1203,22 @@ static uint32_t emitFPUArithmetic(struct TranslatorContext* ctx, uint16_t opcode
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     uint8_t ext_words = 1, fp_source = 0xff;
-    FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
+    const uint64_t* embedded = operation == Scalar::SQRT ? nullptr :
+        embeddedFPSource(*ctx, opcode, extension, ext_words);
+    if (!embedded) { FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0); }
     VectorRegister source = static_cast<VectorRegister>(fp_source);
     VectorRegister dest = operation == Scalar::SQRT ? tc.fpr.mapFPRForWrite((extension >> 7) & 7) :
         static_cast<VectorRegister>(RA_MapFPURegisterForWrite(ctx, (extension >> 7) & 7));
     // Precision modifiers on the ordinary operations are ignored by the
     // original handlers. Only FSGLMUL/FSGLDIV narrow the double result.
-    e.scalar(operation, Precision::DOUBLE, dest, operation == Scalar::SQRT ? source : dest, source);
+    if (embedded) {
+        Register address = tc.gpr.allocGPR();
+        e.mov64(address, reinterpret_cast<uintptr_t>(embedded));
+        e.scalar(operation, Precision::DOUBLE, dest, dest, address);
+        tc.gpr.freeGPR(address);
+    } else {
+        e.scalar(operation, Precision::DOUBLE, dest, operation == Scalar::SQRT ? source : dest, source);
+    }
     if (single) {
         e.convertScalar(Precision::DOUBLE, Precision::SINGLE, dest, dest, dest);
         e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
