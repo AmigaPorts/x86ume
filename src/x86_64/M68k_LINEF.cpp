@@ -524,11 +524,10 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
     auto special = e.jump(EQUAL);
 
     e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, exponent, 0x3c00);
-    e.shift(Shift::SHL, Width::LONG, exponent, 16);
-    e.mov64(mantissa, value);
-    e.shift(Shift::SHR, Width::QUAD, mantissa, 32);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, mantissa, 0x80000000);
-    e.arithmetic(Arithmetic::OR, Width::LONG, exponent, mantissa);
+    // Shift the converted exponent into place and rotate in the source sign.
+    e.shift(Shift::SHL, Width::LONG, exponent, 17);
+    e.bit(Bit::TEST, Width::QUAD, value, uint8_t(63));
+    e.shift(Shift::RCR, Width::LONG, exponent, 1);
     e.swap32(exponent);
     e.store32(exponent, base, offset);
     // Align the 52 fraction bits beneath the explicit integer bit.
@@ -542,10 +541,11 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
     e.mov64(mantissa, value);
     e.shift(Shift::SHL, Width::QUAD, mantissa, 12);
     auto infinity = e.jump(EQUAL);
-    e.shift(Shift::SHR, Width::QUAD, value, 32);
-    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, value, 0x000f0000);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 0xffff0000);
-    e.swap32(value);
+    // NaN's stored exponent is 0x7fff with the source sign at bit 7
+    // of the native word written to big-endian guest memory.
+    e.shift(Shift::SHR, Width::QUAD, value, 63);
+    e.shift(Shift::SHL, Width::LONG, value, 7);
+    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, value, 0xff7f);
     e.store32(value, base, offset);
     e.mov64(mantissa, UINT64_MAX);
     e.store64(mantissa, base, offset + 4);

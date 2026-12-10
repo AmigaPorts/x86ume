@@ -35,8 +35,11 @@ static inline void touchWay(struct Entry* set, uint32_t mask)
 
 static inline uint32_t *findCachedBlock(uint32_t address)
 {
-    const uint32_t set = ADDR_2_SET(address);
-    struct Entry *e = &LRU_cache[set * EMU68_LRU_WAY_COUNT];
+    // Select the set in cache bytes so its lookup and mask update share an address.
+    const size_t set_bytes = sizeof(LRU_cache[0]) * EMU68_LRU_WAY_COUNT;
+    const size_t cache_byte = (address * (set_bytes / 4)) % sizeof(LRU_cache);
+    const size_t set_byte = cache_byte - cache_byte % set_bytes;
+    struct Entry *e = (void *)((uint8_t *)LRU_cache + set_byte);
     uint32_t mask = 0x80000000;
 
     for (int i = 0; i < EMU68_LRU_WAY_COUNT; i++, mask >>= 1)
