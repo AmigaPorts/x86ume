@@ -228,7 +228,8 @@ static void indexed(M68kTranslatorContext& tc, uint8_t size, Register reg, unsig
 }
 
 static void loadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, uint8_t* arm_reg,
-    uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset, bool partial)
+    uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset, bool partial,
+    uint32_t* jump_target = nullptr)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
@@ -282,7 +283,10 @@ static void loadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size
         indexed(tc, size, dest, guest, ext_words, mode == 7, false, sign);
     } else if (guest == 2) {
         int32_t offset = pcOffset(tc, *ext_words);
-        offset += static_cast<int16_t>(extensionWord(tc, ext_words));
+        uint32_t extension_pc = reinterpret_cast<uintptr_t>(tc.tc_M68kCodePtr + *ext_words);
+        int32_t displacement = static_cast<int16_t>(extensionWord(tc, ext_words));
+        offset += displacement;
+        if (jump_target) { *jump_target = extension_pc + displacement; }
         if (imm_offset && !size && read_only) {
             RA_FreeARMRegister(ctx, *arm_reg);
             *arm_reg = M68kTranslatorContext::NATIVE_PC;
@@ -291,6 +295,7 @@ static void loadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size
     } else if (guest < 2) {
         int32_t absolute = guest ? static_cast<int32_t>(extensionLong(tc, ext_words)) :
             static_cast<int16_t>(extensionWord(tc, ext_words));
+        if (jump_target) { *jump_target = absolute; }
         load(tc, size, dest, Address(NO_REGISTER, absolute), sign);
     } else if (!size) {
         address(tc, dest, Address(M68kTranslatorContext::NATIVE_PC, pcOffset(tc, *ext_words)));
@@ -306,6 +311,13 @@ void EMIT_LoadFromEffectiveAddress(struct TranslatorContext* ctx, uint8_t size, 
     uint8_t ea, uint8_t* ext_words, uint8_t read_only, int32_t* imm_offset)
 {
     loadFromEffectiveAddress(ctx, size, arm_reg, ea, ext_words, read_only, imm_offset, false);
+}
+
+void M68kTranslatorContext::loadJumpAddress(uint8_t ea, uint8_t* reg, uint8_t* ext_words,
+    bool read_only, int32_t* displacement)
+{
+    stop_target = 0;
+    loadFromEffectiveAddress(this, 0, reg, ea, ext_words, read_only, displacement, false, &stop_target);
 }
 
 void M68kTranslatorContext::loadPartialEA(uint8_t size, Register dest, uint8_t ea, uint8_t* ext_words)

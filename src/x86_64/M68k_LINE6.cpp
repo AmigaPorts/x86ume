@@ -55,11 +55,15 @@ uint32_t EMIT_BRA(struct TranslatorContext* ctx, uint16_t opcode)
 
     int32_t inline_range = (BE32(__m68k_state->JIT_CONTROL) >> JCCB_INLINE_RANGE) &
         JCCB_INLINE_RANGE_MASK;
+    uintptr_t target = reinterpret_cast<uintptr_t>(relative) + displacement;
     if (reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr) >= 0x00f00000 &&
         displacement >= -inline_range && displacement <= inline_range) {
         if (opcode & 0x100) { M68K_PushReturnAddress(ctx->tc_M68kCodePtr); }
-        ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(reinterpret_cast<uintptr_t>(relative) + displacement);
-    } else { tc.stop_translation = true; }
+        ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(target);
+    } else {
+        tc.stop_translation = true;
+        tc.stop_target = static_cast<uint32_t>(target);
+    }
     return 1;
 }
 

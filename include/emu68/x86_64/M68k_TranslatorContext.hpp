@@ -56,6 +56,8 @@ public:
     // Native counterpart of MARKER_STOP. The builder stops decoding after
     // this handler and emits the ordinary block epilogue.
     bool stop_translation = false;
+    // Guest address of a fixed control transfer that ends this unit.
+    uint32_t stop_target = 0;
     // MARKER_BREAK requests a soft translation boundary, including DBcc's
     // backward jump before the current unit and its configured slowdown.
     bool soft_break = false;
@@ -89,7 +91,7 @@ public:
         uint8_t reg_ctx, flags;
         uint16_t* code_ptr;
         int32_t pc_rel;
-        uint32_t count, fpiar;
+        uint32_t count, fpiar, stop_target;
         uint32_t epilogue_size, conditionals_count;
         bool stop_translation;
         bool soft_break;
@@ -111,6 +113,8 @@ public:
     bool good() const { return emitter.good(); }
     void endInstruction() { gpr.endInstruction(); fpr.endInstruction(); }
     void pushReturnPC(X86_64::Register sp, int32_t offset);
+    void loadJumpAddress(uint8_t ea, uint8_t* reg, uint8_t* ext_words, bool read_only,
+        int32_t* displacement);
     // Load a byte or word from an address-register mode (2–5), preserving the upper bits.
     void loadPartialEA(uint8_t size, X86_64::Register dest, uint8_t ea, uint8_t* ext_words);
     uint16_t followingFlagBranch(unsigned ext_words, uint8_t flag) const;

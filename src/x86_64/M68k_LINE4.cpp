@@ -35,7 +35,7 @@ uint32_t EMIT_JSR(struct TranslatorContext* ctx, uint16_t opcode)
     uint8_t ea = 0xff, ext_words = 0;
     int32_t displacement = 0;
     // (d16,A7) uses the stack pointer before the return address is pushed.
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 1,
+    tc.loadJumpAddress(opcode & 0x3f, &ea, &ext_words, true,
         (opcode & 0x3f) == 0x2f ? nullptr : &displacement);
     if (ea == M68kTranslatorContext::NATIVE_PC) {
         // The effective address is relative to the old PC. After the push the
@@ -65,7 +65,7 @@ uint32_t EMIT_JMP(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     uint8_t ea = M68kTranslatorContext::NATIVE_PC, ext_words = 0;
-    EMIT_LoadFromEffectiveAddress(ctx, 0, &ea, opcode & 0x3f, &ext_words, 0, nullptr);
+    tc.loadJumpAddress(opcode & 0x3f, &ea, &ext_words, false, nullptr);
     EMIT_ResetOffsetPC(ctx);
     ctx->tc_M68kCodePtr += ext_words;
     RA_FreeARMRegister(ctx, ea);

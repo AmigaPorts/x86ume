@@ -595,7 +595,10 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     if (guest != tc_M68kCodePtr) { inner_loop = false; }
     if (!good()) { slowdown_counter = saved_slowdown; return false; }
     auto epilogue = e.position();
-    uint16_t* target = inner_loop || !stop_translation ? tc_M68kCodePtr : nullptr;
+    uint16_t* target = tc_M68kCodePtr;
+    if (stop_translation && !inner_loop) {
+        target = chain_exits ? reinterpret_cast<uint16_t*>(static_cast<uintptr_t>(stop_target)) : nullptr;
+    }
     Fixup loop = emitExit(this, 0, target, true);
     if (loop.displacement) { e.bind(loop, 0); }
     result.epilogue_size += e.instructionCount() - epilogue.instruction_count;
