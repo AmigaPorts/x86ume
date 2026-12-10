@@ -33,6 +33,7 @@ uint8_t host_flags;
 
 // Original translator/runtime globals, in host byte order.
 extern "C" {
+extern M68KState* __m68k_state;
 struct List LRU;
 struct List ICache[EMU68_HASHSIZE];
 extern const int debug_cnt;
@@ -81,7 +82,30 @@ void EMIT_LoadImmediate(struct TranslatorContext* ctx, uint8_t reg, uint32_t imm
     tc.native().mov32(static_cast<Register>(reg), immediate);
 }
 
-static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool inner_loop, bool final_exit = false)
+static void emitChainJump(Emitter& e, uint32_t target)
+{
+    using TC = M68kTranslatorContext;
+    auto address = e.addressRelative(RAX);
+    e.load64(RCX, TC::NATIVE_CTX, offsetof(M68KState, JIT_EPOCH));
+    e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(M68kChainSlot, epoch)),
+        RCX, false);
+    auto stale = e.jump(NOT_EQUAL);
+    e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+        Address(TC::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
+    auto interrupt = e.jump(NOT_EQUAL);
+    e.jump(Address(RAX, offsetof(M68kChainSlot, entry)));
+    e.bind(stale, e.size());
+    e.bind(interrupt, e.size());
+    e.ret();
+
+    // The slot moves with the exit when the builder relocates a side branch.
+    e.bind(address, e.size());
+    M68kChainSlot slot = {0, CHAIN_EPOCH_NONE, target};
+    e.append(reinterpret_cast<const uint8_t*>(&slot), sizeof(slot), 0);
+}
+
+static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, uint16_t* target = nullptr,
+    bool final_exit = false)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
@@ -134,13 +158,19 @@ static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool i
     }
     tc.gpr.finishFixedGPRs();
     Fixup loop{};
-    if (inner_loop) {
+    if (target && target == tc.tc_OrigM68kCodePtr) {
         // Keep the entire interrupt check in one memory comparison.
         e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
             Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
         loop = e.jump(EQUAL);
     }
-    e.ret();
+    uint32_t pc = reinterpret_cast<uintptr_t>(target);
+    if (!loop.displacement && pc && tc.chain_exits) {
+        emitChainJump(e, pc);
+    } else {
+        e.arithmetic(Arithmetic::XOR, Width::LONG, RAX, RAX);
+        e.ret();
+    }
 
     // Retain the generated exit bytes, but undo exit-only evictions and frees.
     // The translation-unit builder can relocate this exit using its byte span.
@@ -151,12 +181,12 @@ static Fixup emitExit(struct TranslatorContext* ctx, uint32_t insn_fixup, bool i
 
 void EMIT_LocalExit(struct TranslatorContext* ctx, uint32_t insn_fixup)
 {
-    emitExit(ctx, insn_fixup, false);
+    emitExit(ctx, insn_fixup);
 }
 
 Fixup M68kTranslatorContext::localExit(uint32_t insn_fixup, uint16_t* pc)
 {
-    return emitExit(this, insn_fixup, pc == tc_OrigM68kCodePtr);
+    return emitExit(this, insn_fixup, pc);
 }
 
 void M68kTranslatorContext::conditionalExit(uint32_t insn_fixup)
@@ -382,8 +412,6 @@ void EMIT_RejectTranslation(struct TranslatorContext* ctx)
     M68kTranslatorContext::from(ctx).native().invalidate();
 }
 
-extern "C" { extern M68KState* __m68k_state; }
-
 uint16_t M68kTranslatorContext::followingFlagBranch(unsigned ext_words, uint8_t flag) const
 {
     uint16_t pair;
@@ -483,6 +511,7 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     for (unsigned i = 0; i < 2 * (JCCB_INSN_DEPTH_MASK + 1); ++i) {
         local_state[i].mls_M68kPtr = nullptr;
     }
+    chain_exits = (__m68k_state->CACR & BE32(CACR_IE)) != 0;
     uint32_t control = BE32(__m68k_state->JIT_CONTROL);
     int loop_count = (control >> JCCB_LOOP_COUNT) & JCCB_LOOP_COUNT_MASK;
     if (!loop_count) { loop_count = JCCB_LOOP_COUNT_MASK + 1; }
@@ -566,8 +595,9 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     if (guest != tc_M68kCodePtr) { inner_loop = false; }
     if (!good()) { slowdown_counter = saved_slowdown; return false; }
     auto epilogue = e.position();
-    Fixup loop = emitExit(this, 0, inner_loop, true);
-    if (inner_loop) { e.bind(loop, 0); }
+    uint16_t* target = inner_loop || !stop_translation ? tc_M68kCodePtr : nullptr;
+    Fixup loop = emitExit(this, 0, target, true);
+    if (loop.displacement) { e.bind(loop, 0); }
     result.epilogue_size += e.instructionCount() - epilogue.instruction_count;
     if (print_disasm) { *row++ = {nullptr, epilogue.offset, e.size() - epilogue.offset, 0}; }
     if (!exits.emit(print_disasm ? recordExit : nullptr, &row)) {
@@ -629,6 +659,7 @@ void M68K_InitializeCache()
 
 static void freeUnit(M68KTranslationUnit* unit)
 {
+    ++__m68k_state->JIT_EPOCH;
     REMOVE(&unit->mt_LRUNode);
     REMOVE(&unit->mt_HashNode);
     tlsf_free(jit_tlsf, unit);
@@ -723,6 +754,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
                 __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
                 m68k_last_pc = UINT32_MAX;
                 if (!removed) { return nullptr; }
+                ++__m68k_state->JIT_EPOCH;
             }
         } while (!unit);
 
@@ -767,7 +799,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     // Keep the original writable/executable pool aliases. Both are canonical
     // x86_64 virtual addresses; startup maps the same underlying JIT pages.
     unit->mt_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->mt_ARMCode) |
-        UINT64_C(0x0000001000000000));
+        M68K_JIT_EXEC_ALIAS);
     // The translating CPU executes these write-back pages through their
     // second alias. Serialize its instruction fetch after the final write.
     cpuSynchronizeInstructions();

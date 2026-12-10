@@ -93,7 +93,7 @@ static void* validateCode(void* code)
     // Original SYSValidateUnit path. Resolve the LRU verification tag before
     // the call: x86 has no AArch64 tagged instruction-abort address contract.
     uintptr_t entry = (uintptr_t)code & ~LRU_VERIFY_TAG;
-    uintptr_t address = (entry & ~UINT64_C(0x1000000000)) - offsetof(struct M68KTranslationUnit, mt_ARMCode);
+    uintptr_t address = (entry & ~M68K_JIT_EXEC_ALIAS) - offsetof(struct M68KTranslationUnit, mt_ARMCode);
     struct M68KTranslationUnit* unit = (void*)address;
     uint32_t pc = unit->mt_M68kAddress;
     unit = M68K_VerifyUnit(unit);
@@ -130,6 +130,9 @@ void MainLoop(void)
 {
     struct M68KState* ctx = __m68k_state;
     LRU_InvalidateAll();
+    ++ctx->JIT_EPOCH;
+    uintptr_t returned_slot = 0;
+    uint64_t slot_epoch = 0;
     uint32_t pc = loadContext(ctx);
     register uint32_t d0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_D0_NUMBER)) = BE32(ctx->D[0].u32);
     register uint32_t a0 __asm__(M68K_NATIVE_REGISTER_NAME(M68K_NATIVE_A0_NUMBER)) = BE32(ctx->A[0].u32);
@@ -196,14 +199,26 @@ void MainLoop(void)
             a7 = BE32(ctx->A[7].u32);
         }
 
+        // Resolving the next unit can evict the previous one. Check the
+        // epoch before reading or writing its slot through the writable alias.
+        if (returned_slot && slot_epoch == ctx->JIT_EPOCH && (ctx->CACR & BE32(CACR_IE))) {
+            struct M68kChainSlot* slot = (void*)(returned_slot & ~M68K_JIT_EXEC_ALIAS);
+            if (slot->pc == pc) {
+                slot->entry = (uintptr_t)code;
+                slot->epoch = slot_epoch;
+            }
+        }
+
         register uint32_t native_pc __asm__("r14") = pc;
         register struct M68KState* native_ctx __asm__("r15") = ctx;
         // The JIT keeps its guest register bank live and uses the SysV stack
-        // alignment so translated code can call native helpers.
+        // alignment so translated code can call native helpers. A nonzero
+        // returned slot comes with the epoch observed at its exit.
         __asm__ volatile("call *%[entry]"
-            : "+r"(native_pc), "+r"(d0), "+r"(a0), "+r"(a7), [entry] "+b"(code)
+            : "+r"(native_pc), "+r"(d0), "+r"(a0), "+r"(a7), [entry] "+b"(code),
+              "=a"(returned_slot), "=c"(slot_epoch)
             : "r"(native_ctx)
-            : "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
+            : "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11",
               "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
               "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
         pc = native_pc;

@@ -15,6 +15,7 @@
 #include "tlsf.h"
 
 extern struct List LRU;
+extern struct M68KState* __m68k_state;
 uint32_t m68k_last_pc = UINT32_MAX;
 
 // Keep the original check_cacr transition history, cache order and accounting.
@@ -25,6 +26,10 @@ __attribute__((noinline)) void check_cacr(struct M68KState* state, uint32_t* las
     uint32_t cacr = BE32(state->CACR);
     uint32_t change = old_cacr ^ cacr;
     old_cacr = cacr;
+
+    // The initial CACR can come from boot configuration. Break links on
+    // every explicit write, independently of the cache flush history.
+    ++state->JIT_EPOCH;
 
     if ((change & CACR_IE) && (cacr & CACR_IE) == 0) {
         struct Node* n;
@@ -59,4 +64,5 @@ void invalidate_instruction_cache(void)
     m68k_last_pc = UINT32_MAX;
     LRU_InvalidateAll();
     ++EPOCH;
+    ++__m68k_state->JIT_EPOCH;
 }

@@ -13,6 +13,16 @@ struct M68KState;
 extern uint32_t m68k_last_pc;
 extern uint32_t EPOCH;
 
+#define M68K_JIT_EXEC_ALIAS UINT64_C(0x1000000000)
+
+// Exits return the executable alias of this inline slot, or zero. The slot
+// can be unaligned because the native instruction stream is byte-aligned.
+struct M68kChainSlot {
+    uint64_t entry;
+    uint64_t epoch;
+    uint32_t pc;
+} __attribute__((packed, may_alias));
+
 // Original optional debug_cnt counters, in host byte order. Bit 0 counts
 // instruction-dispatch groups (a peephole group counts once); bit 1 counts
 // unit entries, including internal returns to the prologue. Both wrap at
