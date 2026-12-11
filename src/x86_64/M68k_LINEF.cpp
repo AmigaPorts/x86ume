@@ -83,6 +83,36 @@ uint32_t EMIT_MOVE16(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+uint32_t EMIT_FTRAPcc(struct TranslatorContext* ctx, uint16_t opcode)
+{
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
+    if (tc.pending_exit.present) { e.invalidate(); return 1; }
+
+    uint32_t source = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr - 1));
+    uint8_t predicate = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr)) & 15;
+    unsigned mode = opcode & 7;
+    unsigned ext_words = mode == 4 ? 1 : mode;
+    ctx->tc_M68kCodePtr += ext_words;
+    EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
+    EMIT_FlushPC(ctx);
+
+    if (predicate == F_CC_T) {
+        EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+        tc.stop_translation = true;
+    } else if (predicate != F_CC_F) {
+        Condition inverse = static_cast<Condition>(EMIT_TestFPUCondition(ctx, predicate) ^ 1);
+        auto continuation = e.jump(inverse);
+        auto saved = tc.save();
+        EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+        tc.conditionalExit(1);
+        tc.restore(saved, true);
+        e.bind(continuation, e.size());
+    }
+
+    return 1;
+}
+
 uint32_t EMIT_FScc(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);

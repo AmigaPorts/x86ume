@@ -124,10 +124,10 @@ double const __attribute__((used)) FPUConstants[128] = {
     [C_10P64] =     1E64,               /* Official */
     [C_10P128] =    1E128,              /* Official */
     [C_10P256] =    1E256,              /* Official */
-    [C_10P512] =    0x1.fffffep+127f,           /* Official 1E512 - too large for double! */
-    [C_10P1024] =   0x1.fffffep+127f,           /* Official 1E1024 - too large for double! */
-    [C_10P2048] =   0x1.fffffep+127f,           /* Official 1E2048 - too large for double! */
-    [C_10P4096] =   0x1.fffffep+127f,           /* Official 1E4096 - too large for double! */
+    [C_10P512] =    __builtin_inf(),            /* Official 1E512 - too large for double: +inf */
+    [C_10P1024] =   __builtin_inf(),            /* Official 1E1024 - too large for double: +inf */
+    [C_10P2048] =   __builtin_inf(),            /* Official 1E2048 - too large for double: +inf */
+    [C_10P4096] =   __builtin_inf(),            /* Official 1E4096 - too large for double: +inf */
 
     [C_TWO54] =     1.80143985094819840000e+16,
     [C_LN2HI] =     6.93147180369123816490e-01,
@@ -4480,6 +4480,51 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         {
             uint8_t fpsr = RA_ModifyFPSR(ctx);
             EMIT_GetFPUFlags(ctx, fpsr);
+        }
+#endif
+    }
+    /*
+        FTRAPcc. Its encoding is FScc with the EA field 111:010/011/100, which is not a valid
+        FScc destination, so it has to be caught before the FScc case below.
+    */
+    else if ((opcode & 0xfff8) == 0xf278 && (opcode & 7) >= 2 && (opcode & 7) <= 4 && (opcode2 & 0xffc0) == 0)
+    {
+#if defined(__x86_64__)
+        return EMIT_FTRAPcc(ctx, opcode);
+#else
+        uint32_t source = (uint32_t)(uintptr_t)(ctx->tc_M68kCodePtr - 1);
+        uint8_t predicate = opcode2 & 0x3f;
+
+        /* Skip the optional operand: one word for .W, two words for .L */
+        if ((opcode & 7) == 2)
+            ext_count += 1;
+        else if ((opcode & 7) == 3)
+            ext_count += 2;
+
+        EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
+        ctx->tc_M68kCodePtr += ext_count;
+        EMIT_FlushPC(ctx);
+
+        /* If condition is TRUE, always generate exception */
+        if ((predicate & 0x0f) == F_CC_T)
+        {
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            EMIT(ctx, INSN_TO_LE(0xffffffff));
+        }
+        /* If condition is FALSE, never generate exception, otherwise test FPSR */
+        else if ((predicate & 0x0f) != F_CC_F)
+        {
+            uint32_t *tmpptr;
+            uint8_t success_condition = EMIT_TestFPUCondition(ctx, predicate);
+
+            tmpptr = ctx->tc_CodePtr++;
+            EMIT_Exception(ctx, VECTOR_TRAPcc, 2, source);
+            *tmpptr = b_cc(success_condition ^ 1, ctx->tc_CodePtr - tmpptr);
+            EMIT(ctx,
+                (uint32_t)(uintptr_t)tmpptr,
+                1, 0,
+                INSN_TO_LE(0xfffffffe)
+            );
         }
 #endif
     }

@@ -882,6 +882,7 @@ uint32_t EMIT_LINK16(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_LINK32(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_UNLK(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_MOVE16(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTRAPcc(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_FScc(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_FDBcc(struct TranslatorContext *ctx, uint16_t opcode);
 uint32_t EMIT_FBcc(struct TranslatorContext *ctx, uint16_t opcode);

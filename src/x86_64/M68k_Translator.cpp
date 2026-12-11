@@ -800,7 +800,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
         capacity *= 2;
     }
     size_t length = (sizeof(M68KTranslationUnit) + unit->mt_CodeSize + 63) & ~size_t(63);
-    auto* trimmed = static_cast<M68KTranslationUnit*>(tlsf_realloc(jit_tlsf, unit, length));
+    auto* trimmed = static_cast<M68KTranslationUnit*>(tlsf_realloc_aligned(jit_tlsf, unit, length, 64));
     if (!trimmed) {
         tlsf_free(jit_tlsf, unit);
         __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
