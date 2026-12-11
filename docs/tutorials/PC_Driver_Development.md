@@ -9,9 +9,9 @@ Write the driver as an ordinary **68k AmigaOS driver**. Emu68 runs the CPU instr
 Use an x86-64 Linux workstation with recent GCC/G++ supporting C23 and C++23, CMake, Ninja, Git, binutils, `dtc`, `xxd`, gzip and Docker. The PC port uses two repositories:
 
 ```sh
-git clone --branch x86_64-wip --recurse-submodules https://github.com/MBeijer/Emu68.git
+git clone --branch x86_64-wip --recurse-submodules https://github.com/AmigaPorts/x86ume.git
 cd Emu68
-git clone --branch feature/wip --recurse-submodules https://github.com/MBeijer/Emu68-tools.git tools
+git clone --branch feature/wip --recurse-submodules https://github.com/MBeijer/x86ume-tools.git tools
 ```
 
 Use emulator commit `7e591005` or later for the USB build. The Q35 build compiles the bootstrap and the 68k Residents embedded in the PC image. [PC build fix](https://github.com/MBeijer/Emu68/commit/7e591005)
