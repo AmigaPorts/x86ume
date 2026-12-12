@@ -670,8 +670,17 @@ uint32_t mmuLoadReserve(uintptr_t address)
     }
     uint32_t value = *(volatile uint32_t*)address;
     uintptr_t flags = lockReservation();
-    clearReservation();
     uintptr_t physical = reservationPhysical(address);
+
+    // Repeated LWARX on the same word already has every alias protected.
+    // Reload under the lock in case a writer invalidated the earlier load.
+    if (reservation_valid && physical == reservation_word) {
+        value = *(volatile uint32_t*)(RESERVATION_ADDRESS + (physical & 4095));
+        unlockReservation(flags);
+        return value;
+    }
+
+    clearReservation();
     if (physical != UINTPTR_MAX && reservationMemory(physical) && !pcIsPeripheralAccess(physical, 4) &&
         mmuAccessibleSize(physical + X86_PHYS_VIRT_OFFSET, 4, 1) == 4) {
         put4kPage(physical & ~UINT64_C(4095), RESERVATION_ADDRESS,
