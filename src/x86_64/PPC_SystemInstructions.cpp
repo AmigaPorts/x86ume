@@ -120,6 +120,15 @@ int mftb(PPCTranslatorContext* tc, uint32_t opcode)
     return 1;
 }
 
+// PowerPC 750 HID0 (SPR 1008), user's manual table 2-4.
+static constexpr uint32_t HID0_ICE = 0x8000;
+static constexpr uint32_t HID0_DCE = 0x4000;
+static constexpr uint32_t HID0_ICFI = 0x0800;
+static constexpr uint32_t HID0_DCFI = 0x0400;
+static constexpr uint32_t HID0_RESERVED = 0x040e0012;
+
+static void invalidateInstructions(PPCTranslatorContext* tc, Register hid0);
+
 static int specialOffset(unsigned spr)
 {
     if (spr >= 528 && spr <= 535) {
@@ -144,6 +153,7 @@ static int specialOffset(unsigned spr)
         case 920: return offsetof(PPCState, JIT_CONTROL);
         case 921: return offsetof(PPCState, JIT_CONTROL2);
         case 944: return offsetof(PPCState, BASEREG);
+        case 1008: return offsetof(PPCState, HID0);
         default: return -1;
     }
 }
@@ -272,6 +282,17 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
                 if (spr == 26) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~3u); }
                 if (spr == 27) { e.arithmeticImmediate(Arithmetic::OR, Width::LONG, tmp, MSR_IP); }
                 if (spr == 921) { e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, 0x7fffffff); }
+                if (spr == 1008) {
+                    // Flash requests clear only when the corresponding cache
+                    // is enabled. Data accesses already use coherent memory.
+                    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~HID0_RESERVED);
+                    e.testImmediate(Width::LONG, source, HID0_DCE);
+                    Fixup disabled = e.jump(EQUAL);
+                    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~HID0_DCFI);
+                    e.bind(disabled, e.size());
+
+                    invalidateInstructions(tc, tmp);
+                }
                 e.swap32(tmp);
                 e.store32(tmp, PPCTranslatorContext::NATIVE_CTX, offset);
             }
@@ -472,9 +493,8 @@ int isync(PPCTranslatorContext* tc, uint32_t opcode)
     return 1;
 }
 
-int icbi(PPCTranslatorContext* tc, uint32_t opcode)
+static void invalidateInstructions(PPCTranslatorContext* tc, Register hid0)
 {
-    if (opcode & 0x03e00001) { return -1; }
     GPR base_reg = GPR::allocate();
     GPR count_reg = GPR::allocate();
     FPR fill_reg = FPR::allocate();
@@ -484,6 +504,16 @@ int icbi(PPCTranslatorContext* tc, uint32_t opcode)
     auto& e = tc->native();
     static_assert(sizeof(Entry) == 16 && offsetof(Entry, ppc) == 0 && offsetof(Entry, arm) == 8);
     static_assert(SET_COUNT % 4 == 0);
+
+    // Allocate before branching so any register spills run on both paths.
+    Fixup skip{};
+    if (hid0 != NO_REGISTER) {
+        e.mov32(count, hid0);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, count, HID0_ICE | HID0_ICFI);
+        e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, count, HID0_ICE | HID0_ICFI);
+        skip = e.jump(NOT_EQUAL);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, hid0, ~HID0_ICFI);
+    }
 
     // As in the original, invalidate the entire LRU, regardless of the guest
     // address. Each vector store writes an all-ones key and null code pointer;
@@ -513,6 +543,15 @@ int icbi(PPCTranslatorContext* tc, uint32_t opcode)
     e.storeImmediate(Width::LONG, Address(base), UINT32_MAX);
     e.mov64(base, reinterpret_cast<uintptr_t>(&ppc_epoch));
     e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::LONG, Address(base), 1, false);
+    if (hid0 != NO_REGISTER) {
+        e.bind(skip, e.size());
+    }
+}
+
+int icbi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03e00001) { return -1; }
+    invalidateInstructions(tc, NO_REGISTER);
     tc->advancePC(4);
     return 1;
 }

@@ -93,6 +93,7 @@ struct PPCState
     uint32_t IBAT[8];  /* Upper and lower halves in SPR order */
     uint32_t DBAT[8];
     TranslationLookasideBuffer tlb;
+    uint32_t HID0;
 #endif
 };
 
