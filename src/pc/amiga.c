@@ -25,7 +25,8 @@ enum {
     INTENA = 0xdff09a,
     INTREQ = 0xdff09c,
     INTERRUPT_MASTER = 0x4000,
-    INTERRUPT_EXTER = 0x2000
+    INTERRUPT_EXTER = 0x2000,
+    INTERRUPT_PORTS = 0x0008
 };
 
 static void updateInterrupts(struct M68KState* context)
@@ -45,7 +46,7 @@ static void updateInterrupts(struct M68KState* context)
         level = 4;
     } else if (pending & 0x0070) {
         level = 3;
-    } else if (pending & 0x0008) {
+    } else if (pending & INTERRUPT_PORTS) {
         level = 2;
     } else if (pending & 0x0007) {
         level = 1;
@@ -114,6 +115,11 @@ int pcReadAmigaAbsent(uint64_t* value, uint64_t* second, uint64_t address, unsig
                 status = interrupt_enable;
             } else if ((byte_address & ~UINT64_C(1)) == INTREQR) {
                 status = interrupt_request | (native_pending ? INTERRUPT_EXTER : 0);
+                // Exec checks PORTS before dispatching the level 2 server.
+                // Only the PPC server's MOVEC acknowledgement clears this source.
+                if (__m68k_state && __m68k_state->INTF.PPC) {
+                    status |= INTERRUPT_PORTS;
+                }
             } else {
                 continue;
             }
