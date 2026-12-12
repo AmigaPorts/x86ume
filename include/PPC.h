@@ -14,7 +14,12 @@
 #include <stdarg.h>
 #include <emu68/Node>
 
+#if defined(__x86_64__)
+#include "M68k.h"
+#include <emu68/x86_64/PPC_TLB.hpp>
+#else
 #include "A64.h"
+#endif
 
 #include <emu68/TranslatorContext>
 #include <emu68/ppc/PPCTranslatorContext.hpp>
@@ -82,7 +87,19 @@ struct PPCState
     uint32_t JIT_CONTROL2;
     uint32_t BASEREG;
     uint8_t * M68K_FLAG;
+#if defined(__x86_64__)
+    uint32_t SR[16];
+    uint32_t SDR1;
+    uint32_t IBAT[8];  /* Upper and lower halves in SPR order */
+    uint32_t DBAT[8];
+    TranslationLookasideBuffer tlb;
+#endif
 };
+
+#if defined(__x86_64__)
+void InitContext(struct PPCState *ppc);
+void PrintContext(struct PPCState *ppc);
+#endif
 
 #define MSR_LE      0x000001
 #define MSR_RI      0x000002
@@ -373,18 +390,31 @@ uint32_t *PopReturnAddress(uint8_t *success);
 void PushReturnAddress(uint32_t *ret_addr);
 #endif
 /* Utility inlines */
+#if defined(__x86_64__)
+extern uint32_t ppc_epoch;
+extern uint32_t ppc_last_pc;
+extern PPCState* ppc_context;
+#endif
 static inline uint32_t GET_EPOCH()
 {
+#if defined(__x86_64__)
+    return ppc_epoch;
+#else
     uint32_t epoch;
     __asm__ volatile("mov %w0, " EPOCH_ASM :"=r"(epoch));
     return epoch;
+#endif
 }
 
 static inline struct PPCState *GET_HOST_CTX()
 {
+#if defined(__x86_64__)
+    return ppc_context;
+#else
     struct PPCState *ctx;
     __asm__ volatile("mov %0, " CTX_POINTER_ASM:"=r"(ctx));
     return ctx;
+#endif
 }
 
 /* Map between PPC integer/special purpose registers and AArch64 registers */
@@ -416,6 +446,25 @@ constexpr uint8_t FP_REG_MAPPING[] = {
 
 
 namespace Emit {
+#if defined(__x86_64__)
+    int bx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bcx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bclrx(PPCTranslatorContext* tc, uint32_t opcode);
+    int bcctrx(PPCTranslatorContext* tc, uint32_t opcode);
+    int crand(PPCTranslatorContext* tc, uint32_t opcode);
+    int crandc(PPCTranslatorContext* tc, uint32_t opcode);
+    int crnand(PPCTranslatorContext* tc, uint32_t opcode);
+    int cror(PPCTranslatorContext* tc, uint32_t opcode);
+    int crorc(PPCTranslatorContext* tc, uint32_t opcode);
+    int crnor(PPCTranslatorContext* tc, uint32_t opcode);
+    int crxor(PPCTranslatorContext* tc, uint32_t opcode);
+    int creqv(PPCTranslatorContext* tc, uint32_t opcode);
+    int mcrf(PPCTranslatorContext* tc, uint32_t opcode);
+    int mfcr(PPCTranslatorContext* tc, uint32_t opcode);
+    int mtcrf(PPCTranslatorContext* tc, uint32_t opcode);
+    int mcrxr(PPCTranslatorContext* tc, uint32_t opcode);
+    int subfex(PPCTranslatorContext* tc, uint32_t opcode);
+#endif
 
 void setCRnLogic(PPCTranslatorContext *tc, uint8_t cr);
 void setCRnLogicNoMinus(PPCTranslatorContext *tc, uint8_t cr);
@@ -572,6 +621,22 @@ int mtfsb1x(PPCTranslatorContext *tc, uint32_t opcode);
 int mftb(PPCTranslatorContext *tc, uint32_t opcode);
 int mtspr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfspr(PPCTranslatorContext *tc, uint32_t opcode);
+#if defined(__x86_64__)
+int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
+int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
+int mfsr(PPCTranslatorContext *tc, uint32_t opcode);
+int mfsrin(PPCTranslatorContext *tc, uint32_t opcode);
+int tlbie(PPCTranslatorContext *tc, uint32_t opcode);
+int tlbsync(PPCTranslatorContext *tc, uint32_t opcode);
+#else
+/* Keep the original unsupported-instruction path on AArch64. */
+static inline int mtsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mtsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbie(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbsync(PPCTranslatorContext *, uint32_t) { return -1; }
+#endif
 int mtmsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfmsr(PPCTranslatorContext *tc, uint32_t opcode);
 int tw(PPCTranslatorContext *tc, uint32_t opcode);

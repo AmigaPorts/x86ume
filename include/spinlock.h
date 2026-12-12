@@ -32,6 +32,7 @@ static inline void spinlock_init(spinlock_t *s) {
     in the Arm Architecture Reference Manual.
 */
 static inline void spinlock_acquire(spinlock_t *s) {
+#if defined(__aarch64__)
     uint32_t tmp;
     __asm__ __volatile__(
         "   sevl                    \n"
@@ -43,6 +44,13 @@ static inline void spinlock_acquire(spinlock_t *s) {
         : "=&r"(tmp)
         : "r"(&s->lock), "r"(1)
         : "memory");
+#elif defined(__x86_64__)
+    while (__atomic_test_and_set(&s->lock, __ATOMIC_ACQUIRE)) {
+        __asm__ __volatile__("pause");
+    }
+#else
+#error Unsupported host architecture
+#endif
 }
 
 static inline void spinlock_release(spinlock_t *s) {

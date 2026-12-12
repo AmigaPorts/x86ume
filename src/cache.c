@@ -223,7 +223,7 @@ uint128_t cache_read_128(enum CacheType type, uint32_t address)
     int way = -1;
 
     if (address >= 0x01000000)
-        return *(uint128_t *)(uintptr_t)address;
+        return BE128(*(uint128_t *)(uintptr_t)address);
 
     D(kprintf("[CACHE] %cCache read_128(%08lx)\n", type == ICACHE ? 'I':'D', address));
 
@@ -285,7 +285,7 @@ uint128_t cache_read_128(enum CacheType type, uint32_t address)
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    uint128_t data = cache->c_Lines[set][way].cl_128;
+    uint128_t data = BE128(cache->c_Lines[set][way].cl_128);
 
     D(kprintf("[CACHE]   => %016lx%016lx\n", data.hi, data.lo));
 
@@ -300,7 +300,7 @@ uint64_t cache_read_64(enum CacheType type, uint32_t address)
     int way = -1;
 
     if (address >= 0x01000000)
-        return *(uint64_t *)(uintptr_t)address;
+        return BE64(*(uint64_t *)(uintptr_t)address);
 
     D(kprintf("[CACHE] %cCache read_64(%08lx)\n", type == ICACHE ? 'I':'D', address));
 
@@ -400,7 +400,7 @@ uint64_t cache_read_64(enum CacheType type, uint32_t address)
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    uint64_t data = *(uint64_t *)&cache->c_Lines[set][way].cl_8[address & 15];
+    uint64_t data = BE64(*(uint64_t *)&cache->c_Lines[set][way].cl_8[address & 15]);
 
     D(kprintf("[CACHE]   => %016lx\n", data));
 
@@ -415,7 +415,7 @@ uint32_t cache_read_32(enum CacheType type, uint32_t address)
     int way = -1;
 
     if (address >= 0x01000000)
-        return *(uint32_t *)(uintptr_t)address;
+        return BE32(*(uint32_t *)(uintptr_t)address);
 
     D(kprintf("[CACHE] %cCache read_32(%08lx)\n", type == ICACHE ? 'I':'D', address));
 
@@ -493,7 +493,7 @@ uint32_t cache_read_32(enum CacheType type, uint32_t address)
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    uint32_t data = *(uint32_t *)&cache->c_Lines[set][way].cl_8[address & 15];
+    uint32_t data = BE32(*(uint32_t *)&cache->c_Lines[set][way].cl_8[address & 15]);
     D(kprintf("[CACHE]   => %08x\n", data));
 
     return data;
@@ -507,7 +507,7 @@ uint16_t cache_read_16(enum CacheType type, uint32_t address)
     int way = -1;
 
     if (address >= 0x01000000)
-        return *(uint16_t *)(uintptr_t)address;
+        return BE16(*(uint16_t *)(uintptr_t)address);
 
     D(kprintf("[CACHE] %cCache read_16(%08lx)\n", type == ICACHE ? 'I':'D', address));
 
@@ -569,7 +569,7 @@ uint16_t cache_read_16(enum CacheType type, uint32_t address)
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    uint16_t data = *(uint16_t *)(void *)&cache->c_Lines[set][way].cl_8[address & 15];
+    uint16_t data = BE16(*(uint16_t *)(void *)&cache->c_Lines[set][way].cl_8[address & 15]);
     D(kprintf("[CACHE]   => %04x\n", data));
 
     return data;
@@ -712,7 +712,7 @@ int cache_write_128(enum CacheType type, uint32_t address, uint128_t data, uint8
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    cache->c_Lines[set][way].cl_128 = data;
+    cache->c_Lines[set][way].cl_128 = BE128(data);
 
     if (write_back)
     {
@@ -722,7 +722,7 @@ int cache_write_128(enum CacheType type, uint32_t address, uint128_t data, uint8
     else
     {
         /* Write-through cache performs direct write to memory, cache line remains not-dirty */
-        *(uint128_t *)(uintptr_t)address = data;
+        *(uint128_t *)(uintptr_t)address = BE128(data);
     }
 
     return 1;
@@ -798,7 +798,7 @@ int cache_write_64(enum CacheType type, uint32_t address, uint64_t data, uint8_t
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    (*(uint64_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = data;
+    (*(uint64_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = BE64(data);
 
     if (write_back)
     {
@@ -823,7 +823,7 @@ int cache_write_64(enum CacheType type, uint32_t address, uint64_t data, uint8_t
     else
     {
         /* Write-through cache performs direct write to memory, cache line remains not-dirty */
-        *(uint64_t *)(uintptr_t)address = data;
+        *(uint64_t *)(uintptr_t)address = BE64(data);
     }
 
     return 1;
@@ -899,7 +899,7 @@ int cache_write_32(enum CacheType type, uint32_t address, uint32_t data, uint8_t
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    (*(uint32_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = data;
+    (*(uint32_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = BE32(data);
 
     if (write_back)
     {
@@ -929,7 +929,7 @@ int cache_write_32(enum CacheType type, uint32_t address, uint32_t data, uint8_t
     else
     {
         /* Write-through cache performs direct write to memory, cache line remains not-dirty */
-        *(uint32_t *)(uintptr_t)address = data;
+        *(uint32_t *)(uintptr_t)address = BE32(data);
     }
 
     return 1;
@@ -1006,7 +1006,7 @@ int cache_write_16(enum CacheType type, uint32_t address, uint16_t data, uint8_t
     /* Mark LRUm */
     cache_mark_hit(cache, set, way);
 
-    (*(uint16_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = data;
+    (*(uint16_t *)(void*)&cache->c_Lines[set][way].cl_8[address & 15]) = BE16(data);
 
     if (write_back)
     {
@@ -1036,7 +1036,7 @@ int cache_write_16(enum CacheType type, uint32_t address, uint16_t data, uint8_t
     else
     {
         /* Write-through cache performs direct write to memory, cache line remains not-dirty */
-        *(uint16_t*)(uintptr_t)address = data;
+        *(uint16_t*)(uintptr_t)address = BE16(data);
     }
 
     return 1;
@@ -1135,4 +1135,3 @@ int cache_write_8(enum CacheType type, uint32_t address, uint8_t data, uint8_t w
 
     return 1;
 }
-

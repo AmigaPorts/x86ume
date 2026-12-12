@@ -13,6 +13,7 @@
 
 #include <stdint.h>
 #include <stdarg.h>
+#include <stddef.h>
 
 #include "nodes.h"
 #include "md5.h"
@@ -153,6 +154,9 @@ struct M68KTranslationUnit
     uint64_t        mt_UseCount;
     uint64_t        mt_FetchCount;
     struct M68KLocalState *  mt_LocalState;
+#if defined(__x86_64__)
+    uint32_t        mt_CodeSize;            /* Native code extent in bytes; instructions have variable length */
+#endif
     
     uint32_t        mt_ARMCode[] __attribute__((aligned(64)));
 };
@@ -183,6 +187,9 @@ struct DoubleExitBlock
 
 #define FIXUP_BCC           0x00000bcc
 #define FIXUP_TBZ           0x00000036
+#if defined(__x86_64__)
+#define FIXUP_JCC           0x00000f80
+#endif
 
 /*
     Chain slot embedded in the ARM code right after a chained unit exit. It links the exit
@@ -213,9 +220,15 @@ struct ChainSlot
 #define MARKER_BREAK        0xfffffff1
 
 struct TranslatorContext {
+#if defined(__x86_64__)
+    uint8_t *       tc_CodeStart;
+    uint8_t *       tc_CodeEnd;
+    uint8_t *       tc_CodePtr;
+#else
     uint32_t *      tc_CodeStart;
     uint32_t *      tc_CodeEnd;
     uint32_t *      tc_CodePtr;
+#endif
     union {
         uint16_t *  tc_M68kCodeStart;
         uint32_t *  tc_PPCCodeStart;
@@ -699,17 +712,262 @@ uint32_t EMIT_line6(struct TranslatorContext *ctx);
 uint32_t EMIT_moveq(struct TranslatorContext *ctx);
 uint32_t EMIT_line8(struct TranslatorContext *ctx);
 uint32_t EMIT_line9(struct TranslatorContext *ctx);
+uint32_t EMIT_lineA(struct TranslatorContext *ctx);
 uint32_t EMIT_lineB(struct TranslatorContext *ctx);
 uint32_t EMIT_lineC(struct TranslatorContext *ctx);
 uint32_t EMIT_lineD(struct TranslatorContext *ctx);
 uint32_t EMIT_lineE(struct TranslatorContext *ctx);
 uint32_t EMIT_lineF(struct TranslatorContext *ctx);
+#if defined(__x86_64__)
+uint32_t EMIT_Instruction(struct TranslatorContext *ctx);
+#endif
+uint32_t EMIT_FPU(struct TranslatorContext *ctx);
 uint32_t EMIT_move (struct TranslatorContext *ctx);
 uint32_t EMIT_line7(struct TranslatorContext *ctx);
 uint32_t EMIT_line1(struct TranslatorContext *ctx);
 uint32_t EMIT_line2(struct TranslatorContext *ctx);
 uint32_t EMIT_line3(struct TranslatorContext *ctx);
+#if defined(__x86_64__)
+// Native counterparts of the original dispatcher diagnostics and REV fusion.
+void EMIT_InjectRegisterDump(struct TranslatorContext *ctx, uint32_t address, uint32_t size);
+void EMIT_NotImplemented(struct TranslatorContext *ctx, uint16_t opcode);
+void EMIT_RejectTranslation(struct TranslatorContext *ctx);
+void EMIT_LineFNotImplemented(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_PFLUSH(struct TranslatorContext *ctx, uint16_t opcode);
+void EMIT_CacheRange(struct TranslatorContext *ctx, uint16_t opcode, uint16_t extension);
+uint32_t EMIT_CINV(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CPUSH(struct TranslatorContext *ctx, uint16_t opcode);
+void EMIT_FPUNotImplemented(struct TranslatorContext *ctx, uint16_t opcode, uint16_t extension);
+uint32_t EMIT_ByteSwap(struct TranslatorContext *ctx, uint16_t opcode);
+#endif
 uint32_t EMIT_MUL_DIV(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EXG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ORI_TO_CCR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ANDI_TO_CCR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EORI_TO_CCR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_PACK_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_PACK_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_UNPK_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_UNPK_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDQ(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBQ(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_Scc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_TRAPcc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUB_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUB_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUB_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBX_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBX_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBX_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBA_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBA_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBA_ext(struct TranslatorContext *ctx, uint16_t opcode);
+#if defined(__x86_64__)
+uint32_t EMIT_BRA(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BSR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_Bcc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_DBcc(struct TranslatorContext *ctx, uint16_t opcode);
+/* Native handlers for AArch64 file-local or inline instruction bodies. */
+uint32_t EMIT_CLR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_NOT(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_NEG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_NEGX(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_TST(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_TAS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EXT(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SWAP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_NBCD(struct TranslatorContext *ctx, uint16_t opcode);
+
+uint32_t EMIT_MULS_W(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MULU_W(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_DIVS_W(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_DIVU_W(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MULS_L(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_DIVUS_L(struct TranslatorContext *ctx, uint16_t opcode);
+
+uint32_t EMIT_JSR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_JMP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_RTS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_RTD(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_RTR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_RTE(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_STOP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_RESET(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_NOP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CHK(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SUBI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ORI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ANDI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EORI(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASL_B_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASL_L_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASL_W_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASL_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASR_B_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASR_L_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASR_W_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ASR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFCHG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFCHG_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFCLR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFCLR_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFEXTS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFEXTS_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFEXTU(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFEXTU_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFFFO(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFFFO_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFINS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFINS_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFSET(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFSET_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFTST(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BFTST_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_B_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_B_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_L_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_L_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_W_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_W_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSL_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_B_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_B_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_L_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_L_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_W_imm(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_W_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LSR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROL_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROL_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROR_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXL_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXL_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ROXR_reg(struct TranslatorContext *ctx, uint16_t opcode);
+
+uint32_t EMIT_CAS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CAS2(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BTST(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BCHG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BCLR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BSET(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMP2(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVES(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ANDI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EORI_TO_SR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ILLEGAL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_BKPT(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_TRAP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_TRAPV(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEUSP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEfromSR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEtoSR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEfromCCR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEtoCCR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LEA(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_PEA(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LINK16(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_LINK32(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_UNLK(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVE16(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTRAPcc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FScc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FDBcc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FBcc(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMOVEControl(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMOVEM(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMOVEtoMEM(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMOVEtoREG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FADD(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSUB(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMUL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FDIV(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSGLMUL(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSGLDIV(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSQRT(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FLOGN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FLOGNP1(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FLOG10(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FLOG2(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FETOX(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FETOXM1(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSINH(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FCOSH(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FATAN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FATANH(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FACOS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FASIN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTAN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTANH(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTENTOX(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTWOTOX(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FMOVECR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSCALE(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSINCOS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FREM(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FSIN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FCOS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FINT(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FINTRZ(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FABS(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FNEG(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FGETEXP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FGETMAN(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FCMP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FTST(struct TranslatorContext *ctx, uint16_t opcode);
+void FPU_FetchData(struct TranslatorContext *ctx, uint8_t *reg, uint16_t opcode,
+    uint16_t opcode2, uint8_t *ext_count, uint8_t single);
+uint32_t EMIT_FSAVE(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_FRESTORE(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_MOVEM(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_OR_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_OR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_OR_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_AND(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_AND_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_AND_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_AND_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ABCD_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ABCD_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SBCD_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_SBCD_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMP(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMP_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMP_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMP_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPA(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPA_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPA_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPA_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_CMPM(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EOR(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EOR_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EOR_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_EOR_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADD(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADD_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADD_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADD_ext(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDX(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDX_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDX_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDA(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDA_reg(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDA_mem(struct TranslatorContext *ctx, uint16_t opcode);
+uint32_t EMIT_ADDA_ext(struct TranslatorContext *ctx, uint16_t opcode);
+#endif
 
 uint32_t GetSR_Line0(uint16_t opcode);
 uint32_t GetSR_Line1(uint16_t opcode);
@@ -742,6 +1000,7 @@ int M68K_GetLineDLength(uint16_t *insn_stream);
 int M68K_GetLineELength(uint16_t *insn_stream);
 int M68K_GetLineFLength(uint16_t *insn_stream);
 uint8_t SR_GetEALength(uint16_t *insn_stream, uint8_t ea, uint8_t imm_size);
+int FPSR_Update_Needed(uint16_t *ptr, int level);
 
 typedef uint32_t (*EMIT_Function)(struct TranslatorContext *ctx, uint16_t opcode);
 typedef void (*INTERPRET_Function)(uint32_t opcode);
@@ -782,6 +1041,9 @@ enum class ExceptionFrameFormat {
 /* Swap V and C flags, used when storing SR/CCR to memory or loading from there */
 [[gnu::always_inline]] inline uint32_t swapVC(uint32_t src)
 {
+#if defined(__x86_64__)
+    return (src & ~3U) | ((src & 1) << 1) | ((src >> 1) & 1);
+#else
     uint32_t retval;
     uint32_t tmp;
 
@@ -789,6 +1051,7 @@ enum class ExceptionFrameFormat {
     retval = (src & ~3) | ((tmp >> 30) & 3);
 
     return retval;
+#endif
 }
 
 void EMIT_LoadImmediate(struct TranslatorContext *ctx, uint8_t rd, uint32_t immed);
@@ -815,15 +1078,19 @@ void *M68K_TranslateNoCache(uint16_t *m68kcodeptr);
 struct M68KTranslationUnit *M68K_VerifyUnit(struct M68KTranslationUnit *unit);
 struct M68KTranslationUnit *M68K_VerifyUnitCRC32(struct M68KTranslationUnit *unit);
 void M68K_DumpStats();
+void M68K_InitContext(struct M68KState *m68k, void *addr, void *fdt);
+void M68K_PrintContext(struct M68KState *m68k);
 uint8_t M68K_GetCC(uint32_t **ptr);
 uint8_t M68K_ModifyCC(uint32_t **ptr);
 void M68K_FlushCC(uint32_t **ptr);
 
-//void LRU_InsertBlock(struct M68KTranslationUnit *unit);
+#if defined(__x86_64__)
+void LRU_InsertBlock(struct M68KTranslationUnit *unit);
+uint32_t *LRU_FindBlock(uint32_t address);
+#endif
 void LRU_InvalidateAll();
 void LRU_InvalidateByM68kAddress(uint32_t addr);
 void LRU_InvalidateByARMAddress(uint32_t *addr);
-//uint32_t *LRU_FindBlock(uint32_t address);
 void LRU_MarkForVerify(uint32_t *addr);
 
 extern uint8_t host_flags;

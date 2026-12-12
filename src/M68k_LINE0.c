@@ -14,6 +14,7 @@
 #include "cache.h"
 #include "globals.h"
 
+#if defined(__aarch64__)
 uint32_t EMIT_CMPI(struct TranslatorContext *ctx, uint16_t opcode)
 {
     uint8_t update_mask = M68K_GetSRMask(ctx->tc_M68kCodePtr - 1);
@@ -3089,6 +3090,8 @@ uint32_t EMIT_MOVES(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[4096] = {
 	[0x03c]			  = { EMIT_ORI_TO_CCR, NULL, SR_CCR, SR_CCR, 2, 0, 1 },
 	[0x07c]			  = { EMIT_ORI_TO_SR, NULL, SR_ALL, SR_ALL, 2, 0, 2  },
@@ -3339,6 +3342,9 @@ uint32_t EMIT_line0(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         if (globals.debug_not_implemented)
@@ -3355,10 +3361,12 @@ uint32_t EMIT_line0(struct TranslatorContext *ctx)
         
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return insn_consumed;
 }
+
 
 uint32_t GetSR_Line0(uint16_t opcode)
 {
