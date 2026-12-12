@@ -10,6 +10,7 @@
 #define restrict __restrict__
 
 #include "globals.h"
+#include <emu68/LRUCache>
 #include <emu68/ReturnStack>
 
 #include "PPC.h"
@@ -22,6 +23,7 @@
 #include "emu68/pc/timer.h"
 
 namespace Emu68::PPC {
+extern LRUCache cache;
 extern ReturnStack return_stack;
 }
 
@@ -647,6 +649,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
                 if (!tail) { break; }
                 auto* old = tail->unit;
                 old->remove();
+                cache.invalidateByAddress(old->ptu_PPCAddress);
                 if (debug_level) {
                     kprintf("[PPC] Run out of cache. Removing least recently used cache line node @ %p\n", old);
                 }
