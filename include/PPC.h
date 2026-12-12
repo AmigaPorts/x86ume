@@ -86,6 +86,12 @@ struct PPCState
     uint32_t JIT_CONTROL2;
     uint32_t BASEREG;
     uint8_t * M68K_FLAG;
+#if defined(__x86_64__)
+    uint32_t SR[16];
+    uint32_t SDR1;
+    uint32_t IBAT[8];  /* Upper and lower halves in SPR order */
+    uint32_t DBAT[8];
+#endif
 };
 
 #if defined(__x86_64__)
@@ -613,6 +619,18 @@ int mtfsb1x(PPCTranslatorContext *tc, uint32_t opcode);
 int mftb(PPCTranslatorContext *tc, uint32_t opcode);
 int mtspr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfspr(PPCTranslatorContext *tc, uint32_t opcode);
+#if defined(__x86_64__)
+int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
+int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
+int mfsr(PPCTranslatorContext *tc, uint32_t opcode);
+int mfsrin(PPCTranslatorContext *tc, uint32_t opcode);
+#else
+/* Keep the original unsupported-instruction path on AArch64. */
+static inline int mtsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mtsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+#endif
 int mtmsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfmsr(PPCTranslatorContext *tc, uint32_t opcode);
 int tw(PPCTranslatorContext *tc, uint32_t opcode);

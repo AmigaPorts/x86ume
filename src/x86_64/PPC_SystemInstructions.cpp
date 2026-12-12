@@ -122,9 +122,17 @@ int mftb(PPCTranslatorContext* tc, uint32_t opcode)
 
 static int specialOffset(unsigned spr)
 {
+    if (spr >= 528 && spr <= 535) {
+        return offsetof(PPCState, IBAT) + 4 * (spr - 528);
+    }
+    if (spr >= 536 && spr <= 543) {
+        return offsetof(PPCState, DBAT) + 4 * (spr - 536);
+    }
+
     switch (spr) {
         case 18: return offsetof(PPCState, DSISR);
         case 19: return offsetof(PPCState, DAR);
+        case 25: return offsetof(PPCState, SDR1);
         case 26: return offsetof(PPCState, SRR0);
         case 27: return offsetof(PPCState, SRR1);
         case 272: case 273: case 274: case 275: case 276: case 277: case 278: case 279:
@@ -138,6 +146,66 @@ static int specialOffset(unsigned spr)
         case 944: return offsetof(PPCState, BASEREG);
         default: return -1;
     }
+}
+
+static int segmentRegister(PPCTranslatorContext* tc, uint32_t opcode, bool write, bool indexed)
+{
+    if (opcode & (indexed ? 0x001f0001u : 0x0010f801u)) {
+        return -1;
+    }
+
+    SupervisorCheck sc(tc);
+    auto& e = tc->native();
+    unsigned reg = (opcode >> 21) & 31;
+    Address address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, SR));
+    GPR index;
+
+    if (indexed) {
+        // Capture the segment before mfsrin can overwrite its own index register.
+        GPR rb = tc->mapGPRForRead((opcode >> 11) & 31);
+        index = GPR::allocate();
+        e.mov32(nativeRegister(index), nativeRegister(rb));
+        e.shiftRight32(nativeRegister(index), 28);
+        address.index = nativeRegister(index);
+        address.shift = 2;
+    } else {
+        address.displacement += 4 * ((opcode >> 16) & 15);
+    }
+
+    if (write) {
+        GPR source = tc->mapGPRForRead(reg);
+        GPR value = GPR::allocate();
+        e.mov32(nativeRegister(value), nativeRegister(source));
+        e.swap32(nativeRegister(value));
+        e.store(Width::LONG, nativeRegister(value), address);
+    } else {
+        GPR dest = tc->mapGPRForWrite(reg);
+        e.load(Width::LONG, nativeRegister(dest), address);
+        e.swap32(nativeRegister(dest));
+    }
+
+    tc->advancePC(4);
+    return 1;
+}
+
+int mtsr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return segmentRegister(tc, opcode, true, false);
+}
+
+int mtsrin(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return segmentRegister(tc, opcode, true, true);
+}
+
+int mfsr(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return segmentRegister(tc, opcode, false, false);
+}
+
+int mfsrin(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return segmentRegister(tc, opcode, false, true);
 }
 
 int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
