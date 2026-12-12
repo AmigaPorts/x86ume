@@ -18,7 +18,12 @@ int pcWriteAmigaAbsent(uint64_t value, uint64_t second, uint64_t address, unsign
 // Native notification follows the original PiStorm INTENA/EXTER handshake.
 // Controller ownership and acknowledgement remain with the guest library.
 int pcReportAmigaInterrupt(struct M68KState* context);
+int pcAmigaPortsEnabled(void);
 #else
+static inline int pcAmigaPortsEnabled(void)
+{
+    return 1;
+}
 static inline int pcReportAmigaInterrupt(struct M68KState* context)
 {
     (void)context;

@@ -57,6 +57,13 @@ static void updateInterrupts(struct M68KState* context)
         (interrupt_enable & (INTERRUPT_MASTER | INTERRUPT_EXTER)) == (INTERRUPT_MASTER | INTERRUPT_EXTER);
 }
 
+int pcAmigaPortsEnabled(void)
+{
+    const uint16_t mask = INTERRUPT_MASTER | INTERRUPT_PORTS;
+
+    return !active || (interrupt_enable & mask) == mask;
+}
+
 int pcReportAmigaInterrupt(struct M68KState* context)
 {
     if (!active) {

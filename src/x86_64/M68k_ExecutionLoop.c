@@ -149,7 +149,8 @@ void MainLoop(void)
                 level = 7;
                 ctx->INTF.ARM_err = 0;
             } else if (ctx->INTF.ARM) { level = 6; }
-            else if (ctx->INTF.PPC) { level = 2; }
+            // Keep the PPC request pending until Exec can service PORTS.
+            else if (ctx->INTF.PPC && pcAmigaPortsEnabled()) { level = 2; }
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
             if (ctx->INTF.IPL > level) {
                 level = ctx->INTF.IPL;
