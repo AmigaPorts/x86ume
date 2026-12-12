@@ -208,6 +208,38 @@ int mfsrin(PPCTranslatorContext* tc, uint32_t opcode)
     return segmentRegister(tc, opcode, false, true);
 }
 
+int tlbie(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03ff0001) {
+        return -1;
+    }
+
+    SupervisorCheck sc(tc);
+    GPR rb = tc->mapGPRForRead((opcode >> 11) & 31);
+    GPR temporary = GPR::allocate();
+    Register slot = nativeRegister(temporary);
+    auto& e = tc->native();
+    e.mov32(slot, nativeRegister(rb));
+    e.shiftRight32(slot, TranslationLookasideBuffer::PAGE_SHIFT);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, slot, TranslationLookasideBuffer::SETS - 1);
+    e.storeImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, slot, 0, offsetof(PPCState, tlb.valid)), 0);
+    tc->advancePC(4);
+    return 1;
+}
+
+int tlbsync(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x03fff801) {
+        return -1;
+    }
+
+    SupervisorCheck sc(tc);
+    // The single PPC performs invalidations synchronously in its own context.
+    tc->native().memoryFence();
+    tc->advancePC(4);
+    return 1;
+}
+
 int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }

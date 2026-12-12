@@ -1439,7 +1439,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0100010110: return Emit::dcbt(tc, opcode);      // VEA
         case 0b0100010111: return Emit::lhzx(tc, opcode);
         case 0b0100011100: return Emit::eqvx(tc, opcode);
-        //case 0b0100110010: return EMIT_tlbie(tc, opcode);     // OEA, supervisor, optional
+        case 0b0100110010: return Emit::tlbie(tc, opcode);     // OEA, supervisor, optional
         //case 0b0100110110: return EMIT_eciwx(tc, opcode);     // optional
         case 0b0100110111: return Emit::lhzux(tc, opcode);
         case 0b0100111100: return Emit::xorx(tc, opcode);
@@ -1462,7 +1462,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         //case 0b1000010101: return EMIT_lswx(tc, opcode);
         case 0b1000010110: return Emit::lwbrx(tc, opcode);
         case 0b1000011000: return Emit::srwx(tc, opcode);
-        //case 0b1000110110: return EMIT_tlbsync(tc, opcode);   // OEA, supervisor, optional
+        case 0b1000110110: return Emit::tlbsync(tc, opcode);   // OEA, supervisor, optional
         case 0b1001010011: return Emit::mfsr(tc, opcode);      // OEA, supervisor
         //case 0b1001010101: return EMIT_lswi(tc, opcode);
         case 0b1001010110: return Emit::sync(tc, opcode);

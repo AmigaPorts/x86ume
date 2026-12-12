@@ -16,6 +16,7 @@
 
 #if defined(__x86_64__)
 #include "M68k.h"
+#include <emu68/x86_64/PPC_TLB.hpp>
 #else
 #include "A64.h"
 #endif
@@ -91,6 +92,7 @@ struct PPCState
     uint32_t SDR1;
     uint32_t IBAT[8];  /* Upper and lower halves in SPR order */
     uint32_t DBAT[8];
+    TranslationLookasideBuffer tlb;
 #endif
 };
 
@@ -624,12 +626,16 @@ int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
 int mfsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfsrin(PPCTranslatorContext *tc, uint32_t opcode);
+int tlbie(PPCTranslatorContext *tc, uint32_t opcode);
+int tlbsync(PPCTranslatorContext *tc, uint32_t opcode);
 #else
 /* Keep the original unsupported-instruction path on AArch64. */
 static inline int mtsr(PPCTranslatorContext *, uint32_t) { return -1; }
 static inline int mtsrin(PPCTranslatorContext *, uint32_t) { return -1; }
 static inline int mfsr(PPCTranslatorContext *, uint32_t) { return -1; }
 static inline int mfsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbie(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbsync(PPCTranslatorContext *, uint32_t) { return -1; }
 #endif
 int mtmsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mfmsr(PPCTranslatorContext *tc, uint32_t opcode);
