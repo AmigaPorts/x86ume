@@ -107,13 +107,51 @@ static unsigned specialRegister(uint32_t opcode)
     return (spr >> 5) | ((spr & 31) << 5);
 }
 
+// The time base runs at the platform counter rate. Only its origin is
+// programmable, independently of the decrementer and the 68k clock.
+static void readTimeBase(PPCTranslatorContext* tc, Register ticks, Register value)
+{
+    callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerCount), ticks);
+    auto& e = tc->native();
+    e.load64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+    e.swap64(value);
+    e.arithmetic(Arithmetic::ADD, Width::QUAD, value, ticks);
+}
+
+static void writeTimeBase(PPCTranslatorContext* tc, Register source, bool upper)
+{
+    GPR counter = GPR::allocate();
+    GPR current = GPR::allocate();
+    Register ticks = nativeRegister(counter);
+    Register value = nativeRegister(current);
+    readTimeBase(tc, ticks, value);
+
+    // Sample once so a rollover cannot change the half we must preserve.
+    auto& e = tc->native();
+    GPR replacement = GPR::allocate();
+    Register half = nativeRegister(replacement);
+    e.mov32(half, source);
+    if (upper) {
+        e.mov32(value, value);
+        e.shift(Shift::SHL, Width::QUAD, half, 32);
+    } else {
+        e.shift(Shift::SHR, Width::QUAD, value, 32);
+        e.shift(Shift::SHL, Width::QUAD, value, 32);
+    }
+    e.arithmetic(Arithmetic::OR, Width::QUAD, value, half);
+    e.arithmetic(Arithmetic::SUB, Width::QUAD, value, ticks);
+    e.swap64(value);
+    e.store64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+}
+
 int mftb(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
     unsigned tbr = specialRegister(opcode);
     if (tbr != 268 && tbr != 269) { return -1; }
     Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
-    callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerCount), dest);
+    GPR counter = GPR::allocate();
+    readTimeBase(tc, nativeRegister(counter), dest);
     if (tbr == 269) { tc->native().shift(Shift::SHR, Width::QUAD, dest, 32); }
     else { tc->native().mov32(dest, dest); }
     tc->advancePC(4);
@@ -260,6 +298,8 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
         SupervisorCheck sc(tc);
         if (spr == 22) {
             callTimer(tc, reinterpret_cast<uintptr_t>(ppcWriteDecrementer), NO_REGISTER, source);
+        } else if (spr == 284 || spr == 285) {
+            writeTimeBase(tc, source, spr == 285);
         } else {
             int offset = specialOffset(spr);
             // The original silently ignores privileged writes without a case,
