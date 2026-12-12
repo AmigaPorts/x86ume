@@ -56,14 +56,24 @@ __attribute__((aligned(4096)))
 #include <vesa-graphics.card.h>
 #include <sata.device.h>
 #ifdef PC_ROM_USB
+#ifdef PC_ROM_USB_NEPTUNE
+#include <neptune.library.h>
+#include <hub.usbclass.h>
+#include <hubss.usbclass.h>
+#include <hid.usbclass.h>
+#include <bootkeyboard.usbclass.h>
+#include <bootmouse.usbclass.h>
+#include <massstorage.usbclass.h>
+#else
 #include <poseidon.library.h>
-#include <usbromstart.h>
 #include <hub.class.h>
 #include <hubss.class.h>
 #include <hid.class.h>
 #include <bootkeyboard.class.h>
 #include <bootmouse.class.h>
 #include <massstorage.class.h>
+#endif
+#include <usbromstart.h>
 #include <xhci.device.h>
 #endif
 #endif
@@ -102,6 +112,16 @@ static struct {
     { sata_device, sizeof(sata_device), 0 },
     { bootstrap_modules_rom, sizeof(bootstrap_modules_rom), 0 },
 #ifdef PC_ROM_USB
+#ifdef PC_ROM_USB_NEPTUNE
+    { neptune_library, sizeof(neptune_library), 0 },
+    { usbromstart, sizeof(usbromstart), 0 },
+    { hub_usbclass, sizeof(hub_usbclass), 0 },
+    { hubss_usbclass, sizeof(hubss_usbclass), 0 },
+    { hid_usbclass, sizeof(hid_usbclass), 0 },
+    { bootkeyboard_usbclass, sizeof(bootkeyboard_usbclass), 0 },
+    { bootmouse_usbclass, sizeof(bootmouse_usbclass), 0 },
+    { massstorage_usbclass, sizeof(massstorage_usbclass), 0 },
+#else
     { poseidon_library, sizeof(poseidon_library), 0 },
     { usbromstart, sizeof(usbromstart), 0 },
     { hub_class, sizeof(hub_class), 0 },
@@ -110,6 +130,7 @@ static struct {
     { bootkeyboard_class, sizeof(bootkeyboard_class), 0 },
     { bootmouse_class, sizeof(bootmouse_class), 0 },
     { massstorage_class, sizeof(massstorage_class), 0 },
+#endif
     { xhci_device, sizeof(xhci_device), 0 },
 #endif
 #endif
