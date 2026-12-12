@@ -729,7 +729,9 @@ M68KTranslationUnit* M68K_VerifyUnitCRC32(M68KTranslationUnit* unit)
 M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
 {
     uint8_t icnt = ((BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK) - 1;
-    size_t capacity = (static_cast<unsigned>(icnt) + 1) * 256;
+    constexpr size_t page_mask = 4095;
+    size_t initial_alloc = (sizeof(M68KTranslationUnit) +
+        (static_cast<unsigned>(icnt) + 1) * 256 + page_mask) & ~page_mask;
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
     unsigned hash = (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
     int debug_level = address >= globals.debug_range_min && address <= globals.debug_range_max ? globals.debug : 0;
@@ -738,7 +740,6 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     }
     M68KTranslationUnit* unit;
     for (;;) {
-        size_t initial_alloc = sizeof(M68KTranslationUnit) + capacity;
         do {
             unit = static_cast<M68KTranslationUnit*>(tlsf_malloc_aligned(jit_tlsf, initial_alloc, 64));
             __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
@@ -771,6 +772,8 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
 
         bool translated, buffer_full;
         {
+            // Use the entire allocated block after the translation-unit header.
+            size_t capacity = initial_alloc - offsetof(M68KTranslationUnit, mt_ARMCode);
             M68kTranslatorContext ctx(reinterpret_cast<uint8_t*>(unit->mt_ARMCode), capacity);
             ctx.gpr.bindFixedGPR(0, static_cast<Register>(M68K_NATIVE_D0_NUMBER));
             ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
@@ -796,8 +799,8 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
         // Variable-length native code can exceed the original per-instruction
         // reserve. Retry the same complete unit; never shorten the guest depth
         // to make it fit, or retry an unsupported/deferred instruction.
-        if (!buffer_full || capacity > static_cast<size_t>(INT32_MAX) / 2) { return nullptr; }
-        capacity *= 2;
+        if (!buffer_full || initial_alloc > static_cast<size_t>(INT32_MAX) / 2) { return nullptr; }
+        initial_alloc *= 2;
     }
     size_t length = (sizeof(M68KTranslationUnit) + unit->mt_CodeSize + 63) & ~size_t(63);
     auto* trimmed = static_cast<M68KTranslationUnit*>(tlsf_realloc_aligned(jit_tlsf, unit, length, 64));
