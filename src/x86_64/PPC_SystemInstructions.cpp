@@ -378,6 +378,12 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
     unsigned spr = specialRegister(opcode);
+
+    // The 750 accepts both mfspr and mftb for TBL/TBU (section 2.3.5.1).
+    if (spr == 268 || spr == 269) {
+        return mftb(tc, opcode);
+    }
+
     unsigned rd = (opcode >> 21) & 31;
     auto& e = tc->native();
     if (spr & 0x10) {
