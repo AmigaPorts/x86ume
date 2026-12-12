@@ -488,8 +488,9 @@ int addis(PPCTranslatorContext* tc, uint32_t opcode)
     uint32_t immediate = opcode << 16;
     if (ra == 0) {
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
-        // Preserve the original instruction-cache lookahead and two-instruction fold.
-        uint32_t next = cache_read_32(ICACHE, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tc->getPC() + 1)));
+        // A lookahead must not fetch from a different translation page.
+        uintptr_t pc = reinterpret_cast<uintptr_t>(tc->getPC());
+        uint32_t next = TranslationLookasideBuffer::bytesRemaining(pc) >= 8 ? cache_read_32(ICACHE, pc + 4) : 0;
         uint32_t expected = (rd << 21) | (rd << 16);
         if ((next & 0xffff0000) == (expected | (24u << 26)) ||
             (next & 0xffff8000) == (expected | (14u << 26))) {

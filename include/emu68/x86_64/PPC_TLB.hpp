@@ -9,7 +9,13 @@ namespace Emu68::PPC {
 // EA[14:19] as the set index and compare the remaining virtual page bits.
 struct TranslationLookasideBuffer {
     static constexpr unsigned PAGE_SHIFT = 12;
+    static constexpr unsigned PAGE_BYTES = 1u << PAGE_SHIFT;
     static constexpr unsigned SETS = 64;
+
+    static unsigned bytesRemaining(uintptr_t address)
+    {
+        return PAGE_BYTES - (address & (PAGE_BYTES - 1));
+    }
 
     struct Entry {
         uint32_t vsid;

@@ -492,6 +492,7 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     uint32_t depth = (control >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (!depth) { depth = JCCB_INSN_DEPTH_MASK + 1; }
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
+    uintptr_t page_end = uintptr_t(address) + TranslationLookasideBuffer::bytesRemaining(address);
     bool in_range = address >= globals.debug_range_min && address <= globals.debug_range_max;
     int debug_level = in_range ? globals.debug : 0;
 #if defined(EMU68_ENABLE_DISASM)
@@ -527,16 +528,21 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
         int consumed = EmitINSN(this);
         if (!good()) { break; }
         if (consumed < 1) { e.invalidate(); break; }
+        tc_InsnCount += consumed;
+        endInstruction();
+        if (!exits.collect()) { break; }
+        if (print_disasm) { *row++ = {in_code, out_code, e.size() - out_code, uint32_t(consumed)}; }
+        // The next page may be inaccessible, even for an inlined branch.
+        // Leave its first fetch to the dispatcher and keep it out of the CRC.
+        if ((reinterpret_cast<uintptr_t>(getPC()) ^ address) >= TranslationLookasideBuffer::PAGE_BYTES) {
+            break;
+        }
         if (reinterpret_cast<uintptr_t>(getPC()) < reinterpret_cast<uintptr_t>(result.low)) {
             result.low = getPC();
         }
         if (reinterpret_cast<uintptr_t>(getPC() + 4) > reinterpret_cast<uintptr_t>(result.high)) {
             result.high = getPC() + 4;
         }
-        tc_InsnCount += consumed;
-        endInstruction();
-        if (!exits.collect()) { break; }
-        if (print_disasm) { *row++ = {in_code, out_code, e.size() - out_code, uint32_t(consumed)}; }
         if (reinterpret_cast<uintptr_t>(in_code) >= reinterpret_cast<uintptr_t>(getPC())) {
             if (last_rev_jump == getPC()) {
                 if (--max_rev_jumps == 0) { break; }
@@ -556,6 +562,9 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
             } else if (--inner_loop_limit == 0) { break; }
             if (soft_break) { break; }
         }
+    }
+    if (reinterpret_cast<uintptr_t>(result.high) > page_end) {
+        result.high = reinterpret_cast<uint32_t*>(page_end);
     }
     if (!good()) {
         if (print_disasm) { disasm_close(); }
@@ -595,6 +604,15 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
         kprintf("[PPC] Mean x86_64 instructions per PPC instruction: %d.%02d\n", mean / 100, mean % 100);
     }
     return good();
+}
+
+static uint32_t instructionFingerprint(uint32_t address)
+{
+    uint32_t first = cache_read_32(ICACHE, address);
+    if (TranslationLookasideBuffer::bytesRemaining(address) < 8) {
+        return first;
+    }
+    return first ^ cache_read_32(ICACHE, address + 4);
 }
 
 PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
@@ -654,7 +672,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     unit->ptu_PPCAddress = address;
     unit->ptu_PPCLow = reinterpret_cast<uintptr_t>(ppc_low);
     unit->ptu_PPCHigh = reinterpret_cast<uintptr_t>(ppc_high);
-    unit->ptu_Fingerprint = cache_read_32(ICACHE, address) ^ cache_read_32(ICACHE, address + 4);
+    unit->ptu_Fingerprint = instructionFingerprint(address);
     time_start = pcTimerCount();
     unit->ptu_CRC32 = CalcCRC32(ppc_low, ppc_high);
     unit->ptu_VerifyTime = pcTimerCount() - time_start;
@@ -683,12 +701,13 @@ PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
 {
     if (!unit) { return nullptr; }
     if (unit->ptu_PPCAddress < 0xfff00000 || unit->ptu_PPCAddress >= 0xffff0000) {
-        uint32_t fingerprint = cache_read_32(ICACHE, unit->ptu_PPCAddress) ^
-            cache_read_32(ICACHE, unit->ptu_PPCAddress + 4);
+        uint32_t fingerprint = instructionFingerprint(unit->ptu_PPCAddress);
         uint32_t crc = 0;
         if (fingerprint == unit->ptu_Fingerprint) {
-            crc = CalcCRC32(reinterpret_cast<void*>(uintptr_t(unit->ptu_PPCLow)),
-                reinterpret_cast<void*>(uintptr_t(unit->ptu_PPCHigh)));
+            // The exclusive end of the final 32-bit page wraps to zero
+            // in the guest-sized translation unit fields.
+            uintptr_t end = unit->ptu_PPCHigh ? unit->ptu_PPCHigh : (UINT64_C(1) << 32);
+            crc = CalcCRC32(reinterpret_cast<void*>(uintptr_t(unit->ptu_PPCLow)), reinterpret_cast<void*>(end));
         }
         if (fingerprint != unit->ptu_Fingerprint || crc != unit->ptu_CRC32) {
             auto* ctx = GET_HOST_CTX();
