@@ -13,9 +13,18 @@
 
 #define ACPI_WORK_STACK_SIZE (128 * 1024)
 
+struct AcpiWorkItem {
+    struct AcpiWorkItem* next;
+    uacpi_work_handler handler;
+    uacpi_handle context;
+    uacpi_work_type type;
+    unsigned pending;
+};
+
 struct AcpiWork {
     struct CpuFpState fp;
     struct AcpiWork* next;
+    struct AcpiWorkItem* item;
     void* allocation;
     uintptr_t stack;
     uacpi_work_handler handler;
@@ -29,6 +38,10 @@ static struct AcpiWork* current;
 static struct AcpiWork* tail;
 static const char interrupt_identity;
 static unsigned active;
+static struct AcpiWorkItem* pending_first;
+static struct AcpiWorkItem* pending_last;
+
+static __attribute__((noreturn)) void runWork(void);
 
 static __attribute__((noreturn)) void workFailure(const char* error)
 {
@@ -76,6 +89,41 @@ static void reapWork(void)
     }
 }
 
+// Scheduling from an SCI interrupt only enqueues a preallocated item. Native
+// stacks are allocated here on the BSP, with the current FP state already saved.
+static void dispatchPendingWork(void)
+{
+    while (pending_first) {
+        const uintptr_t alignment = _Alignof(struct AcpiWork);
+        void* allocation = uacpi_kernel_alloc(sizeof(struct AcpiWork) + ACPI_WORK_STACK_SIZE + alignment - 1);
+        if (!allocation) {
+            workFailure("Cannot allocate deferred firmware stack");
+        }
+
+        struct AcpiWork* work = (void*)(((uintptr_t)allocation + alignment - 1) & ~(alignment - 1));
+        for (unsigned i = 0; i < sizeof(*work); ++i) {
+            ((uint8_t*)work)[i] = 0;
+        }
+        work->fp.data[24] = 0x80;
+        work->fp.data[25] = 0x1f;
+        work->allocation = allocation;
+        work->item = pending_first;
+        work->handler = pending_first->handler;
+        work->context = pending_first->context;
+        work->type = pending_first->type;
+        work->stack = cpuPrepareAcpiWork((uintptr_t)(work + 1) + ACPI_WORK_STACK_SIZE, runWork);
+
+        pending_first = pending_first->next;
+        if (!pending_first) {
+            pending_last = NULL;
+        }
+        work->item->next = NULL;
+        work->next = &main_work;
+        tail->next = work;
+        tail = work;
+    }
+}
+
 void pcAcpiYield(void)
 {
     if (!active) { __asm__ volatile("pause"); return; }
@@ -85,6 +133,7 @@ void pcAcpiYield(void)
         // Heap implementation details must not leak into a context's FP state.
         cpuSaveFpState(&current->fp);
         reapWork();
+        dispatchPendingWork();
         // GPE methods can block independently. Notifications run to completion
         // in enqueue order, including across waits: uACPI queues GPE re-enable
         // as a notification after its earlier Notify callbacks.
@@ -116,6 +165,10 @@ static __attribute__((noreturn)) void runWork(void)
     // A fresh work item is first entered only from a yield with incoming IF=1.
     // IRQs stayed masked across changing current, FP state and the native stack.
     cpuRestoreFpState(&current->fp);
+    // The callback may immediately free or reschedule this item. Execution
+    // state and the native stack belong to the separate AcpiWork context.
+    current->item->pending = 0;
+    current->item = NULL;
     __asm__ volatile("sti" : : : "memory");
     current->handler(current->context);
     uacpi_interrupt_state flags = uacpi_kernel_disable_interrupts();
@@ -135,38 +188,53 @@ uacpi_thread_id uacpi_kernel_get_thread_id(void)
     return current;
 }
 
-uacpi_status uacpi_kernel_schedule_work(uacpi_work_type type, uacpi_work_handler handler, uacpi_handle context)
+uacpi_handle uacpi_kernel_create_work_item(void)
 {
-    if (!handler || (type != UACPI_WORK_GPE_EXECUTION && type != UACPI_WORK_NOTIFICATION)) {
-        return UACPI_STATUS_INVALID_ARGUMENT;
+    struct AcpiWorkItem* item = uacpi_kernel_alloc(sizeof(*item));
+    if (item) {
+        *item = (struct AcpiWorkItem){0};
     }
+    return item;
+}
+
+void uacpi_kernel_free_work_item(uacpi_handle handle)
+{
+    struct AcpiWorkItem* item = handle;
+    if (!item) {
+        return;
+    }
+
     uacpi_interrupt_state flags = uacpi_kernel_disable_interrupts();
-    uacpi_status status = UACPI_STATUS_DENIED;
-    if (!pcAcpiWorkActive() || !pcAcpiInterruptsActive()) { goto done; }
-    // Reserve the complete context before accepting work, including from IRQ.
-    // Allocation failure cannot leave an accepted item that later lacks a stack.
-    const uintptr_t alignment = _Alignof(struct AcpiWork);
-    void* allocation = uacpi_kernel_alloc(sizeof(struct AcpiWork) + ACPI_WORK_STACK_SIZE + alignment - 1);
-    status = UACPI_STATUS_OUT_OF_MEMORY;
-    if (!allocation) { goto done; }
-    struct AcpiWork* work = (void*)(((uintptr_t)allocation + alignment - 1) & ~(alignment - 1));
-    // This call chain uses general registers only. New contexts begin with
-    // architectural initial FP state; XRSTOR also needs a valid MXCSR field.
-    for (unsigned i = 0; i < sizeof(*work); ++i) { ((uint8_t*)work)[i] = 0; }
-    work->fp.data[24] = 0x80;
-    work->fp.data[25] = 0x1f;
-    work->allocation = allocation;
-    work->handler = handler;
-    work->context = context;
-    work->type = type;
-    work->stack = cpuPrepareAcpiWork((uintptr_t)(work + 1) + ACPI_WORK_STACK_SIZE, runWork);
-    work->next = &main_work;
-    tail->next = work;
-    tail = work;
-    status = UACPI_STATUS_OK;
-done:
+    if (item->pending) {
+        workFailure("Firmware freed a pending work item");
+    }
     uacpi_kernel_restore_interrupts(flags);
-    return status;
+    uacpi_kernel_free(item);
+}
+
+void uacpi_kernel_schedule_work(uacpi_work_type type, uacpi_handle handle,
+    uacpi_work_handler handler, uacpi_handle context)
+{
+    struct AcpiWorkItem* item = handle;
+    uacpi_interrupt_state flags = uacpi_kernel_disable_interrupts();
+    if (!item || !handler || item->pending ||
+        (type != UACPI_WORK_GPE_EXECUTION && type != UACPI_WORK_NOTIFICATION) ||
+        !pcAcpiWorkActive() || !pcAcpiInterruptsActive()) {
+        workFailure("Invalid deferred firmware work");
+    }
+
+    item->handler = handler;
+    item->context = context;
+    item->type = type;
+    item->pending = 1;
+    item->next = NULL;
+    if (pending_last) {
+        pending_last->next = item;
+    } else {
+        pending_first = item;
+    }
+    pending_last = item;
+    uacpi_kernel_restore_interrupts(flags);
 }
 
 uacpi_status uacpi_kernel_wait_for_work_completion(void)
@@ -183,7 +251,7 @@ uacpi_status uacpi_kernel_wait_for_work_completion(void)
         while (cpuAcpiInterruptPending()) { __asm__ volatile("pause"); }
         flags = uacpi_kernel_disable_interrupts();
         reapWork();
-        unsigned complete = main_work.next == &main_work && !cpuAcpiInterruptPending();
+        unsigned complete = !pending_first && main_work.next == &main_work && !cpuAcpiInterruptPending();
         uacpi_kernel_restore_interrupts(flags);
         if (complete) { return UACPI_STATUS_OK; }
         pcAcpiYield();
@@ -198,7 +266,7 @@ const char* pcAcpiEndWork(void)
         error = "ACPI work teardown requires the owning BSP with IRQs masked";
     } else {
         reapWork();
-        if (main_work.next != &main_work || cpuAcpiInterruptPending() || pcAcpiHasInterruptHandlers()) {
+        if (pending_first || main_work.next != &main_work || cpuAcpiInterruptPending() || pcAcpiHasInterruptHandlers()) {
             error = "ACPI work, interrupt handlers or deliveries are still outstanding";
         } else {
             active = 0;

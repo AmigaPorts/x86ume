@@ -6,16 +6,15 @@
 #include "spinlock.h"
 #pragma GCC target("general-regs-only")
 
-// Native firmware synchronization. Requires the boot heap and HPET. Handles
-// must outlive every user/waiter and must not be freed while held. Native
-// firmware waits cooperatively resume work during discovery, preserving caller
-// IRQ state. Event signals are interrupt-safe; mutex waits are not IRQ operations.
+// Native firmware synchronization on the boot heap and HPET. Semaphore waits
+// cooperatively resume work during discovery, preserving caller IRQ state.
+// Signals are interrupt-safe. Handles must outlive every caller and waiter.
 struct AcpiLock {
     spinlock_t lock;
     void* allocation;
 };
 
-struct AcpiEvent {
+struct AcpiSemaphore {
     uint64_t count;
 };
 
@@ -60,34 +59,6 @@ static void freeLock(struct AcpiLock* lock)
     if (lock) { uacpi_kernel_free(lock->allocation); }
 }
 
-uacpi_handle uacpi_kernel_create_mutex(void)
-{
-    return createLock();
-}
-
-void uacpi_kernel_free_mutex(uacpi_handle handle)
-{
-    freeLock(handle);
-}
-
-uacpi_status uacpi_kernel_acquire_mutex(uacpi_handle handle, uacpi_u16 milliseconds)
-{
-    struct AcpiLock* lock = handle;
-    if (!lock) { return UACPI_STATUS_INVALID_ARGUMENT; }
-    struct AcpiTimeout timeout = makeTimeout(milliseconds);
-    do {
-        if (spinlock_try_acquire(&lock->lock)) { return UACPI_STATUS_OK; }
-        if (expired(&timeout)) { return UACPI_STATUS_TIMEOUT; }
-        pcAcpiYield();
-    } while (1);
-}
-
-void uacpi_kernel_release_mutex(uacpi_handle handle)
-{
-    struct AcpiLock* lock = handle;
-    spinlock_release(&lock->lock);
-}
-
 uacpi_handle uacpi_kernel_create_spinlock(void)
 {
     return createLock();
@@ -113,52 +84,56 @@ void uacpi_kernel_unlock_spinlock(uacpi_handle handle, uacpi_cpu_flags flags)
     uacpi_kernel_restore_interrupts(flags);
 }
 
-uacpi_handle uacpi_kernel_create_event(void)
+uacpi_handle uacpi_kernel_create_semaphore(uacpi_u32 initial_units)
 {
-    struct AcpiEvent* event = uacpi_kernel_alloc(sizeof(*event));
-    if (event) { event->count = 0; }
-    return event;
+    struct AcpiSemaphore* semaphore = uacpi_kernel_alloc(sizeof(*semaphore));
+    if (semaphore) {
+        semaphore->count = initial_units;
+    }
+    return semaphore;
 }
 
-void uacpi_kernel_free_event(uacpi_handle handle)
+void uacpi_kernel_free_semaphore(uacpi_handle handle)
 {
     uacpi_kernel_free(handle);
 }
 
-uacpi_bool uacpi_kernel_wait_for_event(uacpi_handle handle, uacpi_u16 milliseconds)
+uacpi_status uacpi_kernel_wait_for_semaphore(uacpi_handle handle, uacpi_u16 milliseconds)
 {
-    struct AcpiEvent* event = handle;
-    if (!event) { return UACPI_FALSE; }
+    struct AcpiSemaphore* semaphore = handle;
+    if (!semaphore) {
+        return UACPI_STATUS_INVALID_ARGUMENT;
+    }
     struct AcpiTimeout timeout = makeTimeout(milliseconds);
     do {
-        uint64_t count = __atomic_load_n(&event->count, __ATOMIC_RELAXED);
+        uint64_t count = __atomic_load_n(&semaphore->count, __ATOMIC_RELAXED);
         if (count) {
-            if (__atomic_compare_exchange_n(&event->count, &count, count - 1,
-                0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) { return UACPI_TRUE; }
-            // An intervening signal is not an empty event. Retry while tokens
+            if (__atomic_compare_exchange_n(&semaphore->count, &count, count - 1,
+                0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                return UACPI_STATUS_OK;
+            }
+            // An intervening signal is not an empty semaphore. Retry while tokens
             // are available; only an observed empty counter requires waiting.
             continue;
         }
-        if (expired(&timeout)) { return UACPI_FALSE; }
+        if (expired(&timeout)) {
+            return UACPI_STATUS_TIMEOUT;
+        }
         pcAcpiYield();
     } while (1);
 }
 
-void uacpi_kernel_signal_event(uacpi_handle handle)
+void uacpi_kernel_signal_semaphore(uacpi_handle handle)
 {
-    struct AcpiEvent* event = handle;
-    uint64_t count = __atomic_load_n(&event->count, __ATOMIC_RELAXED);
+    struct AcpiSemaphore* semaphore = handle;
+    uint64_t count = __atomic_load_n(&semaphore->count, __ATOMIC_RELAXED);
     do {
-        // Never wrap a full counter into an unsignalled event.
-        if (count == UINT64_MAX) { return; }
-    } while (!__atomic_compare_exchange_n(&event->count, &count, count + 1,
+        // Never wrap a full counter into an unsignalled semaphore.
+        if (count == UINT64_MAX) {
+            return;
+        }
+    } while (!__atomic_compare_exchange_n(&semaphore->count, &count, count + 1,
         0, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
-}
-
-void uacpi_kernel_reset_event(uacpi_handle handle)
-{
-    struct AcpiEvent* event = handle;
-    __atomic_store_n(&event->count, 0, __ATOMIC_RELEASE);
 }
 
 void uacpi_kernel_sleep(uacpi_u64 milliseconds)
