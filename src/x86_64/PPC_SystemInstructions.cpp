@@ -385,13 +385,17 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
         int offset = specialOffset(spr);
         // Unhandled privileged reads leave an unwritten ARM register in the
         // original. They cannot publish a native unit with an invented value.
-        if (offset < 0 && spr != 22 && spr != 287) { e.invalidate(); return -1; }
+        if (offset < 0 && spr != 22 && spr != 287 && spr != 1009) { e.invalidate(); return -1; }
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
         if (spr == 22) {
             callTimer(tc, reinterpret_cast<uintptr_t>(ppcReadDecrementer), dest);
             e.mov32(dest, dest);
         } else if (spr == 287) {
             e.mov32(dest, 0xee680000u | (EMU68_VERSION_MAJOR << 8) | EMU68_VERSION_MINOR);
+        } else if (spr == 1009) {
+            // HID1 reflects the read-only PLL_CFG pins. With no external
+            // clock straps, retain the 750 reset value (tables 2-6 and 4-9).
+            e.mov32(dest, 0u);
         } else {
             e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offset);
             e.swap32(dest);
