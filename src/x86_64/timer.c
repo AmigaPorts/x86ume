@@ -88,6 +88,10 @@ const char* ppcTimerInit(unsigned vector)
     apic_ticks = initial - current;
     counter_ticks = end - start;
     timer_vector = vector;
+
+    // The local APIC is in one-shot mode. It is stopped until the next
+    // initial-count write, which also replaces any outstanding countdown.
+    writeApic(APIC_TIMER_LVT, vector);
     return NULL;
 }
 
@@ -108,7 +112,6 @@ static void scheduleTimer(uint64_t now)
             }
         }
     }
-    writeApic(APIC_TIMER_LVT, timer_vector);
     writeApic(APIC_TIMER_INITIAL, count);
 }
 
@@ -116,18 +119,19 @@ void ppcWriteDecrementer(uint32_t value)
 {
     uintptr_t flags;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
-    writeApic(APIC_TIMER_LVT, timer_vector | APIC_MASKED);
-    writeApic(APIC_TIMER_INITIAL, 0);
+
     uint64_t now = pcTimerCount();
     compare_value = now + (int64_t)(int32_t)value;
     timer_armed = 1;
-    scheduleTimer(pcTimerCount());
+    scheduleTimer(now);
+
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
 }
 
 uint32_t ppcReadDecrementer(void)
 {
-    return compare_value - pcTimerCount();
+    // TVAL is the low 32 bits of the difference, even across a rollover.
+    return (uint32_t)compare_value - rd32le(pcTimerCounterAddress());
 }
 
 static void ppcServiceTimer(void) __attribute__((used));
@@ -138,8 +142,6 @@ static void ppcServiceTimer(void)
         if (now >= compare_value) {
             // Keep CVAL unchanged: reads continue through negative values.
             timer_armed = 0;
-            writeApic(APIC_TIMER_LVT, timer_vector | APIC_MASKED);
-            writeApic(APIC_TIMER_INITIAL, 0);
             void PPCReportInterrupt(int interrupt);
             PPCReportInterrupt(0x900);
         } else {
