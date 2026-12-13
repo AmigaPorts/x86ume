@@ -25,6 +25,10 @@ __attribute__((used, section(".mmu"), aligned(4096))) struct MmuPage mmu_kernel_
 // page support. These tables move with the kernel, not with the MMU page pool.
 __attribute__((section(".mmu"), aligned(4096))) static struct MmuPage mmu_physical_L2[X86_PHYS_WINDOW_SIZE >> 30];
 
+// mmu_init creates a linear physical window. Once mmu_map touches a
+// directory, its pages can also alias frames in other GiB ranges.
+static uint8_t physical_remapped[X86_PHYS_WINDOW_SIZE >> 30];
+
 static struct MmuPage* mmu_free_pages;
 static uintptr_t mmu_pool;
 static spinlock_t map_lock;
@@ -99,8 +103,23 @@ static void removeEntry(uint64_t* entry, uintptr_t virt, int mirrored)
     mmuInvalidateTlb();
 }
 
+// Use the same two page-table indices as directory() and pageDirectory().
+static unsigned physicalDirectory(unsigned root, unsigned index)
+{
+    if (root != ((X86_PHYS_VIRT_OFFSET >> 39) & 511)) {
+        return X86_PHYS_WINDOW_SIZE >> 30;
+    }
+
+    return index - ((X86_PHYS_VIRT_OFFSET >> 30) & 511);
+}
+
 static struct MmuPage* pageDirectory(uintptr_t virt)
 {
+    unsigned gigabyte = physicalDirectory((virt >> 39) & 511, (virt >> 30) & 511);
+    if (gigabyte < (X86_PHYS_WINDOW_SIZE >> 30)) {
+        physical_remapped[gigabyte] = 1;
+    }
+
     struct MmuPage* pdpt = directory(virt);
     uint64_t* slot = &pdpt->mp_entries[(virt >> 30) & 511];
     uint64_t entry = *slot;
@@ -550,7 +569,7 @@ static void recordReservation(uint64_t* slot, struct MmuPage* child)
     reservation_changes = change;
 }
 
-static void protectReservation(struct MmuPage* table, unsigned shift, uintptr_t physical)
+static void protectReservation(struct MmuPage* table, unsigned shift, uintptr_t physical, unsigned parent)
 {
     for (unsigned i = 0; i < 512; ++i) {
         uint64_t* slot = &table->mp_entries[i];
@@ -583,7 +602,18 @@ static void protectReservation(struct MmuPage* table, unsigned shift, uintptr_t 
             __atomic_store_n(slot, replacement, __ATOMIC_RELEASE);
             mmuInvalidateTlb();
         }
-        protectReservation(physicalTable(*slot), shift - 9, physical);
+
+        // An untouched physical directory can only cover its own GiB.
+        // Walk all other mappings, including remapped physical aliases.
+        if (shift == 30) {
+            unsigned gigabyte = physicalDirectory(parent, i);
+            if (gigabyte < (X86_PHYS_WINDOW_SIZE >> 30) && gigabyte != (physical >> 30) &&
+                !physical_remapped[gigabyte]) {
+                continue;
+            }
+        }
+
+        protectReservation(physicalTable(*slot), shift - 9, physical, i);
     }
 }
 
@@ -688,7 +718,7 @@ uint32_t mmuLoadReserve(uintptr_t address)
         struct MmuPage* pd = pageDirectory(RESERVATION_ADDRESS);
         struct MmuPage* pt = physicalTable(pd->mp_entries[(RESERVATION_ADDRESS >> 21) & 511]);
         reservation_slot = &pt->mp_entries[(RESERVATION_ADDRESS >> 12) & 511];
-        protectReservation(rootTable(), 39, physical);
+        protectReservation(rootTable(), 39, physical, 0);
         mmuInvalidateTlb();
         reservation_word = physical;
         value = *(volatile uint32_t*)(RESERVATION_ADDRESS + (physical & 4095));
