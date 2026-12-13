@@ -1492,6 +1492,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b1011001010: return Emit::addzex(tc, opcode);
         case 0b1011101000: return Emit::subfmex(tc, opcode);
         case 0b1011101010: return Emit::addmex(tc, opcode);
+        case 0b1011101011: return Emit::mullwx(tc, opcode);
         case 0b1100001010: return Emit::addx(tc, opcode);
         case 0b1111001011: return Emit::divwux(tc, opcode);
         case 0b1111101011: return Emit::divwx(tc, opcode);

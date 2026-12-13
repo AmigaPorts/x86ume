@@ -1375,16 +1375,11 @@ int mullwx(PPCTranslatorContext* tc, uint32_t opcode)
     tc->emit(smull(reg_rd, reg_ra, reg_rb));
 
     if (oe) {
-        GPR tmp = GPR::allocate();
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
-        tc->emit({
-            sxtw64(tmp, reg_rd),
-            cmp_reg(tmp, reg_rd, LSL, 0),
-            orr_immed(reg_xer, reg_xer, 2, 2),
-            bic_immed(tmp, reg_xer, 1, 2),
-            csel(reg_xer, reg_xer, tmp, A64_CC_NE)
-        });
+        // The signed product must fit in the low word.
+        tc->emit(cmp64_reg_ext(reg_rd, reg_rd, SXTW, 0));
+        setOV(tc, reg_xer, A64_CC_NE);
     }
 
     if (rc) {

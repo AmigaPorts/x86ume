@@ -252,13 +252,12 @@ int mullwx(PPCTranslatorContext* tc, uint32_t opcode)
         if (dest != left) { e.mov32(dest, left); }
         e.multiplyLow(Width::LONG, dest, right);
     }
+
+    // IMUL supplies OF but leaves the sign and zero flags undefined.
     if (opcode & 0x400) {
-        // The original compares the low word with its sign-extended copy
-        // using a 32-bit CMP, so OE always clears OV and sets SO here.
-        Register xer = nativeRegister(tc->mapGPRForReadAndWrite(XERn));
-        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, xer, ~0x40000000u);
-        e.arithmeticImmediate(Arithmetic::OR, Width::LONG, xer, 0x80000000u);
+        finishArithmetic(tc, false, false, true, false);
     }
+
     if (opcode & 1) {
         e.test(Width::LONG, dest, dest);
         setConditionField(tc, 0, SIGN);
