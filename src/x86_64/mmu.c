@@ -360,6 +360,8 @@ static uint64_t* reservation_slot;
 static uintptr_t reservation_word;
 static int reservation_valid;
 
+static void discardReservationMappings(void);
+
 static uintptr_t lockReservation(void)
 {
     uintptr_t flags;
@@ -518,10 +520,11 @@ int mmuPrepareFirmwareMapping(const struct CpuMemoryTypes* state, uintptr_t phys
     uintptr_t flags = lockReservation();
     uintptr_t cr0;
     __asm__ volatile("mov %%cr0, %0" : "=r"(cr0));
-    if (!mmu_pool || !mmuIsBootstrapOnly() || reservation_changes || cr0 != state->cr0) {
+    if (!mmu_pool || !mmuIsBootstrapOnly() || reservation_valid || cr0 != state->cr0) {
         unlockReservation(flags);
         return 0;
     }
+    discardReservationMappings();
     unsigned available = 0, needed = 0;
     for (struct MmuPage* page = mmu_free_pages; page; page = page->mp_next) { ++available; }
     if (!countFirmwarePages(rootTable(), 39, state, physical, size, pat_index, &needed, available)) {
@@ -619,7 +622,7 @@ static void protectReservation(struct MmuPage* table, unsigned shift, uintptr_t 
 
 static void clearReservation(void)
 {
-    if (!reservation_changes) { return; }
+    if (!reservation_valid) { return; }
     reservation_valid = 0;
     *reservation_slot = 0;
     // Restore permissions and flush before merging page sizes. Both old and
@@ -631,6 +634,14 @@ static void clearReservation(void)
         }
     }
     mmuInvalidateTlb();
+}
+
+// Keep the last page's alias list and splits between atomic operations.
+// Only the page-table shape survives; all guest writes are permitted again.
+// Discard the list under map_lock before any mapping can change or move.
+static void discardReservationMappings(void)
+{
+    clearReservation();
     for (struct ReservationChange* change = reservation_changes; change; change = change->next) {
         if (change->child) {
             uint64_t status = *change->slot & PAGE_ACCESSED_DIRTY;
@@ -702,15 +713,27 @@ uint32_t mmuLoadReserve(uintptr_t address)
     uintptr_t flags = lockReservation();
     uintptr_t physical = reservationPhysical(address);
 
-    // Repeated LWARX on the same word already has every alias protected.
+    // Repeated LWARX anywhere on the page uses the same protected aliases.
     // Reload under the lock in case a writer invalidated the earlier load.
-    if (reservation_valid && physical == reservation_word) {
+    if (reservation_changes && (physical >> 12) == (reservation_word >> 12)) {
+        if (!reservation_valid) {
+            put4kPage(physical & ~UINT64_C(4095), RESERVATION_ADDRESS,
+                MMU_ACCESS | MMU_ATTR_CACHED, 1u << (53 - 48));
+            for (struct ReservationChange* change = reservation_changes; change; change = change->next) {
+                if (!change->child) {
+                    __atomic_fetch_and(change->slot, ~X86_PAGE_WRITE, __ATOMIC_RELEASE);
+                }
+            }
+            mmuInvalidateTlb();
+        }
+        reservation_word = physical;
         value = *(volatile uint32_t*)(RESERVATION_ADDRESS + (physical & 4095));
+        reservation_valid = 1;
         unlockReservation(flags);
         return value;
     }
 
-    clearReservation();
+    discardReservationMappings();
     if (physical != UINTPTR_MAX && reservationMemory(physical) && !pcIsPeripheralAccess(physical, 4) &&
         mmuAccessibleSize(physical + X86_PHYS_VIRT_OFFSET, 4, 1) == 4) {
         put4kPage(physical & ~UINT64_C(4095), RESERVATION_ADDRESS,
@@ -829,7 +852,7 @@ void mmu_init(void)
 void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low, uint32_t attr_high)
 {
     uintptr_t flags = lockReservation();
-    clearReservation();
+    discardReservationMappings();
     // Keep the original alignment, page-size selection and trailing-byte policy.
     while ((virt & 0x1fffff) && length >= 4096) {
         put4kPage(phys, virt, attr_low, attr_high);
