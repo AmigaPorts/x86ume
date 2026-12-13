@@ -7,6 +7,10 @@
 extern "C" {
 #endif
 
+// Keep the decrementer above all guest device priority classes so it can
+// expire while a device vector is still in service.
+#define PPC_TIMER_VECTOR 0x40
+
 // Called once on the PPC CPU (original CPU role 3), with IRQs masked, after
 // pcTimerInit and mmuCpuInit. Install ppcTimerInterrupt at vector first. The
 // caller supplies an enabled local APIC and a vector permitted by its priority
@@ -23,6 +27,9 @@ uint32_t ppcReadDecrementer(void);
 // IDT interrupt-gate entry. Preserves GPRs, flags and x87/SSE/AVX state, masks
 // an expired timer and calls the original PPCReportInterrupt(0x900) interface.
 void ppcTimerInterrupt(void);
+
+// Report an external interrupt. The guest controller owns the local EOI.
+void ppcExternalInterrupt(void);
 
 #ifdef __cplusplus
 }

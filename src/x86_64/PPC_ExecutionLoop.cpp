@@ -226,7 +226,7 @@ extern "C" void StartupPPC()
 
     // CPU 3 already has its local APIC and IDT. The original decrementer
     // interface is supplied by the shared physical counter and APIC timer.
-    const char* error = ppcTimerInit(0x40);
+    const char* error = ppcTimerInit(PPC_TIMER_VECTOR);
     if (error) { startupFailure(error); }
     __asm__ volatile("sti" : : : "memory");
 

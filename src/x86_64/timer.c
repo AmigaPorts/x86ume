@@ -151,21 +151,30 @@ static void ppcServiceTimer(void)
     writeApic(APIC_EOI, 0);
 }
 
+// Both gates interrupt arbitrary translated code. Preserve the entry kind
+// in callee-saved RBX across cpuSaveFpState. Only the timer sends an EOI here.
 __asm__(
-".text\n.global ppcTimerInterrupt\n.type ppcTimerInterrupt, @function\n"
+".text\n.global ppcExternalInterrupt\n.type ppcExternalInterrupt, @function\n"
+"ppcExternalInterrupt:\n"
+"    push %rbx\n    mov $0x500, %ebx\n    jmp 1f\n"
+".size ppcExternalInterrupt, .-ppcExternalInterrupt\n"
+".global ppcTimerInterrupt\n.type ppcTimerInterrupt, @function\n"
 "ppcTimerInterrupt:\n"
-"    push %rax\n    push %rbx\n    push %rcx\n    push %rdx\n"
+"    push %rbx\n    xor %ebx, %ebx\n"
+"1:  push %rax\n    push %rcx\n    push %rdx\n"
 "    push %rsi\n    push %rdi\n    push %rbp\n"
 "    push %r8\n    push %r9\n    push %r10\n    push %r11\n"
 "    push %r12\n    push %r13\n    push %r14\n    push %r15\n"
 "    cld\n    mov %rsp, %rbp\n    sub $896, %rsp\n    and $-64, %rsp\n"
 "    mov %rsp, %rdi\n    call cpuSaveFpState\n"
 "    fninit\n    movl $0x1f80, 832(%rsp)\n    ldmxcsr 832(%rsp)\n"
-"    call ppcServiceTimer\n"
-"    mov %rsp, %rdi\n    call cpuRestoreFpState\n    mov %rbp, %rsp\n"
+"    test %ebx, %ebx\n    jz 2f\n"
+"    mov %ebx, %edi\n    call PPCReportInterrupt\n    jmp 3f\n"
+"2:  call ppcServiceTimer\n"
+"3:  mov %rsp, %rdi\n    call cpuRestoreFpState\n    mov %rbp, %rsp\n"
 "    pop %r15\n    pop %r14\n    pop %r13\n    pop %r12\n"
 "    pop %r11\n    pop %r10\n    pop %r9\n    pop %r8\n"
 "    pop %rbp\n    pop %rdi\n    pop %rsi\n"
-"    pop %rdx\n    pop %rcx\n    pop %rbx\n    pop %rax\n    iretq\n"
+"    pop %rdx\n    pop %rcx\n    pop %rax\n    pop %rbx\n    iretq\n"
 ".size ppcTimerInterrupt, .-ppcTimerInterrupt\n"
 );

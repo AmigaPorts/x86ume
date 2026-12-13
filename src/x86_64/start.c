@@ -130,9 +130,14 @@ static void initCpuTables(unsigned cpu, uintptr_t stack)
 
     vectors[2].handler = mmuTlbInterrupt;
     vectors[255].handler = cpuSpuriousInterrupt;
-    // Device sources remain masked until their owners install and enable a
-    // route. The PPC decrementer uses the CPU-3 local timer entry.
-    if (cpu == 3) { vectors[0x40].handler = ppcTimerInterrupt; }
+    if (cpu == 3 && globals.ppc_enable) {
+        // The guest owns device acknowledgement. Only offer priority classes
+        // below the local timer, which must be able to interrupt a pending EOI.
+        for (unsigned i = 32; i < PPC_TIMER_VECTOR; ++i) {
+            vectors[i].handler = ppcExternalInterrupt;
+        }
+        vectors[PPC_TIMER_VECTOR].handler = ppcTimerInterrupt;
+    }
     const char* error = cpuInitTables(&cpu_tables[cpu], vectors, stack,
         (uintptr_t)(nmi_stacks[cpu] + sizeof(nmi_stacks[cpu])),
         (uintptr_t)(fault_stacks[cpu] + sizeof(fault_stacks[cpu])));
@@ -142,7 +147,7 @@ static void initCpuTables(unsigned cpu, uintptr_t stack)
     // Describe actual installed guest entries; native services remain excluded.
     // The BSP publishes these rows after every CPU has completed initialization.
     for (unsigned i = 0; i < 256; ++i) {
-        if (vectors[i].handler == m68kInterrupt) {
+        if (vectors[i].handler == m68kInterrupt || vectors[i].handler == ppcExternalInterrupt) {
             guest_interrupt_vectors[cpu][i / 32] |= UINT32_C(1) << (i & 31);
         }
     }
