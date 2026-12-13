@@ -548,6 +548,65 @@ int stmw(PPCTranslatorContext* tc, uint32_t opcode)
     return loadStoreMultiple(tc, opcode, true);
 }
 
+static int stringImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool store)
+{
+    unsigned first = (opcode >> 21) & 31;
+    unsigned ra = (opcode >> 16) & 31;
+    unsigned count = (opcode >> 11) & 31;
+    if (!count) { count = 32; }
+
+    // The destination range wraps through r0. Even a zero base field
+    // must not name a register in the load range.
+    if ((opcode & 1) || (!store && ((ra - first) & 31) < (count + 3) / 4)) {
+        return -1;
+    }
+
+    auto& e = tc->native();
+    GPR temporary = store ? GPR::allocate() : GPR();
+    for (unsigned offset = 0; offset < count; offset += 4) {
+        unsigned reg = (first + offset / 4) & 31;
+        unsigned bytes = count - offset < 4 ? count - offset : 4;
+        Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
+        Register value = store ? nativeRegister(temporary) : nativeRegister(tc->mapGPRForWrite(reg));
+        if (store) {
+            e.mov32(value, nativeRegister(tc->mapGPRForRead(reg)));
+            e.swap32(value);
+        }
+
+        // Transfer in address order, including across a 32-bit address
+        // wrap. A short last word must not touch the following byte.
+        for (unsigned i = 0; i < bytes; ++i) {
+            Address address(base, offset + i);
+            address.address32 = true;
+            if (store) {
+                if (i) { e.shift(Shift::SHR, Width::LONG, value, 8); }
+                e.store(Width::BYTE, value, address);
+            } else if (i == 0) {
+                e.load(Width::BYTE, value, address);
+            } else {
+                e.shift(Shift::SHL, Width::LONG, value, 8);
+                e.loadPartial(Width::BYTE, value, address);
+            }
+        }
+        if (!store && bytes < 4) {
+            e.shift(Shift::SHL, Width::LONG, value, (4 - bytes) * 8);
+        }
+        tc->endInstruction();
+    }
+    tc->advancePC(4);
+    return 1;
+}
+
+int lswi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return stringImmediate(tc, opcode, false);
+}
+
+int stswi(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return stringImmediate(tc, opcode, true);
+}
+
 static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, bool update,
     bool store, bool single)
 {
