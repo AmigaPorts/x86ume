@@ -29,7 +29,7 @@ static unsigned x2apic;
 static uint32_t apic_ticks;
 static uint64_t counter_ticks;
 static volatile uint64_t compare_value;
-static volatile unsigned timer_armed;
+static volatile enum { TIMER_IDLE, TIMER_COUNTDOWN, TIMER_FULL_COMPARE } timer_state;
 
 static uint64_t readMsr(uint32_t index)
 {
@@ -122,7 +122,9 @@ void ppcWriteDecrementer(uint32_t value)
 
     uint64_t now = pcTimerCount();
     compare_value = now + (int64_t)(int32_t)value;
-    timer_armed = 1;
+    // Keep the full unsigned comparison for negative writes and when
+    // the counter could wrap during the following half counter period.
+    timer_state = value <= INT32_MAX && now <= INT64_MAX ? TIMER_COUNTDOWN : TIMER_FULL_COMPARE;
     scheduleTimer(now);
 
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
@@ -134,21 +136,32 @@ uint32_t ppcReadDecrementer(void)
     return (uint32_t)compare_value - rd32le(pcTimerCounterAddress());
 }
 
+static int timerExpired(void)
+{
+    // A nonnegative TVAL fits in 31 bits. Until expiry the low word
+    // of CVAL - now must be positive, even across a low-word rollover.
+    if (timer_state == TIMER_COUNTDOWN && (int32_t)ppcReadDecrementer() <= 0) {
+        return 1;
+    }
+
+    // A positive reading can also be a very late interrupt. Resolve it
+    // and negative writes (possible CVAL underflow) at full precision.
+    uint64_t now = pcTimerCount();
+    if (now < compare_value) {
+        scheduleTimer(now);
+        return 0;
+    }
+    return 1;
+}
+
 static void ppcServiceTimer(void) __attribute__((used));
 static void ppcServiceTimer(void)
 {
-    if (timer_armed) {
-        uint64_t now = pcTimerCount();
-        if (now >= compare_value) {
-            // Keep CVAL unchanged: reads continue through negative values.
-            timer_armed = 0;
-            void PPCReportInterrupt(int interrupt);
-            PPCReportInterrupt(0x900);
-        } else {
-            // Calibration rounding, a long interval, or a pending interrupt
-            // from an earlier write must not report the new timer prematurely.
-            scheduleTimer(now);
-        }
+    if (timer_state != TIMER_IDLE && timerExpired()) {
+        // Keep CVAL unchanged: reads continue through negative values.
+        timer_state = TIMER_IDLE;
+        void PPCReportInterrupt(int interrupt);
+        PPCReportInterrupt(0x900);
     }
     writeApic(APIC_EOI, 0);
 }
