@@ -53,7 +53,7 @@ public:
         branch = e.jump(NOT_EQUAL);
         uint8_t* start = tc->save();
         size_t count = e.instructionCount();
-        tc->emitException(0x700);
+        tc->emitException(0x700, PPCTranslatorContext::ProgramCause::PrivilegedInstruction);
         size = tc->tc_CodePtr - start;
         instruction_count = e.instructionCount() - count;
         if (tc->good()) {
@@ -729,7 +729,7 @@ static int trap(PPCTranslatorContext* tc, uint32_t opcode, bool immediate)
     if (!conditions) { tc->advancePC(4); return 1; }
     tc->flushPC();
     if (conditions == 31) {
-        tc->emitException(0x700);
+        tc->emitException(0x700, PPCTranslatorContext::ProgramCause::Trap);
         tc->emitStop();
         return 1;
     }
@@ -749,7 +749,7 @@ static int trap(PPCTranslatorContext* tc, uint32_t opcode, bool immediate)
     uint8_t* code = tc->save();
     size_t start = e.size();
     size_t count = e.instructionCount();
-    tc->emitException(0x700);
+    tc->emitException(0x700, PPCTranslatorContext::ProgramCause::Trap);
     size_t end = e.size();
     size_t instruction_count = e.instructionCount() - count;
     uint8_t* exception = new uint8_t[end - start];

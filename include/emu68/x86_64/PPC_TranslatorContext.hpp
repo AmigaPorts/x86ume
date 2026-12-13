@@ -77,7 +77,13 @@ public:
     void setPCStart(uint32_t* pc) { tc_PPCCodeStart = pc; }
     void flushPC();
     void resetOffsetPC() { tc_pc_rel = 0; }
-    void emitException(uint16_t type);
+    enum class ProgramCause : uint32_t {
+        None = 0,
+        Trap = 0x00020000,
+        PrivilegedInstruction = 0x00040000
+    };
+
+    void emitException(uint16_t type, ProgramCause cause = ProgramCause::None);
     void emitLocalExit(uint32_t insn_fixup);
     void emitUnitExit(bool inner_loop);
     // Termination requests are metadata, never bytes in a native instruction stream.

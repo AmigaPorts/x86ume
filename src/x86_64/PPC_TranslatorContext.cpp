@@ -200,7 +200,7 @@ void PPCTranslatorContext::emitUnitExit(bool inner_loop)
     flushCTX();
 }
 
-void PPCTranslatorContext::emitException(uint16_t type)
+void PPCTranslatorContext::emitException(uint16_t type, ProgramCause cause)
 {
     flushAllFPRs();
     flushAllGPRs();
@@ -208,15 +208,33 @@ void PPCTranslatorContext::emitException(uint16_t type)
 
     Register tmp = gpr.allocGPR();
     if (tmp == NO_REGISTER) { return; }
-    // MSR is copied as stored big-endian bits. Clear only the original PR bit.
-    native().load32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
-    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, SRR1));
-    native().arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR));
-    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
-    native().mov32(tmp, NATIVE_PC);
-    native().swap32(tmp);
-    native().store32(tmp, NATIVE_CTX, offsetof(PPCState, SRR0));
-    native().mov32(NATIVE_PC, 0xfff00000u | type);
+    auto& e = native();
+    e.mov32(tmp, NATIVE_PC);
+    e.swap32(tmp);
+    e.store32(tmp, NATIVE_CTX, offsetof(PPCState, SRR0));
+
+    // The program handler distinguishes a trap from a privilege violation
+    // using SRR1, even though both enter through vector 0x700.
+    e.load32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
+    e.mov32(NATIVE_PC, tmp);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, NATIVE_PC, __builtin_bswap32(0x87c0ffffu));
+    if (cause != ProgramCause::None) {
+        e.arithmeticImmediate(Arithmetic::OR, Width::LONG, NATIVE_PC, __builtin_bswap32(uint32_t(cause)));
+    }
+    e.store32(NATIVE_PC, NATIVE_CTX, offsetof(PPCState, SRR1));
+
+    // Exception entry uses real addressing and copies ILE into LE.
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, __builtin_bswap32(MSR_ILE | MSR_ME | MSR_IP));
+    e.testImmediate(Width::LONG, tmp, __builtin_bswap32(MSR_ILE));
+    Fixup big_endian = e.jump(EQUAL);
+    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, tmp, __builtin_bswap32(MSR_LE));
+    e.bind(big_endian, e.size());
+    e.store32(tmp, NATIVE_CTX, offsetof(PPCState, MSR));
+
+    e.testImmediate(Width::LONG, tmp, __builtin_bswap32(MSR_IP));
+    e.mov32(NATIVE_PC, type);
+    e.mov32(tmp, 0xfff00000u | type);
+    e.conditionalMove(Width::LONG, NATIVE_PC, tmp, NOT_EQUAL);
     gpr.freeGPR(tmp);
     emitInsnCount(tc_InsnCount);
     native().ret();
