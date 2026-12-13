@@ -124,7 +124,8 @@ static int storeIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width, 
     unsigned rs = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     unsigned rb = (opcode >> 11) & 31;
-    if ((opcode & 1) || (update && (ra == 0 || ra == rs))) { return -1; }
+    // Unlike loads, update stores may store the old base before replacing it.
+    if ((opcode & 1) || (update && ra == 0)) { return -1; }
     Register source = nativeRegister(tc->mapGPRForRead(rs));
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
