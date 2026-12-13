@@ -217,10 +217,11 @@ int SYSDecodeMemoryAccess(const uint8_t* code, size_t code_size,
             result.size = result.reg_size = opcode & 1 ? width : 1;
             result.locked = 1;
             lock_allowed = 1;
-        } else if (opcode <= 0x39 && (opcode & 6) == 0) {
+        } else if (opcode <= 0x3b && !(opcode & 4)) {
             result.operation = CPU_MEMORY_ADD + (opcode >> 3);
             result.size = result.reg_size = opcode & 1 ? width : 1;
-            lock_allowed = result.operation != CPU_MEMORY_CMP;
+            result.memory_source = !!(opcode & 2);
+            lock_allowed = !result.memory_source && result.operation != CPU_MEMORY_CMP;
         } else if (opcode == 0xff) {
             if (operand16) { return 0; }
             result.size = 8;
@@ -538,19 +539,27 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
             device_value |= (uint64_t)((const uint8_t*)access->address)[i] << (8 * i);
         }
         address = (uintptr_t)&device_value;
-    }
-    if (absent) {
+    } else if (access->memory_source) {
+        if (!SYSReadValFromAddr(&device_value, NULL, access->size, access->address)) { return 0; }
+    } else if (absent && !config) {
         // Replay the native operation on the bus read, then forward the write.
         if (!pcReadAmigaAbsent(&device_value, NULL, access->address, access->size)) { return 0; }
         address = (uintptr_t)&device_value;
-    }
-    if (io || config) {
+    } else if (io || config) {
         // Replay an ordinary guest read/modify/write as one device read and
         // one device write. A local copy cannot implement a locked operation.
         if (access->locked || access->operation < CPU_MEMORY_ADD ||
             (access->operation > CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
              access->operation != CPU_MEMORY_NOT && access->operation != CPU_MEMORY_NEG) ||
             !SYSReadValFromAddr(&device_value, NULL, access->size, access->address)) { return 0; }
+        address = (uintptr_t)&device_value;
+    }
+    if (access->memory_source) {
+        // The bus supplies only the right operand. Replay against the saved
+        // register so that subtraction, comparison and carry keep their order.
+        uint64_t reg = source;
+        source = device_value;
+        device_value = reg;
         address = (uintptr_t)&device_value;
     }
     switch (access->operation) {
@@ -606,7 +615,11 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
         default:
             return 0;
     }
-    if ((absent || io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
+    if (access->memory_source) {
+        if (access->operation != CPU_MEMORY_CMP) {
+            putPartialRegister(device_value, access->reg, access->size, access->reg_shift, ctx);
+        }
+    } else if ((absent || io || config) && access->operation != CPU_MEMORY_CMP && access->operation != CPU_MEMORY_TEST &&
         (access->operation != CPU_MEMORY_COMPARE_EXCHANGE || (flags & 0x40)) &&
         !SYSWriteValToAddr(device_value, 0, access->size, access->address)) { return 0; }
     if (access->operation != CPU_MEMORY_NOT) {
@@ -675,7 +688,7 @@ int SYSPageFaultReadHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, 
 int SYSPageFaultWriteHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, size_t code_size)
 {
     struct CpuMemoryAccess access;
-    if (!decodeDataFault(ctx, code, code_size, &access, 1)) {
+    if (!decodeDataFault(ctx, code, code_size, &access, 1) || access.memory_source) {
         return 0;
     }
     if (access.operation == CPU_MEMORY_STORE) {
@@ -737,7 +750,7 @@ void SYSHandler(uint32_t vector, struct CpuExceptionFrame* ctx)
                 access.address == 0xdeadbeef && access.size == 1;
             // An unlocked read/modify/write can fault during its read.
             // Replay still requires writable physical memory for the full operand.
-            int modifies = write || (access.operation >= CPU_MEMORY_ADD &&
+            int modifies = write || (!access.memory_source && access.operation >= CPU_MEMORY_ADD &&
                 access.operation <= CPU_MEMORY_NEG && access.operation != CPU_MEMORY_CMP &&
                 access.operation != CPU_MEMORY_TEST);
             if (physical_fallback && modifies && !pcIsPeripheralAccess(access.address, access.size) && !console) {

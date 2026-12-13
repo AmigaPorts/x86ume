@@ -73,6 +73,7 @@ struct CpuMemoryAccess {
     uint8_t sign_extend;
     uint8_t byte_swap;
     uint8_t locked;
+    uint8_t memory_source;  // Arithmetic with the register as the left operand.
 };
 
 // Decode the explicit memory operands used by the emitter, plus immediate and
