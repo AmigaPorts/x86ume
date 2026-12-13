@@ -743,8 +743,10 @@ int mmuStoreConditional(uintptr_t address, uint32_t value)
 int mmuReservationFault(uintptr_t address, int write)
 {
     uintptr_t flags = lockReservation();
-    uintptr_t physical = reservationPhysical(address);
-    if (write && reservation_valid && (physical >> 12) == (reservation_word >> 12)) { clearReservation(); }
+    if (write && reservation_valid) {
+        uintptr_t physical = reservationPhysical(address);
+        if ((physical >> 12) == (reservation_word >> 12)) { clearReservation(); }
+    }
     // Another CPU may already have cleared protection before this fault took
     // the lock. Retry only if the original mapping is now writable.
     int retry = mmuAccessibleSize(address, 1, write) == 1;

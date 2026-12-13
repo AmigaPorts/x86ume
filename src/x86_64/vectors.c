@@ -636,39 +636,35 @@ static int handleMemoryArithmetic(struct CpuExceptionFrame* ctx, const struct Cp
 #undef MEMORY_EXCHANGE
 #undef MEMORY_COMPARE_EXCHANGE
 
-int SYSPageFaultReadHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, size_t code_size)
+static int handlePageRead(struct CpuExceptionFrame* ctx, const struct CpuMemoryAccess* access)
 {
-    struct CpuMemoryAccess access;
-    if (!decodeDataFault(ctx, code, code_size, &access, 0)) {
-        return 0;
-    }
-    if (access.operation == CPU_MEMORY_LOAD) {
+    if (access->operation == CPU_MEMORY_LOAD) {
         uint64_t value;
-        if (!SYSReadValFromAddr(&value, NULL, access.size, access.address)) {
+        if (!SYSReadValFromAddr(&value, NULL, access->size, access->address)) {
             return 0;
         }
-        if (access.byte_swap) {
-            value = access.size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
+        if (access->byte_swap) {
+            value = access->size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
         }
-        if (access.sign_extend) {
-            uint64_t sign = UINT64_C(1) << (8 * access.size - 1);
+        if (access->sign_extend) {
+            uint64_t sign = UINT64_C(1) << (8 * access->size - 1);
             value = (value ^ sign) - sign;
         }
-        putPartialRegister(value, access.reg, access.reg_size, access.reg_shift, ctx);
-    } else if (access.operation == CPU_MEMORY_LOAD_VECTOR && ctx->fp) {
+        putPartialRegister(value, access->reg, access->reg_size, access->reg_shift, ctx);
+    } else if (access->operation == CPU_MEMORY_LOAD_VECTOR && ctx->fp) {
         union {
             uint64_t words[4];
             uint8_t bytes[32];
         } value = {0};
-        if (!SYSReadValFromAddr(&value.words[0], &value.words[1], access.size, access.address)) {
+        if (!SYSReadValFromAddr(&value.words[0], &value.words[1], access->size, access->address)) {
             return 0;
         }
-        SYSPutValueToVector(value.bytes, access.reg, ctx);
-    } else if (access.operation >= CPU_MEMORY_ADD && access.operation <= CPU_MEMORY_NEG) {
-        if (!handleMemoryArithmetic(ctx, &access)) { return 0; }
-    } else if (access.operation == CPU_MEMORY_LOAD_MXCSR && ctx->fp) {
+        SYSPutValueToVector(value.bytes, access->reg, ctx);
+    } else if (access->operation >= CPU_MEMORY_ADD && access->operation <= CPU_MEMORY_NEG) {
+        if (!handleMemoryArithmetic(ctx, access)) { return 0; }
+    } else if (access->operation == CPU_MEMORY_LOAD_MXCSR && ctx->fp) {
         uint64_t value;
-        if (!SYSReadValFromAddr(&value, NULL, 4, access.address)) { return 0; }
+        if (!SYSReadValFromAddr(&value, NULL, 4, access->address)) { return 0; }
         uint32_t mask = 0;
         for (unsigned i = 0; i < 4; ++i) { mask |= (uint32_t)ctx->fp->data[28 + i] << (8 * i); }
         if (!mask) { mask = 0xffbf; }
@@ -681,47 +677,62 @@ int SYSPageFaultReadHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, 
     } else {
         return 0;
     }
-    ctx->rip += access.length;
+    ctx->rip += access->length;
+    return 1;
+}
+
+int SYSPageFaultReadHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, size_t code_size)
+{
+    struct CpuMemoryAccess access;
+    if (!decodeDataFault(ctx, code, code_size, &access, 0)) {
+        return 0;
+    }
+    return handlePageRead(ctx, &access);
+}
+
+static int handlePageWrite(struct CpuExceptionFrame* ctx, const struct CpuMemoryAccess* access)
+{
+    if (access->memory_source) { return 0; }
+    if (access->operation == CPU_MEMORY_STORE) {
+        uint64_t value = access->reg == 0xff ? access->immediate :
+            SYSGetValueFromReg(access->reg, ctx) >> access->reg_shift;
+        if (access->byte_swap) {
+            value = access->size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
+        }
+        if (!SYSWriteValToAddr(value, 0, access->size, access->address)) {
+            return 0;
+        }
+    } else if (access->operation == CPU_MEMORY_STORE_VECTOR && ctx->fp) {
+        union {
+            uint64_t words[4];
+            uint8_t bytes[32];
+        } value;
+        SYSGetValueFromVector(access->reg, value.bytes, ctx);
+        if (!SYSWriteValToAddr(value.words[0], value.words[1], access->size, access->address)) {
+            return 0;
+        }
+    } else if (access->operation == CPU_MEMORY_STORE_MXCSR && ctx->fp) {
+        uint32_t value = 0;
+        for (unsigned i = 0; i < 4; ++i) { value |= (uint32_t)ctx->fp->data[24 + i] << (8 * i); }
+        if (!SYSWriteValToAddr(value, 0, 4, access->address)) { return 0; }
+    } else if ((access->operation >= CPU_MEMORY_ADD && access->operation <= CPU_MEMORY_XOR) ||
+        access->operation == CPU_MEMORY_EXCHANGE || access->operation == CPU_MEMORY_COMPARE_EXCHANGE ||
+        access->operation == CPU_MEMORY_NOT || access->operation == CPU_MEMORY_NEG) {
+        if (!handleMemoryArithmetic(ctx, access)) { return 0; }
+    } else {
+        return 0;
+    }
+    ctx->rip += access->length;
     return 1;
 }
 
 int SYSPageFaultWriteHandler(struct CpuExceptionFrame* ctx, const uint8_t* code, size_t code_size)
 {
     struct CpuMemoryAccess access;
-    if (!decodeDataFault(ctx, code, code_size, &access, 1) || access.memory_source) {
+    if (!decodeDataFault(ctx, code, code_size, &access, 1)) {
         return 0;
     }
-    if (access.operation == CPU_MEMORY_STORE) {
-        uint64_t value = access.reg == 0xff ? access.immediate :
-            SYSGetValueFromReg(access.reg, ctx) >> access.reg_shift;
-        if (access.byte_swap) {
-            value = access.size == 2 ? __builtin_bswap16(value) : __builtin_bswap32(value);
-        }
-        if (!SYSWriteValToAddr(value, 0, access.size, access.address)) {
-            return 0;
-        }
-    } else if (access.operation == CPU_MEMORY_STORE_VECTOR && ctx->fp) {
-        union {
-            uint64_t words[4];
-            uint8_t bytes[32];
-        } value;
-        SYSGetValueFromVector(access.reg, value.bytes, ctx);
-        if (!SYSWriteValToAddr(value.words[0], value.words[1], access.size, access.address)) {
-            return 0;
-        }
-    } else if (access.operation == CPU_MEMORY_STORE_MXCSR && ctx->fp) {
-        uint32_t value = 0;
-        for (unsigned i = 0; i < 4; ++i) { value |= (uint32_t)ctx->fp->data[24 + i] << (8 * i); }
-        if (!SYSWriteValToAddr(value, 0, 4, access.address)) { return 0; }
-    } else if ((access.operation >= CPU_MEMORY_ADD && access.operation <= CPU_MEMORY_XOR) ||
-        access.operation == CPU_MEMORY_EXCHANGE || access.operation == CPU_MEMORY_COMPARE_EXCHANGE ||
-        access.operation == CPU_MEMORY_NOT || access.operation == CPU_MEMORY_NEG) {
-        if (!handleMemoryArithmetic(ctx, &access)) { return 0; }
-    } else {
-        return 0;
-    }
-    ctx->rip += access.length;
-    return 1;
+    return handlePageWrite(ctx, &access);
 }
 
 static unsigned exceptionCpu(void)
@@ -764,8 +775,7 @@ void SYSHandler(uint32_t vector, struct CpuExceptionFrame* ctx)
                 pcIsAmigaAbsentAccess(access.address, access.size) ||
                 pcIsPeripheralAccess(access.address, access.size) || console ||
                 (physical_fallback && mmuAccessibleSize(direct, access.size, modifies) == access.size)) {
-                int handled = write ? SYSPageFaultWriteHandler(ctx, code, readable) :
-                    SYSPageFaultReadHandler(ctx, code, readable);
+                int handled = write ? handlePageWrite(ctx, &access) : handlePageRead(ctx, &access);
                 if (handled) { return; }
             }
         }
