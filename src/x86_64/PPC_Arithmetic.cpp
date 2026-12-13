@@ -326,6 +326,10 @@ static int divideRegister(PPCTranslatorContext* tc, uint32_t opcode, bool is_sig
     if (is_signed) {
         e.bind(negative, e.size());
         e.negate(Width::LONG, quotient);
+        if (opcode & 0x400) {
+            // NEG overflows only for INT_MIN. The divisor test cleared ov.
+            e.set8(nativeRegister(overflow), OVERFLOW);
+        }
         negated = e.jump();
     }
     e.bind(zero, e.size());
@@ -336,12 +340,11 @@ static int divideRegister(PPCTranslatorContext* tc, uint32_t opcode, bool is_sig
     tc->freeARMRegister(quotient);
     tc->freeARMRegister(remainder);
     if (opcode & 0x400) {
-        // As in the original handlers, only division by zero sets OV.
-        // OE always sets SO; INT_MIN/-1 leaves OV clear.
+        // Replace OV and set sticky SO only on overflow.
         Register xer = nativeRegister(tc->mapGPRForReadAndWrite(XERn));
         Register ov = nativeRegister(overflow);
+        e.negate(Width::LONG, ov);
         e.shiftLeft32(ov, 30);
-        e.arithmeticImmediate(Arithmetic::OR, Width::LONG, ov, 0x80000000u);
         e.arithmeticImmediate(Arithmetic::AND, Width::LONG, xer, ~0x40000000u);
         e.arithmetic(Arithmetic::OR, Width::LONG, xer, ov);
     }

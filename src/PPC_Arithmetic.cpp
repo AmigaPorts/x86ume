@@ -20,15 +20,15 @@
 
 namespace Emu68::PPC::Emit {
 
-/* OE forms: OV from the A64 V flag, SO is sticky */
-static void setOV(PPCTranslatorContext* tc, uint8_t reg_xer)
+/* OE forms: OV from the selected condition, SO is sticky */
+static void setOV(PPCTranslatorContext* tc, uint8_t reg_xer, uint8_t condition = A64_CC_VS)
 {
     GPR tmp = GPR::allocate();
 
     tc->emit({
         bic_immed(reg_xer, reg_xer, 1, 2),          // OV = 0
         orr_immed(tmp, reg_xer, 2, 2),              // OV and SO
-        csel(reg_xer, tmp, reg_xer, A64_CC_VS)
+        csel(reg_xer, tmp, reg_xer, condition)
     });
 }
 
@@ -1303,15 +1303,10 @@ int divwux(PPCTranslatorContext* tc, uint32_t opcode)
     GPR reg_rd = tc->mapGPRForWrite(rd);
 
     if (oe) {
-        GPR tmp = GPR::allocate();
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
-        tc->emit({
-            cmp_immed(reg_rb, 0),
-            orr_immed(reg_xer, reg_xer, 2, 2),
-            bic_immed(tmp, reg_xer, 1, 2),
-            csel(reg_xer, reg_xer, tmp, A64_CC_EQ)
-        });
+        tc->emit(cmp_immed(reg_rb, 0));
+        setOV(tc, reg_xer, A64_CC_EQ);
     }
 
     tc->emit(udiv(reg_rd, reg_ra, reg_rb));
@@ -1340,17 +1335,16 @@ int divwx(PPCTranslatorContext* tc, uint32_t opcode)
     GPR reg_rd = tc->mapGPRForWrite(rd);
 
     if (oe) {
-        GPR tmp = GPR::allocate();
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
-        // TODO: set XER OV if 0x80000000 / -1 is attempted
-
+        // Only INT_MIN overflows when negated for division by -1.
+        // Set Z for that case or a zero divisor before overwriting either input.
         tc->emit({
-            cmp_immed(reg_rb, 0),
-            orr_immed(reg_xer, reg_xer, 2, 2),
-            bic_immed(tmp, reg_xer, 1, 2),
-            csel(reg_xer, reg_xer, tmp, A64_CC_EQ)
+            cmn_immed(reg_rb, 1),
+            ccmp_reg(31, reg_ra, 0, A64_CC_EQ),
+            ccmp_reg(reg_rb, 31, 4, A64_CC_VC)
         });
+        setOV(tc, reg_xer, A64_CC_EQ);
     }
 
     tc->emit(sdiv(reg_rd, reg_ra, reg_rb));

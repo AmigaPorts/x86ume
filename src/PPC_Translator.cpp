@@ -1492,6 +1492,8 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b1011101000: return Emit::subfmex(tc, opcode);
         case 0b1011101010: return Emit::addmex(tc, opcode);
         case 0b1100001010: return Emit::addx(tc, opcode);
+        case 0b1111001011: return Emit::divwux(tc, opcode);
+        case 0b1111101011: return Emit::divwx(tc, opcode);
 
         /* FPU part */
         case 0b1000010111: return Emit::lfsx(tc, opcode);      // FPU
