@@ -150,10 +150,39 @@ int mftb(PPCTranslatorContext* tc, uint32_t opcode)
     unsigned tbr = specialRegister(opcode);
     if (tbr != 268 && tbr != 269) { return -1; }
     Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
+    auto& e = tc->native();
     GPR counter = GPR::allocate();
-    readTimeBase(tc, nativeRegister(counter), dest);
-    if (tbr == 269) { tc->native().shift(Shift::SHR, Width::QUAD, dest, 32); }
-    else { tc->native().mov32(dest, dest); }
+    Register address = nativeRegister(counter);
+    e.mov64(address, pcTimerCounterAddress());
+
+    if (tbr == 268) {
+        // TBL is a modulo-32-bit sum. The upper counter word cannot affect it.
+        e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset) + 4);
+        e.swap32(dest);
+        e.load32(address, address);
+        e.add32(dest, address);
+    } else {
+        GPR offset = GPR::allocate();
+        GPR sample = GPR::allocate();
+        Register origin = nativeRegister(offset);
+        Register low = nativeRegister(sample);
+        e.load64(origin, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+        e.swap64(origin);
+
+        // TBU needs a coherent pair only when the programmed offset can
+        // carry into it. Retry a split HPET read across low-word rollover.
+        size_t retry = e.size();
+        e.load32(dest, address, 4);
+        e.test(Width::LONG, origin, origin);
+        Fixup no_carry = e.jump(EQUAL);
+        e.load32(low, address);
+        e.arithmeticMemory(Arithmetic::CMP, Width::LONG, Address(address, 4), dest, false);
+        e.bind(e.jump(NOT_EQUAL), retry);
+        e.arithmetic(Arithmetic::ADD, Width::QUAD, origin, low);
+        e.bind(no_carry, e.size());
+        e.shift(Shift::SHR, Width::QUAD, origin, 32);
+        e.add32(dest, origin);
+    }
     tc->advancePC(4);
     return 1;
 }
