@@ -25,6 +25,7 @@
 #include "DuffCopy.h"
 #include "config.h"
 #include "support.h"
+#include <emu68/ppc/PPCFirmware.hpp>
 #include "tlsf.h"
 #include "spinlock.h"
 #include "doorbell.h"
@@ -2160,8 +2161,7 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
     {
         uint32_t crc = 0;
 
-        /* Quick path - ROM is always valid as long as we don't use any fancy remapping, at least on Amiga */
-        if (unit->ptu_PPCAddress >= 0xfff00000 && unit->ptu_PPCAddress < 0xffff0000) {
+        if (isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
             /* Update EPOCH of the unit */
             unit->ptu_Epoch = GET_EPOCH();
 

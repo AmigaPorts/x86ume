@@ -16,6 +16,7 @@
 #include "PPC.h"
 #include "config.h"
 #include "support.h"
+#include <emu68/ppc/PPCFirmware.hpp>
 #include "tlsf.h"
 #include "cache.h"
 #include "disasm.h"
@@ -703,7 +704,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
 PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
 {
     if (!unit) { return nullptr; }
-    if (unit->ptu_PPCAddress < 0xfff00000 || unit->ptu_PPCAddress >= 0xffff0000) {
+    if (!isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
         uint32_t fingerprint = instructionFingerprint(unit->ptu_PPCAddress);
         uint32_t crc = 0;
         if (fingerprint == unit->ptu_Fingerprint) {
