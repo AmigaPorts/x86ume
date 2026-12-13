@@ -512,7 +512,6 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     ExitBlockList exits(*this, tlsf);
     uint32_t* last_rev_jump = reinterpret_cast<uint32_t*>(uintptr_t(UINT32_MAX));
     int max_rev_jumps = 0;
-    bool inner_loop = false;
     unsigned inner_loop_length = 0;
     int inner_loop_limit = 0;
 
@@ -555,7 +554,6 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
             }
         }
         if (!stop_translation && guest == getPC()) {
-            inner_loop = true;
             if (!inner_loop_length) {
                 inner_loop_length = tc_InsnCount;
                 int capacity = depth / tc_InsnCount;
@@ -573,6 +571,9 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
         if (print_disasm) { disasm_close(); }
         return false;
     }
+    // Unrolling can stop at a different branch after passing the entry PC.
+    // Only repeat the native block if the final guest PC is its entry.
+    const bool inner_loop = inner_loop_length && !stop_translation && getPC() == guest;
     if (inner_loop && tc_InsnCount == 1 && BE32(getPC()[0]) == 0x48000000) {
         kprintf("[PPC] Replacing x86_64 NOP for the endless PPC loop\n");
         // BX to itself emitted one trailing NOP. Poll INT64 with PAUSE between
