@@ -457,6 +457,25 @@ uint32_t EMIT_MOVEtoSR(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+// Back off only after an empty IRR scan. Each APIC access can cause a VM
+// exit. Keep the first retries short and bound the delay for a late IRQ.
+static void retryMaskedStop(Emitter& e, Register delay, size_t retry)
+{
+    constexpr unsigned max_pauses = 256;
+    e.mov32(RAX, delay);
+    size_t wait = e.size();
+    e.pause();
+    e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, RAX, 1);
+    auto more = e.jump(NOT_EQUAL);
+    e.bind(more, wait);
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, delay, max_pauses);
+    auto capped = e.jump(ABOVE_EQUAL);
+    e.bind(capped, retry);
+    e.arithmetic(Arithmetic::ADD, Width::LONG, delay, delay);
+    auto repeat = e.jump();
+    e.bind(repeat, retry);
+}
+
 // STOP at IPL 6/7 must resume on a pending IRQ without delivering it. HLT
 // cannot do that with IF clear. Inspect the initialized local APIC's IRR while
 // keeping IF clear; leave the request pending for the ordinary execution loop.
@@ -471,6 +490,7 @@ static void waitForMaskedInterrupt(M68kTranslatorContext& tc)
     e.testImmediate(Width::LONG, RAX, 1u << 10);
     auto x2apic = e.jump(NOT_EQUAL);
     e.mov64(R11, X86_APIC_VIRT_BASE + 0x200);
+    e.mov32(RDX, 1);
     size_t retry = e.size();
     e.mov32(RCX, 0x70);
     size_t scan = e.size();
@@ -480,11 +500,11 @@ static void waitForMaskedInterrupt(M68kTranslatorContext& tc)
     e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, RCX, 16);
     auto next = e.jump(NOT_SIGN);
     e.bind(next, scan);
-    e.pause();
-    auto repeat = e.jump();
-    e.bind(repeat, retry);
+    retryMaskedStop(e, RDX, retry);
 
     e.bind(x2apic, e.size());
+    // RDMSR overwrites EDX:EAX, but this path needs no MMIO base.
+    e.mov32(R11, 1);
     retry = e.size();
     e.mov32(RCX, 0x827);
     scan = e.size();
@@ -495,9 +515,7 @@ static void waitForMaskedInterrupt(M68kTranslatorContext& tc)
     e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, RCX, 0x820);
     next = e.jump(ABOVE_EQUAL);
     e.bind(next, scan);
-    e.pause();
-    repeat = e.jump();
-    e.bind(repeat, retry);
+    retryMaskedStop(e, R11, retry);
     e.bind(pending, e.size());
     e.bind(pending_x2, e.size());
     EMIT_RestoreRegFrame(&tc, mask);
