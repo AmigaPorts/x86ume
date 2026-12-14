@@ -18,6 +18,7 @@ static uintptr_t hpet_base;
 static uint32_t counter_period;
 static uint32_t counter_frequency;
 static uint64_t counter_start;
+static uint32_t counter_high;
 
 const char* pcTimerInit(const struct PcAcpiHpet* hpet, uintptr_t mapped_base)
 {
@@ -67,6 +68,7 @@ const char* pcTimerInit(const struct PcAcpiHpet* hpet, uintptr_t mapped_base)
     counter_period = period;
     counter_frequency = frequency;
     hpet_base = mapped_base;
+    counter_high = rd32le(hpet_base + HPET_COUNTER + 4);
     counter_start = pcTimerCount();
     return NULL;
 }
@@ -78,15 +80,21 @@ uintptr_t pcTimerCounterAddress(void)
 
 uint64_t pcTimerCount(void)
 {
-    uint32_t high, low, next_high;
-    // Even a native 64-bit MMIO load may be split by the chipset. The HPET
-    // specification requires checking the high half across a possible rollover.
-    do {
-        high = rd32le(hpet_base + HPET_COUNTER + 4);
-        low = rd32le(hpet_base + HPET_COUNTER);
-        next_high = rd32le(hpet_base + HPET_COUNTER + 4);
-    } while (high != next_high);
-    return ((uint64_t)high << 32) | low;
+    // The free-running counter is never reset. A previous high word can
+    // start the high-low-high check, even if another CPU sampled it.
+    uint32_t high = __atomic_load_n(&counter_high, __ATOMIC_ACQUIRE);
+    for (;;) {
+        uint32_t low = rd32le(hpet_base + HPET_COUNTER);
+        uint32_t next = rd32le(hpet_base + HPET_COUNTER + 4);
+        if (high == next) {
+            return ((uint64_t)high << 32) | low;
+        }
+
+        // A stale observation only costs a retry. Avoid shared writes
+        // between rollovers, including when interrupted during a sample.
+        high = next;
+        __atomic_store_n(&counter_high, high, __ATOMIC_RELEASE);
+    }
 }
 
 uint32_t pcTimerFrequency(void)
