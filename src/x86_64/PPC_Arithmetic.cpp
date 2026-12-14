@@ -397,12 +397,10 @@ static int shiftRegister(PPCTranslatorContext* tc, uint32_t opcode, Shift operat
         e.test(Width::LONG, selected, mask);
         storeShiftCarry(tc, mask);
     }
-    if (operation == Shift::ROL && ra == rs) {
-        // The original rlwnm overwrites rS with -rB before rotating when
-        // rA aliases rS. Preserve that guest-visible result.
-        e.mov32(dest, count);
-        e.negate(Width::LONG, dest);
-    } else if (dest != source) { e.mov32(dest, source); }
+    if (dest != source) {
+        e.mov32(dest, source);
+    }
+
     if (operation == Shift::ROL) {
         e.shiftCl(operation, Width::LONG, dest);
     } else {
