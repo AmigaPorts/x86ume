@@ -423,8 +423,15 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
         if (offset < 0 && spr != 22 && spr != 287 && spr != 1009) { e.invalidate(); return -1; }
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
         if (spr == 22) {
-            callTimer(tc, reinterpret_cast<uintptr_t>(ppcReadDecrementer), dest);
-            e.mov32(dest, dest);
+            // DEC is the low word of CVAL - counter, including after expiry.
+            // Only the addresses are constant across executions of this unit.
+            GPR counter = GPR::allocate();
+            Register ticks = nativeRegister(counter);
+            e.mov64(dest, ppcTimerCompareAddress());
+            e.load32(dest, dest);
+            e.mov64(ticks, pcTimerCounterAddress());
+            e.load32(ticks, ticks);
+            e.sub32(dest, ticks);
         } else if (spr == 287) {
             e.mov32(dest, 0xee680000u | (EMU68_VERSION_MAJOR << 8) | EMU68_VERSION_MINOR);
         } else if (spr == 1009) {
@@ -457,8 +464,8 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
                 }
                 e.shift(Shift::SHR, Width::QUAD, dest, 32);
             } else if (spr == 904) {
-                callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerFrequency), dest);
-                e.mov32(dest, dest);
+                // HPET frequency is fixed before the PPC CPU starts.
+                e.mov32(dest, pcTimerFrequency());
             } else {
                 // Same native counter exposed by M68k MOVEC: TSC ticks, not
                 // retired instructions or frequency-independent core cycles.

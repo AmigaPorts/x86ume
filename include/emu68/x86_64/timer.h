@@ -24,6 +24,9 @@ const char* ppcTimerInit(unsigned vector);
 void ppcWriteDecrementer(uint32_t value);
 uint32_t ppcReadDecrementer(void);
 
+// Stable address for translated reads of the PPC CPU's live compare value.
+uintptr_t ppcTimerCompareAddress(void);
+
 // IDT interrupt-gate entry. Preserves GPRs, flags and x87/SSE/AVX state, masks
 // an expired timer and calls the original PPCReportInterrupt(0x900) interface.
 void ppcTimerInterrupt(void);

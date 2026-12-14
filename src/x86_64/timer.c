@@ -130,6 +130,11 @@ void ppcWriteDecrementer(uint32_t value)
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
 }
 
+uintptr_t ppcTimerCompareAddress(void)
+{
+    return (uintptr_t)&compare_value;
+}
+
 uint32_t ppcReadDecrementer(void)
 {
     // TVAL is the low 32 bits of the difference, even across a rollover.
