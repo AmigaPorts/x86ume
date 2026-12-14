@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: MPL-2.0
+/dts-v1/;
+
+/ {
+    #address-cells = <2>;
+    #size-cells = <2>;
+
+    emu68 {
+        // Same theme as the Raspberry Pi logo overlay with color=black.
+        logo-color = <1>;
+    };
+};

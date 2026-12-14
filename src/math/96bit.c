@@ -1,13 +1,12 @@
 #include <stdint.h>
-
-#define unlikely(x)    __builtin_expect(!!(x), 0)
+#include "support.h"
 
 uint64_t Load96bit(uintptr_t __ignore, uintptr_t base)
 {
     (void)__ignore;
     
-    uint16_t exp = *(uint16_t *)base;
-    uint64_t mant = *(uint64_t *)(base + 4);
+    uint16_t exp = BE16(*(uint16_t *)base);
+    uint64_t mant = BE64(*(uint64_t *)(base + 4));
     uint64_t ret;
 
     /* Load zero, positive or negative */
@@ -49,7 +48,7 @@ void Store96bit(uint64_t value, uintptr_t base)
     /* Store zero, positive or negative */
     if (unlikely((value & 0x7fffffffffffffffULL) == 0))
     {
-        *(uint64_t *)base = value;
+        *(uint64_t *)base = BE64(value);
         *(uint32_t *)(base + 8) = 0;
         return;
     }
@@ -57,7 +56,7 @@ void Store96bit(uint64_t value, uintptr_t base)
     /* Store plus/minus infinity */
     if (unlikely((value & 0x7fffffffffffffffULL) == 0x7ff0000000000000ULL))
     {
-        *(uint64_t *)base = value | 0x000f000000000000ULL;
+        *(uint64_t *)base = BE64(value | 0x000f000000000000ULL);
         *(uint32_t *)(base + 8) = 0;
         return;
     }
@@ -65,7 +64,7 @@ void Store96bit(uint64_t value, uintptr_t base)
     /* Store NaN */
     if (unlikely((value & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL && (value & 0x000fffffffffffff) != 0))
     {
-        *(uint32_t *)base = ((value >> 32) | 0x000f0000ULL) & 0xffff0000;
+        *(uint32_t *)base = BE32(((value >> 32) | 0x000f0000ULL) & 0xffff0000);
         *(uint64_t *)(base + 4) = 0xffffffffffffffffULL;
         return;
     }
@@ -73,6 +72,6 @@ void Store96bit(uint64_t value, uintptr_t base)
     exp |= (((value >> 52) & 0x7ff) - 0x3ff + 0x3fff) << 16;
     mant |= (value & 0x000fffffffffffffULL) << 11;
 
-    *(uint32_t *)base = exp;
-    *(uint64_t *)(base + 4) = mant;
+    *(uint32_t *)base = BE32(exp);
+    *(uint64_t *)(base + 4) = BE64(mant);
 }

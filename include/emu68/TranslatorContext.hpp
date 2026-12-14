@@ -9,6 +9,10 @@
 
 #pragma once
 
+#if defined(__x86_64__)
+#include "emu68/x86_64/translator_context.hpp"
+#else
+
 #include <cstdint>
 #include <concepts>
 #include <iterator>
@@ -127,3 +131,4 @@ struct TranslatorContext {
 };
 
 } // namespace Emu68
+#endif

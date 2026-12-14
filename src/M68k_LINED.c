@@ -13,6 +13,7 @@
 #include "cache.h"
 #include "globals.h"
 
+#if defined(__aarch64__)
 /* Line9 is one large ADDX/ADD/ADDA */
 
 static uint32_t EMIT_ADD    (struct TranslatorContext *ctx, uint16_t opcode) __attribute__((alias("EMIT_ADD_reg")));
@@ -664,6 +665,8 @@ static uint32_t EMIT_ADDX_mem(struct TranslatorContext *ctx, uint16_t opcode)
     return 1;
 }
 
+#endif
+
 static struct OpcodeDef InsnTable[4096] = {
     [0000 ... 0007] = { EMIT_ADD_reg, NULL, 0, SR_CCR, 1, 0, 1 },        //Dn Destination, Byte
     [0020 ... 0047] = { EMIT_ADD_mem, NULL, 0, SR_CCR, 1, 0, 1 },
@@ -704,6 +707,9 @@ uint32_t EMIT_lineD(struct TranslatorContext *ctx)
     }
     else
     {
+#if defined(__x86_64__)
+        EMIT_NotImplemented(ctx, opcode);
+#else
         EMIT_FlushPC(ctx);
 
         if (globals.debug_not_implemented)
@@ -719,10 +725,12 @@ uint32_t EMIT_lineD(struct TranslatorContext *ctx)
         }
         EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0);
         EMIT(ctx, INSN_TO_LE(0xffffffff));
+#endif
     }
 
     return 1;
 }
+
 
 uint32_t GetSR_LineD(uint16_t opcode)
 {

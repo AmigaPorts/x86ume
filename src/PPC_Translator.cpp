@@ -25,6 +25,7 @@
 #include "DuffCopy.h"
 #include "config.h"
 #include "support.h"
+#include <emu68/ppc/PPCFirmware.hpp>
 #include "tlsf.h"
 #include "spinlock.h"
 #include "doorbell.h"
@@ -35,8 +36,10 @@
 
 namespace Emu68::PPC {
 
+#if defined(__aarch64__)
 register uint32_t PC __asm__("w18");
 register void (*ARMCode)() __asm__("x12");
+#endif
 
 #define jit_tlsf DO_NOT_USE_jit_tlsf
 
@@ -58,6 +61,8 @@ uint32_t debug_range_min = 0x00000000;
 uint32_t debug_range_max = 0xffffffff;
 
 namespace Emit {
+
+#if defined(__aarch64__)
 
 void setCRnLogic(PPCTranslatorContext *tc, uint8_t cr)
 {
@@ -234,10 +239,15 @@ void setCRnSigned(PPCTranslatorContext *tc, uint8_t cr)
     });
 }
 
+#endif
+
 } // namespace Emit
 
 static __used__ int EMIT_bx(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::bx(tc, opcode);
+#else
     int32_t offset = opcode & 0x03fffffc;
     int update_lr = !!(opcode & 1);
     int is_absolute = !!(opcode & 2);
@@ -302,10 +312,14 @@ static __used__ int EMIT_bx(PPCTranslatorContext *tc, uint32_t opcode)
     if (distance == 0) tc->emit({ nop(), INSN_TO_LE(MARKER_BREAK) });
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::bcx(tc, opcode);
+#else
     int32_t offset = opcode & 0x0000fffc;
     uint32_t branch_target;
     int is_absolute = !!(opcode & 2);
@@ -494,10 +508,14 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
     }
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_mcrf(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::mcrf(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 0x63F801) return -1;
 
@@ -515,10 +533,14 @@ static __used__ int EMIT_mcrf(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crandc(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crandc(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -538,10 +560,14 @@ static __used__ int EMIT_crandc(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_creqv(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::creqv(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -569,10 +595,14 @@ static __used__ int EMIT_creqv(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crand(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crand(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -600,10 +630,14 @@ static __used__ int EMIT_crand(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crnand(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crnand(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -624,10 +658,14 @@ static __used__ int EMIT_crnand(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crnor(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crnor(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -655,10 +693,14 @@ static __used__ int EMIT_crnor(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_cror(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::cror(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -686,10 +728,14 @@ static __used__ int EMIT_cror(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crorc(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crorc(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -716,10 +762,14 @@ static __used__ int EMIT_crorc(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_crxor(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::crxor(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 1) return -1;
 
@@ -746,10 +796,14 @@ static __used__ int EMIT_crxor(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_bclrx(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::bclrx(tc, opcode);
+#else
     /* Stanity check */
     if (opcode & 0x0000f800) return -1;
 
@@ -1028,10 +1082,14 @@ static __used__ int EMIT_bclrx(PPCTranslatorContext *tc, uint32_t opcode)
     }
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_bcctrx(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::bcctrx(tc, opcode);
+#else
     /* Stanity check */
     if (opcode & 0x0000f800) return -1;
 
@@ -1108,10 +1166,14 @@ static __used__ int EMIT_bcctrx(PPCTranslatorContext *tc, uint32_t opcode)
     }
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_mfcr(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::mfcr(tc, opcode);
+#else
     /* Stanity check */
     if (opcode & 0x001ff801) return -1;
 
@@ -1128,10 +1190,14 @@ static __used__ int EMIT_mfcr(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_mcrxr(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::mcrxr(tc, opcode);
+#else
     /* Stanity check */
     if (opcode & 0x007ff801) return -1;
 
@@ -1149,10 +1215,14 @@ static __used__ int EMIT_mcrxr(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_mtcrf(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::mtcrf(tc, opcode);
+#else
     /* Sanity check */
     if (opcode & 0x00100801) return -1;
 
@@ -1169,7 +1239,6 @@ static __used__ int EMIT_mtcrf(PPCTranslatorContext *tc, uint32_t opcode)
     } else {
         GPR tmp = GPR::allocate();
         uint32_t mask32 = 0;
-        uint32_t encoded;
 
         for (int i=0; i < 8; i++) {
             if (mask & (1 << i)) {
@@ -1177,7 +1246,7 @@ static __used__ int EMIT_mtcrf(PPCTranslatorContext *tc, uint32_t opcode)
             }
         }
 
-        encoded = number_to_mask(mask32);
+        uint32_t encoded = number_to_mask(mask32);
 
         if (encoded == 0) {
             GPR imm = GPR::allocate();
@@ -1200,10 +1269,14 @@ static __used__ int EMIT_mtcrf(PPCTranslatorContext *tc, uint32_t opcode)
     tc->advancePC(4);
 
     return 1;
+#endif
 }
 
 static __used__ int EMIT_subfex(PPCTranslatorContext *tc, uint32_t opcode)
 {
+#if defined(__x86_64__)
+    return Emit::subfex(tc, opcode);
+#else
     uint8_t rd = (opcode >> 21) & 31;
     uint8_t ra = (opcode >> 16) & 31;
     uint8_t rb = (opcode >> 11) & 31;
@@ -1225,6 +1298,7 @@ static __used__ int EMIT_subfex(PPCTranslatorContext *tc, uint32_t opcode)
         return 1;
     }
 
+#endif
     return Emit::subfex(tc, opcode);
 }
 
@@ -1354,19 +1428,19 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0010110111: return Emit::stwux(tc, opcode);
         case 0b0011001000: return Emit::subfzex(tc, opcode);
         case 0b0011001010: return Emit::addzex(tc, opcode);
-        //case 0b0011010010: return EMIT_mtsr(tc, opcode);      // OEA, supervisor
+        case 0b0011010010: return Emit::mtsr(tc, opcode);      // OEA, supervisor
         case 0b0011010111: return Emit::stbx(tc, opcode);
         case 0b0011101000: return Emit::subfmex(tc, opcode);
         case 0b0011101010: return Emit::addmex(tc, opcode);
         case 0b0011101011: return Emit::mullwx(tc, opcode);
-        //case 0b0011110010: return EMIT_mtsrin(tc, opcode);    // OEA, supervisor
+        case 0b0011110010: return Emit::mtsrin(tc, opcode);    // OEA, supervisor
         case 0b0011110110: return Emit::dcbtst(tc, opcode);    // VEA
         case 0b0011110111: return Emit::stbux(tc, opcode);
         case 0b0100001010: return Emit::addx(tc, opcode);
         case 0b0100010110: return Emit::dcbt(tc, opcode);      // VEA
         case 0b0100010111: return Emit::lhzx(tc, opcode);
         case 0b0100011100: return Emit::eqvx(tc, opcode);
-        //case 0b0100110010: return EMIT_tlbie(tc, opcode);     // OEA, supervisor, optional
+        case 0b0100110010: return Emit::tlbie(tc, opcode);     // OEA, supervisor, optional
         //case 0b0100110110: return EMIT_eciwx(tc, opcode);     // optional
         case 0b0100110111: return Emit::lhzux(tc, opcode);
         case 0b0100111100: return Emit::xorx(tc, opcode);
@@ -1389,11 +1463,14 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         //case 0b1000010101: return EMIT_lswx(tc, opcode);
         case 0b1000010110: return Emit::lwbrx(tc, opcode);
         case 0b1000011000: return Emit::srwx(tc, opcode);
-        //case 0b1000110110: return EMIT_tlbsync(tc, opcode);   // OEA, supervisor, optional
-        //case 0b1001010011: return EMIT_mfsr(tc, opcode);      // OEA, supervisor
-        //case 0b1001010101: return EMIT_lswi(tc, opcode);
+        case 0b1000110110: return Emit::tlbsync(tc, opcode);   // OEA, supervisor, optional
+        case 0b1001010011: return Emit::mfsr(tc, opcode);      // OEA, supervisor
+#if defined(__x86_64__)
+        case 0b1001010101: return Emit::lswi(tc, opcode);
+        case 0b1011010101: return Emit::stswi(tc, opcode);
+#endif
         case 0b1001010110: return Emit::sync(tc, opcode);
-        //case 0b1010010011: return EMIT_mfsrin(tc, opcode);    // OEA
+        case 0b1010010011: return Emit::mfsrin(tc, opcode);    // OEA, supervisor
         //case 0b1010010101: return EMIT_stswx(tc, opcode);
         case 0b1010010110: return Emit::stwbrx(tc, opcode);
         case 0b1011110110: return Emit::dcba(tc, opcode);      // VEA, optional
@@ -1418,7 +1495,10 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b1011001010: return Emit::addzex(tc, opcode);
         case 0b1011101000: return Emit::subfmex(tc, opcode);
         case 0b1011101010: return Emit::addmex(tc, opcode);
+        case 0b1011101011: return Emit::mullwx(tc, opcode);
         case 0b1100001010: return Emit::addx(tc, opcode);
+        case 0b1111001011: return Emit::divwux(tc, opcode);
+        case 0b1111101011: return Emit::divwx(tc, opcode);
 
         /* FPU part */
         case 0b1000010111: return Emit::lfsx(tc, opcode);      // FPU
@@ -1429,14 +1509,16 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b1011110111: return Emit::stfdux(tc, opcode);    // FPU
         case 0b1010010111: return Emit::stfsx(tc, opcode);     // FPU
         case 0b1010110111: return Emit::stfsux(tc, opcode);    // FPU
-        //case 0b1011010101: return EMIT_stswi(tc, opcode);     // FPU
         case 0b1011010111: return Emit::stfdx(tc, opcode);     // FPU
         
         default: return -1;
     }
 }
 
-static inline int EmitINSN(PPCTranslatorContext *tc)
+#if defined(__aarch64__)
+static inline
+#endif
+int EmitINSN(PPCTranslatorContext *tc)
 {
     uint32_t opcode = cache_read_32(ICACHE, (uint32_t)(uintptr_t)tc->getPC());
     uint8_t group = opcode >> 26;
@@ -1511,6 +1593,7 @@ static inline int EmitINSN(PPCTranslatorContext *tc)
 
 
 
+#if defined(__aarch64__)
 static struct DisasmOut {
     uint32_t *do_PPCAddr;
     uint32_t *do_ArmAddr;
@@ -1758,7 +1841,7 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         }
     }
 
-    if (inner_loop && local_translator.tc_InsnCount == 1 && local_translator.getPC()[0] == 0x48000000) {
+    if (inner_loop && local_translator.tc_InsnCount == 1 && BE32(local_translator.getPC()[0]) == 0x48000000) {
         kprintf("[PPC] Replacing ARM opcode %08x for the endless PPC loop\n", local_translator.tc_CodePtr[-1]);
         
         /* This is an endless loop, intentional or not. Change it to WFI/WFE loop to conserve power */
@@ -2081,8 +2164,7 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
     {
         uint32_t crc = 0;
 
-        /* Quick path - ROM is always valid as long as we don't use any fancy remapping, at least on Amiga */
-        if (unit->ptu_PPCAddress >= 0xfff00000 && unit->ptu_PPCAddress < 0xffff0000) {
+        if (isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
             /* Update EPOCH of the unit */
             unit->ptu_Epoch = GET_EPOCH();
 
@@ -2131,5 +2213,7 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
 
     return unit;
 }
+
+#endif
 
 } // Emu68::PPC
