@@ -24,20 +24,25 @@ static Register nativeRegister(const GPR& reg)
 // Consume the native comparison flags before inserting the guest CR field.
 // Allocator loads/spills and MOV/CMOV preserve those flags. No host flag word
 // or ARM condition-code representation is stored in the guest context.
-static GPR selectCondition(PPCTranslatorContext* tc, Condition less, bool negative)
+static GPR selectCondition(PPCTranslatorContext* tc, uint8_t field, Condition less, bool negative)
 {
     GPR result_reg = GPR::allocate();
     GPR choice_reg = GPR::allocate();
     Register result = nativeRegister(result_reg);
     Register choice = nativeRegister(choice_reg);
     auto& e = tc->native();
-    e.mov32(result, uint32_t(4));
-    e.mov32(choice, uint32_t(2));
+
+    // The destination is known at translation time. Select the bits in
+    // their final positions so the guest does not need a shift after CMOV.
+    unsigned shift = 4 * (7 - field);
+    e.mov32(result, 4u << shift);
+    e.mov32(choice, 2u << shift);
     e.conditionalMove(Width::LONG, result, choice, EQUAL);
     if (negative) {
-        e.mov32(choice, uint32_t(8));
+        e.mov32(choice, 8u << shift);
         e.conditionalMove(Width::LONG, result, choice, less);
     }
+
     return result_reg;
 }
 
@@ -45,23 +50,27 @@ static void storeConditionField(PPCTranslatorContext* tc, uint8_t field, Registe
 {
     Register cr = nativeRegister(tc->mapGPRForReadAndWrite(CRn));
     auto& e = tc->native();
+    unsigned shift = 4 * (7 - field);
+
 #if PPC_SO_PROPAGATION
     GPR choice_reg = GPR::allocate();
     Register choice = nativeRegister(choice_reg);
     Register xer = nativeRegister(tc->mapGPRForRead(XERn));
     e.mov32(choice, xer);
     e.shiftRight32(choice, 31);
+    if (shift) {
+        e.shiftLeft32(choice, shift);
+    }
     e.arithmetic(Arithmetic::OR, Width::LONG, result, choice);
 #endif
-    unsigned shift = 4 * (7 - field);
-    if (shift) { e.shiftLeft32(result, shift); }
+
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~(0xfu << shift));
     e.arithmetic(Arithmetic::OR, Width::LONG, cr, result);
 }
 
 static void setConditionField(PPCTranslatorContext* tc, uint8_t field, Condition less, bool negative = true)
 {
-    GPR result = selectCondition(tc, less, negative);
+    GPR result = selectCondition(tc, field, less, negative);
     storeConditionField(tc, field, nativeRegister(result));
 }
 
@@ -78,7 +87,9 @@ static void finishArithmetic(PPCTranslatorContext* tc, bool carry, bool subtract
         ov = GPR::allocate();
         e.set32(nativeRegister(ov), OVERFLOW);
     }
-    if (record) { cr = selectCondition(tc, SIGN, true); }
+    if (record) {
+        cr = selectCondition(tc, 0, SIGN, true);
+    }
     if (carry || overflow) {
         Register xer = nativeRegister(tc->mapGPRForReadAndWrite(XERn));
         uint32_t mask = (carry ? 0x20000000u : 0) | (overflow ? 0x40000000u : 0);
