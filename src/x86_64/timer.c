@@ -95,13 +95,13 @@ const char* ppcTimerInit(unsigned vector)
     return NULL;
 }
 
-static void scheduleTimer(uint64_t now)
+static void scheduleTimer(uint64_t now, uint64_t deadline)
 {
     uint64_t count = 1;
     // CNTP's comparison is unsigned. In particular, a negative TVAL written
     // near counter zero can underflow CVAL and must not expire immediately.
-    if (now < compare_value) {
-        uint64_t remaining = compare_value - now;
+    if (now < deadline) {
+        uint64_t remaining = deadline - now;
         if (remaining > UINT64_MAX / apic_ticks) {
             count = UINT32_MAX;
         } else {
@@ -121,11 +121,13 @@ void ppcWriteDecrementer(uint32_t value)
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
 
     uint64_t now = pcTimerCount();
-    compare_value = now + (int64_t)(int32_t)value;
+    uint64_t deadline = now + (int64_t)(int32_t)value;
+    compare_value = deadline;
+
     // Keep the full unsigned comparison for negative writes and when
     // the counter could wrap during the following half counter period.
     timer_state = value <= INT32_MAX && now <= INT64_MAX ? TIMER_COUNTDOWN : TIMER_FULL_COMPARE;
-    scheduleTimer(now);
+    scheduleTimer(now, deadline);
 
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
 }
@@ -143,17 +145,25 @@ uint32_t ppcReadDecrementer(void)
 
 static int timerExpired(void)
 {
+    // Both gates run with interrupts masked on the PPC CPU. The countdown
+    // cannot be reprogrammed while we check or rearm this deadline.
+    unsigned state = timer_state;
+    if (state == TIMER_IDLE) {
+        return 0;
+    }
+
     // A nonnegative TVAL fits in 31 bits. Until expiry the low word
     // of CVAL - now must be positive, even across a low-word rollover.
-    if (timer_state == TIMER_COUNTDOWN && (int32_t)ppcReadDecrementer() <= 0) {
+    if (state == TIMER_COUNTDOWN && (int32_t)ppcReadDecrementer() <= 0) {
         return 1;
     }
 
     // A positive reading can also be a very late interrupt. Resolve it
     // and negative writes (possible CVAL underflow) at full precision.
     uint64_t now = pcTimerCount();
-    if (now < compare_value) {
-        scheduleTimer(now);
+    uint64_t deadline = compare_value;
+    if (now < deadline) {
+        scheduleTimer(now, deadline);
         return 0;
     }
     return 1;
@@ -162,7 +172,7 @@ static int timerExpired(void)
 static void ppcServiceTimer(void) __attribute__((used));
 static void ppcServiceTimer(void)
 {
-    if (timer_state != TIMER_IDLE && timerExpired()) {
+    if (timerExpired()) {
         // Keep CVAL unchanged: reads continue through negative values.
         timer_state = TIMER_IDLE;
         void PPCReportInterrupt(int interrupt);
@@ -171,8 +181,8 @@ static void ppcServiceTimer(void)
     writeApic(APIC_EOI, 0);
 }
 
-// Both gates interrupt arbitrary translated code. Preserve the entry kind
-// in callee-saved RBX across cpuSaveFpState. Only the timer sends an EOI here.
+// Save the SysV caller-saved registers plus RBX (entry kind) and RBP
+// (unaligned stack). All callees preserve R12-R15. Only the timer sends EOI.
 __asm__(
 ".text\n.global ppcExternalInterrupt\n.type ppcExternalInterrupt, @function\n"
 "ppcExternalInterrupt:\n"
@@ -184,7 +194,6 @@ __asm__(
 "1:  push %rax\n    push %rcx\n    push %rdx\n"
 "    push %rsi\n    push %rdi\n    push %rbp\n"
 "    push %r8\n    push %r9\n    push %r10\n    push %r11\n"
-"    push %r12\n    push %r13\n    push %r14\n    push %r15\n"
 "    cld\n    mov %rsp, %rbp\n    sub $896, %rsp\n    and $-64, %rsp\n"
 "    mov %rsp, %rdi\n    call cpuSaveFpState\n"
 "    fninit\n    movl $0x1f80, 832(%rsp)\n    ldmxcsr 832(%rsp)\n"
@@ -192,7 +201,6 @@ __asm__(
 "    mov %ebx, %edi\n    call PPCReportInterrupt\n    jmp 3f\n"
 "2:  call ppcServiceTimer\n"
 "3:  mov %rsp, %rdi\n    call cpuRestoreFpState\n    mov %rbp, %rsp\n"
-"    pop %r15\n    pop %r14\n    pop %r13\n    pop %r12\n"
 "    pop %r11\n    pop %r10\n    pop %r9\n    pop %r8\n"
 "    pop %rbp\n    pop %rdi\n    pop %rsi\n"
 "    pop %rdx\n    pop %rcx\n    pop %rax\n    pop %rbx\n    iretq\n"
