@@ -42,7 +42,8 @@ struct PcPciMemoryLayout {
 // Plan the memory views of validated firmware roots, with one selected ECAM
 // placement per root. Keep usable low identity windows; relocate low Amiga-memory
 // conflicts and high windows into the original peripheral area. A relocated
-// aperture is bounded to 64 MiB, as on the original platform, never enlarged.
+// spare aperture is bounded to 64 MiB, as on the original platform. Exact
+// firmware-assigned BAR spans are additionally mapped in full without moving BARs.
 // Retain bus addresses and flags while reporting only accessible guest ranges.
 // All physical pages must be firmware MMIO holes/reserved memory. Existing
 // identity mappings (including framebuffer policy) are retained for installation;

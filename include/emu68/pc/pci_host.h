@@ -12,6 +12,7 @@ struct PcPciRoot {
     struct PcAcpiConfig config;
     struct PcPciResources resources; // Retain original spaces/attributes for mapping policy.
     struct PcPciRanges ranges;
+    struct PcPciRanges assigned; // Exact firmware BAR spans, only for the PC MMU layout.
     struct PcPciInterrupts interrupts; // Explicit _PRT routes from the root and described bridges.
     uint8_t routing_present; // Root _PRT presence, independent of downstream tables.
 };

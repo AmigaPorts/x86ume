@@ -34,6 +34,7 @@ void pcFreePciRoot(struct PcPciRoot* root)
     uacpi_interrupt_state flags = uacpi_kernel_disable_interrupts();
     pcFreePciResources(&root->resources);
     pcFreePciRanges(&root->ranges);
+    pcFreePciRanges(&root->assigned);
     pcFreePciInterrupts(&root->interrupts);
     uacpi_kernel_restore_interrupts(flags);
     *root = (struct PcPciRoot){0};
@@ -85,6 +86,7 @@ const char* pcReadPciRoot(uacpi_namespace_node* node, const struct PcAcpiMcfg* m
     if (!node || !mcfg || !madt || !input_counts || !result || result->config.address ||
         result->config.segment || result->config.start_bus || result->config.end_bus ||
         result->resources.windows || result->resources.count || result->ranges.entries || result->ranges.count ||
+        result->assigned.entries || result->assigned.count ||
         result->interrupts.entries || result->interrupts.count || result->routing_present) {
         return "Invalid PCI root description request";
     }

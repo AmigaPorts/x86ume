@@ -22,6 +22,8 @@ list(APPEND TARGET_FILES ${UACPI_SOURCES}
     src/pc/pci_host.c
     src/pc/pci_mapping.c
     src/pc/pci_layout.c
+    src/pc/pci_bars.c
+    src/pc/pci_bar_probe.c
     src/pc/pci_setup.c
     src/pc/acpi_io.c
     src/pc/acpi_support.c

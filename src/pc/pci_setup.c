@@ -9,6 +9,7 @@
 #include "emu68/pc/devicetree.h"
 #include "emu68/pc/pci_host.h"
 #include "emu68/pc/pci_mapping.h"
+#include "emu68/pc/pci_bars.h"
 #include "emu68/pc/io_ports.h"
 #include "emu68/pc/intc.h"
 #include "emu68/pc/io_apic.h"
@@ -102,6 +103,8 @@ const char* pcSetupPci(void)
         if (!error) { error = pcCheckPciConfig(configs, count); }
     } else if (!error) {
         error = selectConfig(&roots, configs);
+        if (!error) { error = pcMapPciConfig(configs, count); }
+        if (!error) { error = pcReadPciAssignedMemory(&roots, configs); }
         if (!error) { error = pcPlanPciMemory(&roots, configs, &memory); }
         if (!error && count) {
             hosts = tlsf_malloc(tlsf, count * sizeof(*hosts));
@@ -116,7 +119,8 @@ const char* pcSetupPci(void)
         }
     }
     if (!error) { error = pcMapPciMemory(memory.mappings, memory.mapping_count); }
-    if (!error) { error = pcMapPciConfig(configs, count); }
+    // Generated roots already installed UC ECAM for the BAR sizing pass.
+    if (!error && tree.present) { error = pcMapPciConfig(configs, count); }
     if (!error && !tree.present) { error = pcDescribePci(hosts, count); }
     if (!error) { error = pcInitIoPorts(); }
     if (!error) { error = pcPublishAcpiTree(&devices, memory.mappings, memory.mapping_count, &madt, counts); }

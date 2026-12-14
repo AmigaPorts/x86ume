@@ -180,7 +180,7 @@ static const char* appendMapping(struct PciLayout* layout, uint64_t physical, ui
     return NULL;
 }
 
-static const char* appendRange(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
+static const char* appendRangePart(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
     uint64_t physical, uint64_t address, uint64_t size)
 {
     if (!size) { return NULL; }
@@ -195,19 +195,52 @@ static const char* appendRange(struct PciLayout* layout, uint32_t host, const st
     return appendMapping(layout, physical, address, size);
 }
 
+// A BAR and the spare aperture can describe the same PCI bytes. Publish
+// each byte once per address space; PCI ranges lookup must stay unambiguous.
+static const char* appendRange(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
+    uint64_t physical, uint64_t address, uint64_t size)
+{
+    while (size) {
+        uint64_t bus = source->pci_address + physical - source->cpu_address;
+        uint64_t part = size, covered = 0;
+        for (const struct LayoutRange* entry = layout->first; entry; entry = entry->next) {
+            const struct PcPciRange* range = &entry->range;
+            if (entry->host != host || ((source->flags ^ range->flags) & UINT32_C(0x03000000))) { continue; }
+            if (bus >= range->pci_address && bus - range->pci_address < range->size) {
+                uint64_t offset = bus - range->pci_address;
+                if (address != range->cpu_address + offset) { return "Ambiguous PCI memory translation"; }
+                covered = minimum(size, range->size - offset);
+                break;
+            }
+            if (bus < range->pci_address) { part = minimum(part, range->pci_address - bus); }
+        }
+        if (!covered) {
+            const char* error = appendRangePart(layout, host, source, physical, address, part);
+            if (error) { return error; }
+            covered = part;
+        }
+        physical += covered;
+        address += covered;
+        size -= covered;
+    }
+    return NULL;
+}
+
 static const char* relocateRange(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
     uint64_t physical, uint64_t size)
 {
-    // Match the original platform's bounded PCI peripheral aperture. Do not
-    // expand short firmware windows or advertise an unmapped high remainder.
     uint64_t offset = physical & 4095;
-    size = minimum(size, UINT64_C(0x04000000) - offset);
     uint64_t mapped = (size + offset + 4095) & ~UINT64_C(4095);
     for (struct LayoutMap* map = layout->maps; map; map = map->next) {
         if (physical >= map->mapping.physical && physical - map->mapping.physical < map->mapping.size &&
             size <= map->mapping.size - (physical - map->mapping.physical)) {
             uint64_t address = map->mapping.address + (physical - map->mapping.physical);
             return appendRange(layout, host, source, physical, address, size);
+        }
+    }
+    for (const struct LayoutMap* map = layout->maps; map; map = map->next) {
+        if (overlap(physical - offset, mapped, map->mapping.physical, map->mapping.size)) {
+            return "Assigned PCI memory spans overlap partially";
         }
     }
     uint64_t alignment = mapped >= 0x200000 ? 0x200000 : 4096;
@@ -227,6 +260,61 @@ static const char* relocateRange(struct PciLayout* layout, uint32_t host, const 
         if (!blocked) { return appendRange(layout, host, source, physical, start + offset, size); }
     }
     return "No guest peripheral space for PCI memory aperture";
+}
+
+// A spare allocation window may intersect an already mapped assigned BAR.
+// Split only the spare window so the complete BAR keeps one CPU translation.
+static const char* relocateSpare(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
+    uint64_t physical, uint64_t size)
+{
+    uint64_t end = physical + size;
+    while (physical < end) {
+        uint64_t next = end;
+        for (const struct LayoutMap* map = layout->maps; map; map = map->next) {
+            uint64_t base = map->mapping.physical;
+            if (physical >= base && physical - base < map->mapping.size) {
+                next = minimum(next, base + map->mapping.size);
+            } else if (physical < base) {
+                next = minimum(next, base);
+            }
+        }
+        const char* error = relocateRange(layout, host, source, physical, next - physical);
+        if (error) { return error; }
+        physical = next;
+    }
+    return NULL;
+}
+
+// A BAR may narrow the producer's prefetch permission, never add it.
+// The same restriction applies when reusing the resulting device tree.
+static int compatibleFlags(uint32_t flags, uint32_t producer)
+{
+    return flags == producer || flags == (producer & ~UINT32_C(0x40000000));
+}
+
+static const char* checkAssigned(const struct PcPciRoot* root)
+{
+    if (root->assigned.count && !root->assigned.entries) { return "Missing assigned PCI memory spans"; }
+    for (uint32_t i = 0; i < root->assigned.count; ++i) {
+        const struct PcPciRange* assigned = &root->assigned.entries[i];
+        if (!assigned->size || assigned->size > UINT64_MAX - assigned->cpu_address ||
+            assigned->size > UINT64_MAX - assigned->pci_address) { return "Invalid assigned PCI memory span"; }
+        int found = 0;
+        for (uint32_t j = 0; j < root->ranges.count; ++j) {
+            const struct PcPciRange* range = &root->ranges.entries[j];
+            if (compatibleFlags(assigned->flags, range->flags) &&
+                assigned->pci_address >= range->pci_address &&
+                assigned->pci_address - range->pci_address < range->size &&
+                assigned->size <= range->size - (assigned->pci_address - range->pci_address) &&
+                assigned->cpu_address == range->cpu_address + assigned->pci_address - range->pci_address) {
+                found = 1;
+            }
+        }
+        if (!found) { return "Assigned PCI memory is outside firmware apertures"; }
+        const char* error = checkPhysical(assigned->cpu_address, assigned->size);
+        if (error) { return error; }
+    }
+    return NULL;
 }
 
 static const char* identityRange(struct PciLayout* layout, uint32_t host, const struct PcPciRange* source,
@@ -324,6 +412,19 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
             }
         }
     }
+    for (uint32_t i = 0; i < roots->count; ++i) {
+        error = checkAssigned(&roots->entries[i]);
+        if (error) { return error; }
+    }
+    // Map high BARs before the spare aperture so each device gets one
+    // contiguous translation, even when it straddles the aperture boundary.
+    for (uint32_t i = 0; i < roots->count && !error; ++i) {
+        const struct PcPciRanges* assigned = &roots->entries[i].assigned;
+        for (uint32_t j = 0; j < assigned->count && !error; ++j) {
+            const struct PcPciRange* range = &assigned->entries[j];
+            error = relocateRange(&layout, i, range, range->cpu_address, range->size);
+        }
+    }
     // Allocate relocated windows first, so subsequent identity ranges leave
     // their guest addresses available. Both BAR widths reuse the same mapping.
     for (uint32_t i = 0; i < roots->count && !error; ++i) {
@@ -332,11 +433,12 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
             const struct PcPciRange* range = &ranges->entries[j];
             uint64_t end = range->cpu_address + range->size;
             if (range->cpu_address < 0x1000000) {
-                error = relocateRange(&layout, i, range, range->cpu_address, minimum(end, 0x1000000) - range->cpu_address);
+                error = relocateSpare(&layout, i, range, range->cpu_address, minimum(end, 0x1000000) - range->cpu_address);
             }
             if (!error && end > UINT64_C(0x100000000)) {
                 uint64_t start = range->cpu_address > UINT64_C(0x100000000) ? range->cpu_address : UINT64_C(0x100000000);
-                error = relocateRange(&layout, i, range, start, end - start);
+                error = relocateSpare(&layout, i, range, start,
+                    minimum(end - start, UINT64_C(0x04000000) - (start & 4095)));
             }
         }
     }
@@ -420,7 +522,7 @@ const char* pcPlanPciTreeMemory(const struct PcPciRoots* roots, const struct PcP
             const struct PcPciRange* source = NULL;
             for (uint32_t k = 0; k < root->ranges.count; ++k) {
                 const struct PcPciRange* candidate = &root->ranges.entries[k];
-                if (((range->flags ^ candidate->flags) & 0x43000000) ||
+                if (!compatibleFlags(range->flags & 0x43000000, candidate->flags & 0x43000000) ||
                     range->pci_address < candidate->pci_address || range->size > candidate->size ||
                     range->pci_address - candidate->pci_address > candidate->size - range->size) { continue; }
                 if (source) { error = "Ambiguous supplied PCI memory translation"; break; }
