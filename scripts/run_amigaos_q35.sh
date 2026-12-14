@@ -33,6 +33,7 @@ fi
 temporary=$(mktemp -d -t emu68-amigaos-XXXXXX)
 trap 'rm -rf -- "$temporary"' EXIT
 gzip -dc -- "$kernel" > "$temporary/Emu68.img"
+dtc -I dts -O dtb -o "$temporary/q35-black.dtb" "$repo_root/scripts/q35-black.dts"
 
 # This disk supplies P96. Its monitor loads the libraries after Startup-Sequence
 # prepares ENV:, which P96's background task needs. The card remains in the ROM.
@@ -43,7 +44,7 @@ qemu-system-x86_64 \
     -device usb-kbd,bus=usb.0 -device usb-mouse,bus=usb.0 \
     -serial stdio -monitor none -no-reboot \
     -kernel "$temporary/Emu68.img" \
-    -initrd "$bootstrap,$kickstart" \
+    -initrd "$bootstrap,$kickstart,$temporary/q35-black.dtb" \
     -append "enable_cache kickstart=A1200.47.115.q35.rom" \
     -blockdev "driver=file,node-name=amiga_file,filename=$disk" \
     -blockdev driver=raw,node-name=amiga_disk,file=amiga_file \
