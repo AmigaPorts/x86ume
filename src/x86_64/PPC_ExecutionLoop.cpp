@@ -19,6 +19,7 @@
 #include "tlsf.h"
 #include "spinlock.h"
 #include "mmu.h"
+#include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/timer.h"
 
 namespace Emu68::PPC {
@@ -119,6 +120,8 @@ void PPCMainLoop()
             }
             if (vector == 0x500) { ctx->INT.EXT = 0; }
             if (vector) {
+                // A task entered through the interrupt must not inherit LWARX.
+                mmuClearReservation();
                 ctx->SRR0 = BE32(pc);
                 ctx->SRR1 = ctx->MSR;
                 if (msr & MSR_IP) { vector |= 0xfff00000; }
@@ -185,7 +188,7 @@ extern "C" void InitPPC()
     kprintf("[PPC] Setting up ICache\n");
 
     constexpr size_t code_size = (JCCB_INSN_DEPTH_MASK + 1) * 16 * 64;
-    auto* code = (uint8_t*)Emu68::PPC::jit_ppc.malloc(code_size);
+    auto* code = (uint8_t*)Emu68::PPC::jit_ppc.malloc_aligned(code_size, 64);
     if (!code) { startupFailure("Unable to allocate translation buffer"); }
     Emu68::PPC::local_translator.reset(code, code_size);
     kprintf("[PPC] Temporary code at %p\n", code);

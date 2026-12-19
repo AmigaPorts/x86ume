@@ -19,6 +19,7 @@
 #ifdef PISTORM_CLASSIC
 #define PS_PROTOCOL_IMPL
 #include "pistorm/ps_protocol.h"
+#include "ps_bus_lock.h"
 #endif
 
 register uint64_t (*ARMCode)() __asm__("x12");
@@ -55,6 +56,13 @@ static inline void setLastPC(uint32_t pc)
 
 extern struct List ICache[EMU68_HASHSIZE];
 extern struct M68KState *__m68k_state;
+
+/* Chipset interrupt shadows, maintained in aarch64/vectors.c */
+extern struct INT_shadow {
+    uint16_t INTENA;
+    uint16_t INTREQ;
+    uint8_t  ARMPending;
+} INT_shadow;
 //void M68K_LoadContext(struct M68KState *ctx);
 //void M68K_SaveContext(struct M68KState *ctx);
 void M68K_PrintContext(struct M68KState *ctx);
@@ -438,7 +446,19 @@ void ProcessIRQ(struct M68KState *ctx)
         }
         else if (ctx->INTF.PPC)
         {
+#ifdef PISTORM_ANY_MODEL
+            /*
+                PPC requests are shown to exec as PORTS (INTREQR bit 3, vectors.c), so
+                level 2 is raised only while INTEN and PORTS are enabled, as the chipset
+                would. The request stays latched in INTF.PPC and is delivered after
+                Enable(). The flag is set by the PPC core, so the gate is checked here
+                rather than when it is set.
+            */
+            if ((INT_shadow.INTENA & 0x4008) == 0x4008)
+                level = 2;
+#else
             level = 2;
+#endif
         }
 
         /* Now, if Higher-level interrupt was coming from Paula, report it */
@@ -454,6 +474,17 @@ void ProcessIRQ(struct M68KState *ctx)
         {
             int ipl_level;
 
+#ifdef PISTORM_CLASSIC
+            /*
+                The status register read is a bus access. With the PPC enabled, serialise
+                it with the PPC core first (ps_bus), then with the write buffer core
+                (bus_lock). This order matters: the PPC core waits for the write buffer
+                to drain while holding ps_bus, so bus_lock must never be held while
+                waiting for ps_bus.
+            */
+            if (unlikely(globals.ppc_enable))
+                ps_bus_lock();
+#endif
 #if PISTORM_WRITE_BUFFER
             while(__atomic_test_and_set(&bus_lock, __ATOMIC_ACQUIRE)) { __asm__ volatile("yield"); }
 #endif
@@ -463,6 +494,11 @@ void ProcessIRQ(struct M68KState *ctx)
 #if PISTORM_WRITE_BUFFER
             __atomic_clear(&bus_lock, __ATOMIC_RELEASE);
 #endif
+#ifdef PISTORM_CLASSIC
+            if (unlikely(globals.ppc_enable))
+                ps_bus_unlock();
+#endif
+
             /* Obtained IPL level higher than until now detected? */
             if (ipl_level > level)
             {

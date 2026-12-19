@@ -18,6 +18,7 @@
 #include "cache.h"
 #include "cmdline.h"
 #include "disasm.h"
+#include "DuffCopy.h"
 #include "tlsf.h"
 #include "emu68/x86_64/M68k_Cache.h"
 #include "emu68/x86_64/M68k_ExitBlock.hpp"
@@ -498,6 +499,32 @@ static void recordExit(void* data, size_t offset, size_t size)
     *(*row)++ = {nullptr, offset, size, 0};
 }
 
+// As on AArch64, keep fixups and chain slots stationary until all exits are bound.
+static constexpr size_t JIT_SCRATCH_SIZE = 256 * 1024;
+static constexpr size_t JIT_SCRATCH_RESERVE = 16 * 1024;
+static constexpr size_t JIT_SCRATCH_STEP = 64 * 1024;
+static constexpr size_t JIT_SCRATCH_MAX = 1024 * 1024;
+static uint8_t* jit_scratch;
+static size_t jit_scratch_size;
+
+static bool growScratch()
+{
+    if (jit_scratch_size >= JIT_SCRATCH_MAX) {
+        return false;
+    }
+
+    size_t size = jit_scratch_size + JIT_SCRATCH_STEP;
+    auto* buffer = static_cast<uint8_t*>(tlsf_malloc_aligned(tlsf, size, 64));
+    if (!buffer) {
+        return false;
+    }
+
+    tlsf_free(tlsf, jit_scratch);
+    jit_scratch = buffer;
+    jit_scratch_size = size;
+    return true;
+}
+
 bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_state)
 {
     auto& e = native();
@@ -549,7 +576,14 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
     if (debug_cnt & 2) { emitDebugCounter(*this, &m68k_debug_blocks); }
     result.prologue_size = e.instructionCount();
 
+    size_t pending_exit_bytes = 0;
     while (good() && !stop_translation && !soft_break && insn_count < depth) {
+        // Collected side exits are appended after the main epilogue.
+        if (tc_CodeStart == jit_scratch && e.size() + pending_exit_bytes + JIT_SCRATCH_RESERVE >= e.capacity()) {
+            result.scratch_exhausted = true;
+            break;
+        }
+
         uint16_t* in_code = tc_M68kCodePtr;
         size_t out_code = e.size();
         if (insn_count && reinterpret_cast<uintptr_t>(in_code) <
@@ -577,7 +611,9 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
         }
         insn_count += consumed;
         endInstruction();
+        size_t before_collect = e.size();
         if (!exits.collect()) { break; }
+        pending_exit_bytes += before_collect - e.size();
         if (print_disasm) { *row++ = {in_code, out_code, e.size() - out_code, consumed}; }
 
         if (reinterpret_cast<uintptr_t>(in_code) > reinterpret_cast<uintptr_t>(tc_M68kCodePtr)) {
@@ -662,6 +698,8 @@ void M68K_InitializeCache()
     if (__m68k_state) {
         __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
     }
+    jit_scratch_size = JIT_SCRATCH_SIZE;
+    jit_scratch = static_cast<uint8_t*>(tlsf_malloc_aligned(tlsf, jit_scratch_size, 64));
     local_state = static_cast<M68KLocalState*>(tlsf_malloc(tlsf,
         sizeof(M68KLocalState) * (JCCB_INSN_DEPTH_MASK + 1) * 2));
     kprintf("[ICache] ICache array at %p\n", ICache);
@@ -726,12 +764,47 @@ M68KTranslationUnit* M68K_VerifyUnitCRC32(M68KTranslationUnit* unit)
     return unit;
 }
 
+static M68KTranslationUnit* allocateUnit(size_t length, int debug_level)
+{
+    M68KTranslationUnit* unit;
+    do {
+        unit = static_cast<M68KTranslationUnit*>(tlsf_malloc_aligned(jit_tlsf, length, 64));
+        __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
+        if (!unit) {
+            if (debug_level) {
+                kprintf("[ICache] Requested block was %d bytes long\n", static_cast<unsigned>(length));
+                kprintf("[ICache] JIT cache free: %d kB, total: %d kB\n",
+                    BE32(__m68k_state->JIT_CACHE_FREE), BE32(__m68k_state->JIT_CACHE_TOTAL));
+            }
+            unsigned removed = 0;
+            for (; removed < 64; ++removed) {
+                Node* node = REMTAIL(&LRU);
+                if (!node) { break; }
+                auto* old = reinterpret_cast<M68KTranslationUnit*>(reinterpret_cast<char*>(node) -
+                    offsetof(M68KTranslationUnit, mt_LRUNode));
+                REMOVE(&old->mt_HashNode);
+                LRU_InvalidateByM68kAddress(old->mt_M68kAddress);
+                if (debug_level) {
+                    kprintf("[ICache] Run out of cache. Removing least recently used cache line node @ %p\n", old);
+                }
+                tlsf_free(jit_tlsf, old);
+                __m68k_state->JIT_UNIT_COUNT = BE32(BE32(__m68k_state->JIT_UNIT_COUNT) - 1);
+            }
+            __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
+            m68k_last_pc = UINT32_MAX;
+            if (!removed) { return nullptr; }
+            ++__m68k_state->JIT_EPOCH;
+        }
+    } while (!unit);
+
+    return unit;
+}
+
 M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
 {
-    uint8_t icnt = ((BE32(__m68k_state->JIT_CONTROL) >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK) - 1;
-    constexpr size_t page_mask = 4095;
-    size_t initial_alloc = (sizeof(M68KTranslationUnit) +
-        (static_cast<unsigned>(icnt) + 1) * 256 + page_mask) & ~page_mask;
+    if (!jit_scratch) {
+        return nullptr;
+    }
     uint32_t address = reinterpret_cast<uintptr_t>(guest);
     unsigned hash = (address >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
     int debug_level = address >= globals.debug_range_min && address <= globals.debug_range_max ? globals.debug : 0;
@@ -740,76 +813,44 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     }
     M68KTranslationUnit* unit;
     for (;;) {
-        do {
-            unit = static_cast<M68KTranslationUnit*>(tlsf_malloc_aligned(jit_tlsf, initial_alloc, 64));
-            __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
-            if (!unit) {
-                if (debug_level) {
-                    kprintf("[ICache] Requested block was %d bytes long\n", static_cast<unsigned>(initial_alloc));
-                    kprintf("[ICache] JIT cache free: %d kB, total: %d kB\n",
-                        BE32(__m68k_state->JIT_CACHE_FREE), BE32(__m68k_state->JIT_CACHE_TOTAL));
-                }
-                unsigned removed = 0;
-                for (; removed < 64; ++removed) {
-                    Node* node = REMTAIL(&LRU);
-                    if (!node) { break; }
-                    auto* old = reinterpret_cast<M68KTranslationUnit*>(reinterpret_cast<char*>(node) -
-                        offsetof(M68KTranslationUnit, mt_LRUNode));
-                    REMOVE(&old->mt_HashNode);
-                    LRU_InvalidateByM68kAddress(old->mt_M68kAddress);
-                    if (debug_level) {
-                        kprintf("[ICache] Run out of cache. Removing least recently used cache line node @ %p\n", old);
-                    }
-                    tlsf_free(jit_tlsf, old);
-                    __m68k_state->JIT_UNIT_COUNT = BE32(BE32(__m68k_state->JIT_UNIT_COUNT) - 1);
-                }
-                __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
-                m68k_last_pc = UINT32_MAX;
-                if (!removed) { return nullptr; }
-                ++__m68k_state->JIT_EPOCH;
-            }
-        } while (!unit);
+        M68kTranslatorContext ctx(jit_scratch, jit_scratch_size);
+        ctx.gpr.bindFixedGPR(0, static_cast<Register>(M68K_NATIVE_D0_NUMBER));
+        ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
+        ctx.gpr.bindFixedGPR(15, static_cast<Register>(M68K_NATIVE_A7_NUMBER));
+        ctx.gpr.setMovbe(cpu_has_movbe);
+        ctx.use_bmi2 = cpu_has_bmi2;
 
-        bool translated, buffer_full;
-        {
-            // Use the entire allocated block after the translation-unit header.
-            size_t capacity = initial_alloc - offsetof(M68KTranslationUnit, mt_ARMCode);
-            M68kTranslatorContext ctx(reinterpret_cast<uint8_t*>(unit->mt_ARMCode), capacity);
-            ctx.gpr.bindFixedGPR(0, static_cast<Register>(M68K_NATIVE_D0_NUMBER));
-            ctx.gpr.bindFixedGPR(8, static_cast<Register>(M68K_NATIVE_A0_NUMBER));
-            ctx.gpr.bindFixedGPR(15, static_cast<Register>(M68K_NATIVE_A7_NUMBER));
-            ctx.gpr.setMovbe(cpu_has_movbe);
-            ctx.use_bmi2 = cpu_has_bmi2;
-            translated = ctx.translate(guest, local_state);
-            buffer_full = ctx.native().bufferFull();
-            if (translated) {
-                unit->mt_CodeSize = ctx.native().size();
-                unit->mt_ARMInsnCnt = ctx.native().instructionCount();
-                unit->mt_M68kInsnCnt = ctx.result.m68k_count;
-                unit->mt_M68kLow = reinterpret_cast<uintptr_t>(ctx.result.low);
-                unit->mt_M68kHigh = reinterpret_cast<uintptr_t>(ctx.result.high);
-                unit->mt_PrologueSize = ctx.result.prologue_size;
-                unit->mt_EpilogueSize = ctx.result.epilogue_size;
-                unit->mt_Conditionals = ctx.result.conditionals_count;
+        if (!ctx.translate(guest, local_state)) {
+            // A single variable-length instruction can exceed the reserve.
+            // Only retry a buffer overflow, never an unsupported instruction.
+            if (!ctx.native().bufferFull() || !growScratch()) {
+                return nullptr;
             }
+            continue;
         }
-        if (translated) { break; }
-        tlsf_free(jit_tlsf, unit);
-        __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
-        // Variable-length native code can exceed the original per-instruction
-        // reserve. Retry the same complete unit; never shorten the guest depth
-        // to make it fit, or retry an unsupported/deferred instruction.
-        if (!buffer_full || initial_alloc > static_cast<size_t>(INT32_MAX) / 2) { return nullptr; }
-        initial_alloc *= 2;
+
+        size_t code_size = ctx.native().size();
+        size_t length = (sizeof(M68KTranslationUnit) + code_size + 63) & ~size_t(63);
+        unit = allocateUnit(length, debug_level);
+        if (!unit) {
+            return nullptr;
+        }
+
+        CopyAligned64(unit->mt_ARMCode, jit_scratch, code_size);
+        unit->mt_CodeSize = code_size;
+        unit->mt_ARMInsnCnt = ctx.native().instructionCount();
+        unit->mt_M68kInsnCnt = ctx.result.m68k_count;
+        unit->mt_M68kLow = reinterpret_cast<uintptr_t>(ctx.result.low);
+        unit->mt_M68kHigh = reinterpret_cast<uintptr_t>(ctx.result.high);
+        unit->mt_PrologueSize = ctx.result.prologue_size;
+        unit->mt_EpilogueSize = ctx.result.epilogue_size;
+        unit->mt_Conditionals = ctx.result.conditionals_count;
+        if (ctx.result.scratch_exhausted) {
+            growScratch();
+        }
+        break;
     }
-    size_t length = (sizeof(M68KTranslationUnit) + unit->mt_CodeSize + 63) & ~size_t(63);
-    auto* trimmed = static_cast<M68KTranslationUnit*>(tlsf_realloc_aligned(jit_tlsf, unit, length, 64));
-    if (!trimmed) {
-        tlsf_free(jit_tlsf, unit);
-        __m68k_state->JIT_CACHE_FREE = BE32(tlsf_get_free_size(jit_tlsf));
-        return nullptr;
-    }
-    unit = trimmed;
+
     // Keep the original writable/executable pool aliases. Both are canonical
     // x86_64 virtual addresses; startup maps the same underlying JIT pages.
     unit->mt_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->mt_ARMCode) |

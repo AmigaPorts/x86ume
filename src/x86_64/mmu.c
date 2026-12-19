@@ -751,6 +751,13 @@ uint32_t mmuLoadReserve(uintptr_t address)
     return value;
 }
 
+void mmuClearReservation(void)
+{
+    uintptr_t flags = lockReservation();
+    clearReservation();
+    unlockReservation(flags);
+}
+
 int mmuStoreConditional(uintptr_t address, uint32_t value)
 {
     uintptr_t flags = lockReservation();

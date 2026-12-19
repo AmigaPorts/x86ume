@@ -42,6 +42,7 @@ public:
         uint32_t prologue_size = 0;
         uint32_t epilogue_size = 0;
         uint32_t conditionals_count = 0;
+        bool scratch_exhausted = false;
     } result;
     // local_state has the original 2*(JCCB_INSN_DEPTH_MASK+1) entries. The
     // caller owns both it and the code buffer; good() gates code publication.

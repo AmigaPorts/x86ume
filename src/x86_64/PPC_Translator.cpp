@@ -19,6 +19,7 @@
 #include <emu68/ppc/PPCFirmware.hpp>
 #include "tlsf.h"
 #include "cache.h"
+#include "DuffCopy.h"
 #include "disasm.h"
 #include "emu68/x86_64/PPC_ExitBlock.hpp"
 #include "emu68/pc/timer.h"
@@ -667,7 +668,8 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     unit->ptu_CompileTime = time_end - time_start;
     unit->ptu_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode) |
         UINT64_C(0x0000001000000000));
-    memcpy(unit->ptu_ARMCode, local_translator.tc_CodeStart, line_length);
+    // Both the translation buffer and the unit have whole cache lines.
+    CopyAligned64(unit->ptu_ARMCode, local_translator.tc_CodeStart, line_length);
     arm_flush_cache(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode), line_length);
     arm_icache_invalidate(reinterpret_cast<uintptr_t>(unit->ptu_ARMEntryPoint), line_length);
     __builtin_prefetch(unit->ptu_ARMEntryPoint, 0, 3);

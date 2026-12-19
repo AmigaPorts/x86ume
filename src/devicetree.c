@@ -13,8 +13,6 @@
 #include "tlsf.h"
 #include "DuffCopy.h"
 
-#define NULL ((void*)0)
-
 #define D(x)
 
 of_node_t *root = NULL;

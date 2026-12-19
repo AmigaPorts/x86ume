@@ -648,8 +648,9 @@ static int logicalRegister(PPCTranslatorContext* tc, uint32_t opcode, Arithmetic
 
 int orx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    // Preserve the original r27/r27/r27 yield idiom, including its CR behavior.
-    if (((opcode >> 21) & 31) == 27 && ((opcode >> 16) & 31) == 27 && ((opcode >> 11) & 31) == 27) {
+    // Only the non-record form is a yield. OR. must update CR0.
+    if (!(opcode & 1) && ((opcode >> 21) & 31) == 27 && ((opcode >> 16) & 31) == 27 &&
+        ((opcode >> 11) & 31) == 27) {
         tc->native().pause();
         tc->advancePC(4);
         return 1;

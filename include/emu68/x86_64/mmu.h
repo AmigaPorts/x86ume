@@ -121,6 +121,7 @@ int mmuPrepareFirmwareMapping(const struct CpuMemoryTypes* state, uintptr_t phys
 
 // PPC reservation helpers return/store native byte order. The sole PPC CPU
 // owns the monitor; writes through any alias must invalidate its reservation.
+void mmuClearReservation(void);
 uint32_t mmuLoadReserve(uintptr_t address);
 int mmuStoreConditional(uintptr_t address, uint32_t value);
 int mmuReservationFault(uintptr_t address, int write);

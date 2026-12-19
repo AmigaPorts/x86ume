@@ -264,6 +264,15 @@ void PPCMainLoop()
             if (vector == 0x500) ctx->INT.EXT = 0;
 
             if (vector) {
+                /*
+                    An interrupt may lead to a task switch in the PPC kernel. Drop any
+                    open lwarx reservation, otherwise a stwcx. of the next task can
+                    succeed against the interrupted task's reservation. The PowerPC
+                    architecture allows a reservation to be lost at any time; an
+                    interrupted lwarx/stwcx. loop simply retries.
+                */
+                __asm__ volatile("clrex" ::: "memory");
+
                 /* 
                     When entering interrupt or exception:
                     - remember PC and MSR in SRR0 and SRR1
@@ -383,7 +392,7 @@ extern "C" void InitPPC()
 
     kprintf("[PPC] Setting up ICache\n");
 
-    Emu68::PPC::local_translator.tc_CodeStart = (uint32_t *)Emu68::PPC::jit_ppc.malloc((JCCB_INSN_DEPTH_MASK + 1) * 16 * 64);
+    Emu68::PPC::local_translator.tc_CodeStart = (uint32_t *)Emu68::PPC::jit_ppc.malloc_aligned((JCCB_INSN_DEPTH_MASK + 1) * 16 * 64, 64);
     kprintf("[PPC] Temporary code at %p\n", Emu68::PPC::local_translator.tc_CodeStart);
     Emu68::PPC::local_state = (struct Emu68::PPC::PPCLocalState *)tlsf_malloc(tlsf, sizeof(Emu68::PPC::PPCLocalState)*(JCCB_INSN_DEPTH_MASK + 1)*2);
     kprintf("[PPC] ICache array at %p\n", Emu68::PPC::ICache);

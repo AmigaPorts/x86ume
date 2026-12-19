@@ -1841,6 +1841,14 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         }
     }
 
+    /*
+        Loop back only if translation ended at the block entry. It can stop in the
+        middle of an unrolled copy of the loop body (instruction limit, stop/break
+        markers, backward-jump limit); jumping back to the start from there would
+        skip the rest of the body. Same check as in the M68k translator.
+    */
+    if (orig_ppccodeptr != local_translator.getPC()) inner_loop = FALSE;
+
     if (inner_loop && local_translator.tc_InsnCount == 1 && BE32(local_translator.getPC()[0]) == 0x48000000) {
         kprintf("[PPC] Replacing ARM opcode %08x for the endless PPC loop\n", local_translator.tc_CodePtr[-1]);
         
@@ -2066,7 +2074,8 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
     unit->ptu_ARMEntryPoint = (void *)((uintptr_t)unit->ptu_ARMEntryPoint | 0x0000001000000000ULL);
 
     /* Copy the code to the new location */
-    DuffCopy(&unit->ptu_ARMCode[0], local_translator.tc_CodeStart, line_length/4);
+    /* Both buffers are 64-byte aligned and unit_length is rounded up to 64 bytes */
+    CopyAligned64(&unit->ptu_ARMCode[0], local_translator.tc_CodeStart, line_length);
 
     /* The code is ready, so flush the caches*/
     arm_flush_cache((uintptr_t)&unit->ptu_ARMCode, line_length);

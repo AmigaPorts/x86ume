@@ -10,6 +10,7 @@
 #define restrict __restrict__
 
 #include "PPC.h"
+#include "config.h"
 #include "emu68/x86_64/mmu.h"
 
 namespace Emu68::PPC::Emit {
@@ -61,9 +62,16 @@ static int reservation(PPCTranslatorContext* tc, uint32_t opcode, bool store)
     if (store) {
         GPR cr_reg = tc->mapGPRForReadAndWrite(CRn);
         Register cr = nativeRegister(cr_reg);
-        // The original handler changes only CR0.EQ, retaining all other bits.
-        e.shift(Shift::SHL, Width::LONG, result, 29);
-        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~(1u << 29));
+        // STWCX. replaces all of CR0. Reuse the now dead address register for SO.
+        e.shiftLeft32(result, 29);
+#if PPC_SO_PROPAGATION
+        GPR xer = tc->mapGPRForRead(XERn);
+        e.mov32(address, nativeRegister(xer));
+        e.shiftRight32(address, 31);
+        e.shiftLeft32(address, 28);
+        e.arithmetic(Arithmetic::OR, Width::LONG, result, address);
+#endif
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, 0x0fffffff);
         e.arithmetic(Arithmetic::OR, Width::LONG, cr, result);
     } else {
         GPR dest_reg = tc->mapGPRForWrite(rd);
