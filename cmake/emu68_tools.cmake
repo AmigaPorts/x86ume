@@ -4,6 +4,9 @@ include(ExternalProject)
 function(add_emu68_tools source_dir)
     set(EMU68_TOOLS_BINARY_DIR "${CMAKE_BINARY_DIR}/emu68-tools-prefix/src/emu68-tools-build")
     set(PC_ROM_MODULES devicetree.resource interrupt.library pcie.library draco.resource dracomouse.resource cia.resource timer.device battclock.resource graphics.library vesa-graphics.card sata.device)
+    if(AMIGA_MEMORY_LAYOUT OR FORCE_ROM_BOOT)
+        list(APPEND PC_ROM_MODULES powerpc.library)
+    endif()
     set(PC_ROM_HEADERS)
     foreach(module IN LISTS PC_ROM_MODULES)
         list(APPEND PC_ROM_HEADERS "${EMU68_TOOLS_BINARY_DIR}/${module}/${module}.h")
@@ -43,7 +46,23 @@ function(add_emu68_tools source_dir)
 endfunction()
 
 function(target_pc_rom_modules target)
+    # Build both halves of powerpc.library from the same checkout.
+    set(PC_PPC_TOOLCHAIN_FILE "${CMAKE_SOURCE_DIR}/toolchains/ppc-linux-gnu.cmake" CACHE FILEPATH
+        "Cross toolchain for the PowerPC firmware")
+    ExternalProject_Add(
+        pc-ppc-rom
+        SOURCE_DIR "${CMAKE_SOURCE_DIR}/tools/powerpc.library/ppc"
+        CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE=${PC_PPC_TOOLCHAIN_FILE}"
+        BUILD_ALWAYS TRUE
+        BUILD_BYPRODUCTS <BINARY_DIR>/ppc_rom.h
+        INSTALL_COMMAND ""
+    )
+    ExternalProject_Get_Property(pc-ppc-rom BINARY_DIR)
+    set_property(SOURCE src/x86_64/PPC_ExecutionLoop.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${BINARY_DIR}")
+    add_dependencies(${target} pc-ppc-rom)
+
     ExternalProject_Get_Property(emu68-tools BINARY_DIR)
+    set_property(SOURCE src/boards/emu68rom.c APPEND PROPERTY INCLUDE_DIRECTORIES "${BINARY_DIR}/powerpc.library")
     foreach(module devicetree.resource interrupt.library pcie.library draco.resource dracomouse.resource cia.resource timer.device battclock.resource graphics.library vesa-graphics.card sata.device)
         target_include_directories(${target} PRIVATE "${BINARY_DIR}/${module}")
     endforeach()

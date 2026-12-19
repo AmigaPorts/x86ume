@@ -28,7 +28,11 @@ namespace Emu68::PPC {
 LRUCache __used__ cache __attribute__((aligned(64)));
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096)))
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+#include <ppc_rom.h>
+#else
 #include "../boards/ppc_rom.h"
+#endif
 
 List<PPCTranslationUnit> ICache[EMU68_HASHSIZE] __attribute__((aligned(256)));
 List<TranslationUnitLRU> LRU;

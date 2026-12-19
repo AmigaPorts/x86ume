@@ -36,7 +36,11 @@ __attribute__((aligned(4096)))
 #ifdef __aarch64__
 #include "./mailbox.resource.h"
 #endif
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+#include <powerpc.library.h>
+#else
 #include "./powerpc.library.h"
+#endif
 #ifdef __aarch64__
 #include "./gic400.library.h"
 #include "./cma.resource.h"
