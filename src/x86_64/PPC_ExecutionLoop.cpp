@@ -13,6 +13,7 @@
 #include <emu68/LRUCache>
 
 #include "PPC.h"
+#include <emu68/x86_64/PPC_MMU.hpp>
 #include "config.h"
 #include "support.h"
 #include <emu68/ppc/PPCFirmware.hpp>
@@ -46,11 +47,19 @@ PPCState* ppc_context;
 static void* native_code;
 uint64_t native_counter_start;
 
-static uint32_t* FindUnitQuick(uint32_t pc)
+static bool matchesPage(const PPCTranslationUnit* unit, uint32_t physical)
+{
+    return unit->ptu_DataRelocated == bool(GET_HOST_CTX()->MSR & BE32(MSR_DR)) && (unit->ptu_PPCLow ^ physical) < TranslationLookasideBuffer::PAGE_BYTES;
+}
+
+static uint32_t* FindUnitQuick(uint32_t pc, uint32_t physical)
 {
 #if EMU68_USE_LRU
-    uint32_t* code = cache.findBlock(pc);
-    if (likely(code != nullptr)) { return code; }
+    // The address-only cache cannot distinguish two mappings of the same PC.
+    if (likely(pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR)))) {
+        uint32_t* code = cache.findBlock(pc);
+        if (likely(code != nullptr)) { return code; }
+    }
 #endif
     union {
         struct { uint32_t epoch, address; } parts;
@@ -59,10 +68,10 @@ static uint32_t* FindUnitQuick(uint32_t pc)
 
     uint32_t hash = (pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
     for (auto node : ICache[hash]) {
-        if (node->ptu_Key == key.key) {
+        if (node->ptu_Key == key.key && matchesPage(node, physical)) {
             __builtin_prefetch(node->ptu_ARMEntryPoint, 0, 3);
 #if EMU68_USE_LRU
-            cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_ARMEntryPoint);
+            if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_ARMEntryPoint); }
 #endif
             return (uint32_t*)node->ptu_ARMEntryPoint;
         }
@@ -131,8 +140,20 @@ void PPCMainLoop()
             }
         }
 
-        if (last_pc != pc) {
-            uint32_t* code = FindUnitQuick(pc);
+        uint32_t physical = pc;
+        if (ctx->MSR & BE32(MSR_IR)) {
+            auto fetch = PowerPCMMU::translate(*ctx, PowerPCMMU::Access::Fetch, pc);
+            if (unlikely(fetch.fault != PowerPCMMU::Fault::None)) {
+                pc = PowerPCMMU::storageException(*ctx, PowerPCMMU::Access::Fetch, fetch.fault, pc, pc);
+                physical = pc;
+            } else {
+                physical = fetch.physical;
+            }
+            last_pc = UINT32_MAX;
+        }
+
+        if (last_pc != pc || (ctx->MSR & BE32(MSR_DR))) {
+            uint32_t* code = FindUnitQuick(pc, physical);
             if (likely(code != nullptr)) {
                 ppc_last_pc = pc;
                 native_code = code;
@@ -142,7 +163,7 @@ void PPCMainLoop()
                 PPCTranslationUnit* node = nullptr;
                 uint32_t hash = (copy_pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
                 for (auto candidate : ICache[hash]) {
-                    if (candidate->ptu_PPCAddress == copy_pc) {
+                    if (candidate->ptu_PPCAddress == copy_pc && matchesPage(candidate, physical)) {
                         node = ppcVerifyUnit(candidate);
                         break;
                     }
@@ -152,7 +173,7 @@ void PPCMainLoop()
                 // look like a normal standalone return.
                 if (!node) { translationFailed(copy_pc); }
 #if EMU68_USE_LRU
-                cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_ARMEntryPoint);
+                if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_ARMEntryPoint); }
 #endif
                 ctx = GET_HOST_CTX();
                 pc = BE32(ctx->PC);
@@ -160,6 +181,7 @@ void PPCMainLoop()
                 native_code = node->ptu_ARMEntryPoint;
             }
         }
+        if (pc != physical || (ctx->MSR & BE32(MSR_DR))) { ppc_last_pc = UINT32_MAX; }
         pc = executeCode(native_code, ctx, pc);
     }
 }

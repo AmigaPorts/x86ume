@@ -354,6 +354,9 @@ struct PPCTranslationUnit : public Emu68::Node
     uint32_t            ptu_ARMInsnCnt;
     uint32_t            ptu_CompileTime;
     uint32_t            ptu_VerifyTime;
+#if defined(__x86_64__)
+    bool                ptu_DataRelocated;
+#endif
     #if 0
     uint32_t        mt_PrologueSize;
     uint32_t        mt_EpilogueSize;

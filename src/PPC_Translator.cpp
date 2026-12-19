@@ -1520,7 +1520,11 @@ static inline
 #endif
 int EmitINSN(PPCTranslatorContext *tc)
 {
-    uint32_t opcode = cache_read_32(ICACHE, (uint32_t)(uintptr_t)tc->getPC());
+    uint32_t* instruction = tc->getPC();
+#if defined(__x86_64__)
+    instruction = tc->instructionAddress(instruction);
+#endif
+    uint32_t opcode = cache_read_32(ICACHE, (uint32_t)(uintptr_t)instruction);
     uint8_t group = opcode >> 26;
     int count = -1;
 
@@ -1582,7 +1586,7 @@ int EmitINSN(PPCTranslatorContext *tc)
     if (count < 1) {
         kprintf("[PPC] UNIMPLEMENTED %08x @ %08x...\n", opcode, (uint32_t)(uintptr_t)tc->getPC());
         #ifdef EMU68_ENABLE_DISASM
-        disasm_print_ppc_only(tc->getPC());
+        disasm_print_ppc_only(instruction);
         #endif
 
         while(1);

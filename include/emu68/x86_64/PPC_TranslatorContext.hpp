@@ -29,6 +29,7 @@ struct RegisterSnapshot : public Node {
 class PPCTranslatorContext : public TranslatorContext {
     uint32_t* tc_PPCCodeStart = nullptr;
     uint32_t* tc_PPCCodePtr = nullptr;
+    uint32_t fetch_offset = 0;
     int32_t tc_pc_rel = 0;
     uint8_t reg_ctx = 0xff;
 
@@ -73,6 +74,13 @@ public:
     void getOffsetPC(int8_t* offset);
     void advancePC(uint8_t offset);
     uint32_t* getPC() const { return tc_PPCCodePtr; }
+    // A unit never crosses a page. Keep branches and LR in effective addresses.
+    void setFetchAddress(uint32_t pc, uint32_t physical) { fetch_offset = physical - pc; }
+    uint32_t* instructionAddress(uint32_t* pc) const
+    {
+        uint32_t address = uint32_t(uintptr_t(pc)) + fetch_offset;
+        return reinterpret_cast<uint32_t*>(uintptr_t(address));
+    }
     void setPC(uint32_t* pc) { tc_PPCCodePtr = pc; }
     void setPCStart(uint32_t* pc) { tc_PPCCodeStart = pc; }
     void flushPC();
@@ -87,6 +95,7 @@ public:
     void emitLocalExit(uint32_t insn_fixup);
     void emitUnitExit(bool inner_loop);
     // Termination requests are metadata, never bytes in a native instruction stream.
+    bool data_relocated = false;
     bool stop_translation = false;
     bool soft_break = false;
     void emitStop() { stop_translation = true; }

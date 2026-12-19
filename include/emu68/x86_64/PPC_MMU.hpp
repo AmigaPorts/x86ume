@@ -57,7 +57,7 @@ private:
     // Resolve a group using guest physical memory, never through MSR[DR].
     // The caller supplies access to eight aligned, big-endian PTEs.
     template<typename MapGroup>
-    static Translation walk(PPCState& ctx, Access access, uint32_t address, uint32_t vsid, bool key,
+    static __attribute__((noinline)) Translation walk(PPCState& ctx, Access access, uint32_t address, uint32_t vsid, bool key,
                             MapGroup mapGroup)
     {
         uint32_t sdr1 = BE32(ctx.SDR1);
@@ -107,7 +107,7 @@ private:
 
 public:
     template<typename MapGroup>
-    static Translation translate(PPCState& ctx, Access access, uint32_t address, MapGroup mapGroup)
+    static __attribute__((always_inline)) Translation translate(PPCState& ctx, Access access, uint32_t address, MapGroup mapGroup)
     {
         bool fetch = access == Access::Fetch;
         uint32_t msr = BE32(ctx.MSR);
@@ -119,10 +119,20 @@ public:
 
         bool user = msr & MSR_PR;
         const uint32_t* bat = fetch ? ctx.IBAT : ctx.DBAT;
+        // Even a maximum-size BAT cannot cross a 256 MiB segment.
+        // Test the segment and validity in guest byte order before decoding BL.
+        uint32_t valid = user ? 1 : 2;
+        uint32_t tag = BE32((address & 0xf0000000) | valid);
+        uint32_t match = BE32(0xf0000000 | valid);
+#pragma GCC unroll 4
         for (unsigned i = 0; i < 8; i += 2) {
+            if ((bat[i] & match) != tag) {
+                continue;
+            }
+
             uint32_t upper = BE32(bat[i]);
             uint32_t mask = 0xfffe0000 & ~((upper & 0x1ffc) << 15);
-            if ((upper & (user ? 1 : 2)) && !((upper ^ address) & mask)) {
+            if (!((upper ^ address) & mask)) {
                 uint32_t lower = BE32(bat[i + 1]);
                 return { (lower & mask) | (address & ~mask), lower & WIMG, protection(access, lower, true) };
             }
@@ -149,7 +159,14 @@ public:
         return walk(ctx, access, address, vsid, key, mapGroup);
     }
 
-    static uint32_t storageException(PPCState& ctx, Access access, Fault fault, uint32_t pc, uint32_t address)
+    static __attribute__((always_inline)) Translation translate(PPCState& ctx, Access access, uint32_t address)
+    {
+        return translate(ctx, access, address, [](uint32_t group) {
+            return reinterpret_cast<uint64_t*>(uintptr_t(group));
+        });
+    }
+
+    static __attribute__((noinline)) uint32_t storageException(PPCState& ctx, Access access, Fault fault, uint32_t pc, uint32_t address)
     {
         bool fetch = access == Access::Fetch;
         uint32_t msr = BE32(ctx.MSR);

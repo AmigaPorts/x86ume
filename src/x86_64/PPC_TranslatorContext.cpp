@@ -60,6 +60,8 @@ void PPCTranslatorContext::reset(uint8_t* start, size_t capacity)
     tc_pc_rel = 0;
     reg_ctx = 0xff;
     tc_PPCCodeStart = tc_PPCCodePtr = nullptr;
+    fetch_offset = 0;
+    data_relocated = false;
 }
 
 uint8_t PPCTranslatorContext::allocARMRegister()

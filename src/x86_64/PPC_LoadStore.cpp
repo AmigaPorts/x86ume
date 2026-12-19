@@ -10,6 +10,7 @@
 #define restrict __restrict__
 
 #include "PPC.h"
+#include <emu68/x86_64/PPC_DataAccess.hpp>
 #include "config.h"
 #include "emu68/x86_64/mmu.h"
 
@@ -22,11 +23,39 @@ static Register nativeRegister(const GPR& reg)
     return static_cast<Register>(reg.get());
 }
 
+static uint32_t mappedReservation(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+{
+    unsigned reg = op.reg;
+    bool store = op.flags;
+
+    using MMU = PowerPCMMU;
+    auto kind = store ? MMU::Access::Store : MMU::Access::Load;
+    auto mapping = MMU::translate(*state, kind, address);
+    if (mapping.fault != MMU::Fault::None) {
+        return MMU::storageException(*state, kind, mapping.fault, pc, address);
+    }
+
+    if (store) {
+        bool success = mmuStoreConditional(mapping.physical, state->GPR[reg]);
+        uint32_t cr = BE32(state->CR) & 0x0fffffff;
+#if PPC_SO_PROPAGATION
+        cr |= (BE32(state->XER) >> 31) << 28;
+#endif
+        state->CR = BE32(cr | (success ? 1u << 29 : 0));
+    } else {
+        state->GPR[reg] = mmuLoadReserve(mapping.physical);
+    }
+    return 0;
+}
+
 // Reserve the helper's implicit operands before mapping guest registers.
 // Guest GPRs remain allocated across the call; flush the volatile FP bank.
 static int reservation(PPCTranslatorContext* tc, uint32_t opcode, bool store)
 {
     if (bool(opcode & 1) != store) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, true, false, mappedReservation, store);
+    }
     unsigned rd = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     unsigned rb = (opcode >> 11) & 31;
@@ -95,6 +124,91 @@ int stwcx_dot(PPCTranslatorContext* tc, uint32_t opcode)
     return reservation(tc, opcode, true);
 }
 
+template<typename T, bool Store>
+static uint32_t mappedInteger(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+{
+    unsigned reg = op.reg;
+    unsigned update = op.update;
+    unsigned flags = op.flags;
+
+    PPCDataAccess access;
+    uint32_t fault = access.resolve<Store>(*state, pc, address, sizeof(T));
+    if (fault) { return fault; }
+
+    bool reverse = flags & 1;
+    T data = 0;
+    if constexpr (Store) {
+        data = BE32(state->GPR[reg]);
+        if (!reverse && sizeof(T) == 2) { data = __builtin_bswap16(data); }
+        if (!reverse && sizeof(T) == 4) { data = __builtin_bswap32(data); }
+        access.transfer<T, true>(data);
+    } else {
+        access.transfer<T, false>(data);
+        if (!reverse && sizeof(T) == 2) { data = __builtin_bswap16(data); }
+        if (!reverse && sizeof(T) == 4) { data = __builtin_bswap32(data); }
+        uint32_t value = flags & 2 ? uint32_t(int32_t(int16_t(data))) : uint32_t(data);
+        state->GPR[reg] = BE32(value);
+    }
+
+    if (update) { state->GPR[update] = BE32(address); }
+    return 0;
+}
+
+template<bool Store>
+static uint32_t mappedMultiple(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+{
+    unsigned first = op.reg;
+
+    PPCDataAccess access;
+    uint32_t fault = access.resolve<Store>(*state, pc, address, (32 - first) * 4);
+    if (fault) { return fault; }
+
+    for (unsigned i = first; i < 32; ++i) {
+        access.transfer<uint32_t, Store>(state->GPR[i], (i - first) * 4);
+    }
+    return 0;
+}
+
+template<bool Store>
+static uint32_t mappedFloat(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+{
+    unsigned reg = op.reg;
+    unsigned update = op.update;
+    unsigned format = op.flags;
+
+    PPCDataAccess access;
+    uint32_t fault = access.resolve<Store>(*state, pc, address, format ? 4 : 8);
+    if (fault) { return fault; }
+
+    if (!format) {
+        access.transfer<uint64_t, Store>(state->FPR_u64[reg]);
+    } else if (format == 2) {
+        uint32_t value = BE32(uint32_t(BE64(state->FPR_u64[reg])));
+        access.transfer<uint32_t, true>(value);
+    } else if constexpr (Store) {
+        uint64_t bits = BE64(state->FPR_u64[reg]);
+        float single = float(__builtin_bit_cast(double, bits));
+        uint32_t value = BE32(__builtin_bit_cast(uint32_t, single));
+        access.transfer<uint32_t, true>(value);
+    } else {
+        uint32_t value;
+        access.transfer<uint32_t, false>(value);
+        double extended = double(__builtin_bit_cast(float, BE32(value)));
+        state->FPR_u64[reg] = BE64(__builtin_bit_cast(uint64_t, extended));
+    }
+    if (update) { state->GPR[update] = BE32(address); }
+    return 0;
+}
+
+template<bool Store>
+static int mappedTransfer(PPCTranslatorContext* tc, uint32_t opcode, Width width, bool indexed, bool update,
+                          bool reverse, bool sign)
+{
+    auto target = width == Width::BYTE ? mappedInteger<uint8_t, Store> :
+                  width == Width::WORD ? mappedInteger<uint16_t, Store> : mappedInteger<uint32_t, Store>;
+    return emitMapped(tc, opcode, indexed, update, target, reverse | (sign << 1));
+}
+
 static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
     bool sign_extend, bool reverse, bool update)
 {
@@ -102,6 +216,9 @@ static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
     unsigned ra = (opcode >> 16) & 31;
     unsigned rb = (opcode >> 11) & 31;
     if ((opcode & 1) || (update && (ra == 0 || ra == rd))) { return -1; }
+    if (tc->data_relocated) {
+        return mappedTransfer<false>(tc, opcode, width, true, update, reverse, sign_extend);
+    }
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
     Register dest = nativeRegister(tc->mapGPRForWrite(rd));
@@ -134,6 +251,9 @@ static int storeIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width, 
     unsigned rb = (opcode >> 11) & 31;
     // Unlike loads, update stores may store the old base before replacing it.
     if ((opcode & 1) || (update && ra == 0)) { return -1; }
+    if (tc->data_relocated) {
+        return mappedTransfer<true>(tc, opcode, width, true, update, reverse, false);
+    }
     Register source = nativeRegister(tc->mapGPRForRead(rs));
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
@@ -267,6 +387,9 @@ static Address displacementAddress(PPCTranslatorContext* tc, Register base, int1
 
 static int loadDisplacement(PPCTranslatorContext* tc, uint32_t opcode, Width width, bool sign_extend)
 {
+    if (tc->data_relocated) {
+        return mappedTransfer<false>(tc, opcode, width, false, false, false, sign_extend);
+    }
     unsigned rd = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
@@ -285,6 +408,9 @@ static int loadDisplacement(PPCTranslatorContext* tc, uint32_t opcode, Width wid
 
 static int storeDisplacement(PPCTranslatorContext* tc, uint32_t opcode, Width width)
 {
+    if (tc->data_relocated) {
+        return mappedTransfer<true>(tc, opcode, width, false, false, false, false);
+    }
     unsigned rs = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     Register source = nativeRegister(tc->mapGPRForRead(rs));
@@ -346,6 +472,9 @@ static int loadDisplacementUpdate(PPCTranslatorContext* tc, uint32_t opcode, Wid
     unsigned ra = (opcode >> 16) & 31;
     int16_t displacement = opcode;
     if (ra == 0 || ra == rd) { return -1; }
+    if (tc->data_relocated) {
+        return mappedTransfer<false>(tc, opcode, width, false, true, false, sign_extend);
+    }
 
     Register base = nativeRegister(tc->mapGPRForReadAndWrite(ra));
     Register dest = nativeRegister(tc->mapGPRForWrite(rd));
@@ -370,6 +499,9 @@ static int storeDisplacementUpdate(PPCTranslatorContext* tc, uint32_t opcode, Wi
     unsigned ra = (opcode >> 16) & 31;
     int16_t displacement = opcode;
     if (!ra) { return -1; }
+    if (tc->data_relocated) {
+        return mappedTransfer<true>(tc, opcode, width, false, true, false, false);
+    }
     Register source = nativeRegister(tc->mapGPRForRead(rs));
     Register base = nativeRegister(tc->mapGPRForReadAndWrite(ra));
     GPR address_reg;
@@ -441,6 +573,9 @@ static Address doubleAddress(PPCTranslatorContext* tc, Register base, int16_t di
 
 int lfd(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, false, false, mappedFloat<false>, 0);
+    }
     unsigned ra = (opcode >> 16) & 31;
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
     VectorRegister dest = static_cast<VectorRegister>(tc->mapFPRForWrite((opcode >> 21) & 31).get());
@@ -457,6 +592,9 @@ int lfd(PPCTranslatorContext* tc, uint32_t opcode)
 
 int lfs(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, false, false, mappedFloat<false>, 1);
+    }
     unsigned ra = (opcode >> 16) & 31;
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
     VectorRegister dest = static_cast<VectorRegister>(tc->mapFPRForWrite((opcode >> 21) & 31).get());
@@ -474,6 +612,9 @@ int lfs(PPCTranslatorContext* tc, uint32_t opcode)
 
 int stfd(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, false, false, mappedFloat<true>, 0);
+    }
     VectorRegister source = static_cast<VectorRegister>(tc->mapFPRForRead((opcode >> 21) & 31).get());
     unsigned ra = (opcode >> 16) & 31;
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
@@ -491,6 +632,9 @@ int stfd(PPCTranslatorContext* tc, uint32_t opcode)
 
 int stfs(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, false, false, mappedFloat<true>, 1);
+    }
     VectorRegister source = static_cast<VectorRegister>(tc->mapFPRForRead((opcode >> 21) & 31).get());
     unsigned ra = (opcode >> 16) & 31;
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
@@ -516,6 +660,9 @@ static int loadStoreMultiple(PPCTranslatorContext* tc, uint32_t opcode, bool sto
     unsigned first = (opcode >> 21) & 31;
     unsigned ra = (opcode >> 16) & 31;
     if (!store && ra && ra >= first) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, false, false, store ? mappedMultiple<true> : mappedMultiple<false>, 0);
+    }
 
     auto& e = tc->native();
     GPR address_reg = GPR::allocate();
@@ -557,6 +704,22 @@ int stmw(PPCTranslatorContext* tc, uint32_t opcode)
     return loadStoreMultiple(tc, opcode, true);
 }
 
+template<bool Store>
+static uint32_t mappedString(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+{
+    PPCDataAccess access;
+    unsigned count = op.flags;
+    uint32_t fault = access.resolve<Store>(*state, pc, address, count);
+    if (fault) { return fault; }
+
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t& word = state->GPR[(op.reg + i / 4) & 31];
+        if (!Store && !(i & 3)) { word = 0; }
+        access.transfer<uint8_t, Store>(reinterpret_cast<uint8_t*>(&word)[i & 3], i);
+    }
+    return 0;
+}
+
 static int stringImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool store)
 {
     unsigned first = (opcode >> 21) & 31;
@@ -568,6 +731,11 @@ static int stringImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool store
     // must not name a register in the load range.
     if ((opcode & 1) || (!store && ((ra - first) & 31) < (count + 3) / 4)) {
         return -1;
+    }
+
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode & 0xffff0000u, false, false,
+            store ? mappedString<true> : mappedString<false>, count);
     }
 
     auto& e = tc->native();
@@ -622,6 +790,9 @@ static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, 
     unsigned ra = (opcode >> 16) & 31;
     unsigned fr = (opcode >> 21) & 31;
     if (update && !ra) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, indexed, update, store ? mappedFloat<true> : mappedFloat<false>, single);
+    }
 
     auto& e = tc->native();
     GPR base_reg = !ra ? GPR() : update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra);
@@ -729,6 +900,9 @@ int stfdux(PPCTranslatorContext* tc, uint32_t opcode)
 int stfiwx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, true, false, mappedFloat<true>, 2);
+    }
     VectorRegister source = static_cast<VectorRegister>(tc->mapFPRForRead((opcode >> 21) & 31).get());
     Register index = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
     unsigned ra = (opcode >> 16) & 31;

@@ -13,6 +13,7 @@
 #include <emu68/LRUCache>
 
 #include "PPC.h"
+#include <emu68/x86_64/PPC_DataAccess.hpp>
 #include "support.h"
 #include "emu68/pc/timer.h"
 #include "emu68/x86_64/mmu.h"
@@ -498,8 +499,8 @@ int mtmsr(PPCTranslatorContext* tc, uint32_t opcode)
     Register tmp = nativeRegister(temporary);
     auto& e = tc->native();
     e.mov32(tmp, source);
-    // Original mask: keep bits 8..15, then force IP. Do not enable new MSR modes.
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, 0xff00);
+    // Preserve instruction and data relocation as well as bits 8..15.
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, 0xff00 | MSR_IR | MSR_DR);
     e.arithmeticImmediate(Arithmetic::OR, Width::LONG, tmp, MSR_IP);
     e.swap32(tmp);
     e.store32(tmp, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR));
@@ -520,7 +521,7 @@ int sc(PPCTranslatorContext* tc, uint32_t opcode)
     Register pc = PPCTranslatorContext::NATIVE_PC;
     e.load32(tmp, ctx, offsetof(PPCState, MSR));
     e.store32(tmp, ctx, offsetof(PPCState, SRR1));
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR | MSR_EE));
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, tmp, ~__builtin_bswap32(MSR_PR | MSR_EE | MSR_DR | MSR_IR));
     e.store32(tmp, ctx, offsetof(PPCState, MSR));
     e.mov32(tmp, pc);
     e.swap32(tmp);
@@ -702,9 +703,45 @@ static GPR dataCacheAddress(PPCTranslatorContext* tc, uint32_t opcode)
     return address;
 }
 
+// The 750 checks DCBST and DCBF as loads, DCBI and DCBZ as stores.
+// Translation must precede any host cache operation, even for an address
+// that happens to be accessible in real mode.
+enum class CacheBlock { Flush, Invalidate, Zero };
+
+template<CacheBlock operation>
+static uint32_t mappedCacheBlock(PPCState* state, uint32_t pc, uint32_t address, MappedOperands)
+{
+    using MMU = PowerPCMMU;
+    constexpr auto access = operation == CacheBlock::Flush ? MMU::Access::Load : MMU::Access::Store;
+    auto mapping = MMU::translate(*state, access, address);
+    if (mapping.fault == MMU::Fault::DirectStore) {
+        return 0;
+    }
+    if (mapping.fault != MMU::Fault::None) {
+        return MMU::storageException(*state, access, mapping.fault, pc, address);
+    }
+
+    // A 32-byte aligned block cannot cross a translated page boundary.
+    auto* block = reinterpret_cast<void*>(uintptr_t(mapping.physical & ~31u));
+    if constexpr (operation == CacheBlock::Zero) {
+        __builtin_memset(block, 0, 32);
+    } else if constexpr (operation == CacheBlock::Invalidate) {
+        __builtin_ia32_clflush(block);
+    } else {
+        __builtin_ia32_mfence();
+        __builtin_ia32_clflush(block);
+        __builtin_ia32_mfence();
+    }
+    return 0;
+}
+
 int dcbst(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, true, false, mappedCacheBlock<CacheBlock::Flush>, 0);
+    }
+
     GPR base = dataCacheAddress(tc, opcode);
     auto& e = tc->native();
     e.memoryFence();
@@ -738,6 +775,10 @@ int dcbf(PPCTranslatorContext* tc, uint32_t opcode)
 int dcbz(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, true, false, mappedCacheBlock<CacheBlock::Zero>, 0);
+    }
+
     unsigned ra = (opcode >> 16) & 31;
     Register index = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
@@ -765,6 +806,10 @@ int dcbi(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
     SupervisorCheck sc(tc);
+    if (tc->data_relocated) {
+        return emitMapped(tc, opcode, true, false, mappedCacheBlock<CacheBlock::Invalidate>, 0);
+    }
+
     tc->native().flushCacheLine(Address(nativeRegister(dataCacheAddress(tc, opcode))));
     tc->advancePC(4);
     return 1;

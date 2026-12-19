@@ -14,6 +14,7 @@
 #include <emu68/ReturnStack>
 
 #include "PPC.h"
+#include <emu68/x86_64/PPC_MMU.hpp>
 #include "config.h"
 #include "support.h"
 #include <emu68/ppc/PPCFirmware.hpp>
@@ -485,6 +486,7 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     }
     GPR::setContext(this);
     FPR::setContext(this);
+    data_relocated = (GET_HOST_CTX()->MSR & BE32(MSR_DR)) != 0;
     setPC(guest);
     setPCStart(guest);
     return_stack.reset();
@@ -575,7 +577,7 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     // Unrolling can stop at a different branch after passing the entry PC.
     // Only repeat the native block if the final guest PC is its entry.
     const bool inner_loop = inner_loop_length && !stop_translation && getPC() == guest;
-    if (inner_loop && tc_InsnCount == 1 && BE32(getPC()[0]) == 0x48000000) {
+    if (inner_loop && tc_InsnCount == 1 && BE32(*instructionAddress(getPC())) == 0x48000000) {
         kprintf("[PPC] Replacing x86_64 NOP for the endless PPC loop\n");
         // BX to itself emitted one trailing NOP. Poll INT64 with PAUSE between
         // iterations, corresponding to the original WFE loop.
@@ -598,7 +600,7 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
                 else { kprintf("[PPC] EXIT_%03d:\n", exit_number); }
                 ++exit_number;
             }
-            disasm_print_ppc(item->ppc, item->count, tc_CodeStart + item->offset, item->size, tc_CodeStart);
+            disasm_print_ppc(instructionAddress(item->ppc), item->count, tc_CodeStart + item->offset, item->size, tc_CodeStart);
         }
         disasm_close();
     }
@@ -632,9 +634,13 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     uint64_t time_start = pcTimerCount();
     ppc_entry_point = guest;
     local_translator.reset(local_translator.tc_CodeStart, local_translator.native().capacity());
+    auto fetch = PowerPCMMU::translate(*ctx, PowerPCMMU::Access::Fetch, address);
+    if (fetch.fault != PowerPCMMU::Fault::None) { return nullptr; }
+    local_translator.setFetchAddress(address, fetch.physical);
     if (!local_translator.translate(guest, local_state)) { return nullptr; }
-    ppc_low = local_translator.result.low;
-    ppc_high = local_translator.result.high;
+
+    ppc_low = local_translator.instructionAddress(local_translator.result.low);
+    ppc_high = ppc_low + (local_translator.result.high - local_translator.result.low);
     size_t line_length = local_translator.native().size();
     size_t unit_length = (sizeof(PPCTranslationUnit) + line_length + 63) & ~size_t(63);
     uint64_t time_end = pcTimerCount();
@@ -677,9 +683,10 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     unit->ptu_PPCInsnCnt = local_translator.tc_InsnCount;
     unit->ptu_ARMInsnCnt = local_translator.native().instructionCount();
     unit->ptu_PPCAddress = address;
+    unit->ptu_DataRelocated = (ctx->MSR & BE32(MSR_DR)) != 0;
     unit->ptu_PPCLow = reinterpret_cast<uintptr_t>(ppc_low);
     unit->ptu_PPCHigh = reinterpret_cast<uintptr_t>(ppc_high);
-    unit->ptu_Fingerprint = instructionFingerprint(address);
+    unit->ptu_Fingerprint = instructionFingerprint(fetch.physical);
     time_start = pcTimerCount();
     unit->ptu_CRC32 = CalcCRC32(ppc_low, ppc_high);
     unit->ptu_VerifyTime = pcTimerCount() - time_start;
@@ -708,7 +715,9 @@ PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
 {
     if (!unit) { return nullptr; }
     if (!isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
-        uint32_t fingerprint = instructionFingerprint(unit->ptu_PPCAddress);
+        constexpr uint32_t mask = TranslationLookasideBuffer::PAGE_BYTES - 1;
+        uint32_t address = (unit->ptu_PPCLow & ~mask) | (unit->ptu_PPCAddress & mask);
+        uint32_t fingerprint = instructionFingerprint(address);
         uint32_t crc = 0;
         if (fingerprint == unit->ptu_Fingerprint) {
             // The exclusive end of the final 32-bit page wraps to zero
