@@ -360,6 +360,13 @@ static uint64_t* reservation_slot;
 static uintptr_t reservation_word;
 static int reservation_valid;
 
+// WAITRSV polls this aligned word without taking the mapping lock. Only
+// the PPC CPU can establish a reservation, but any CPU can invalidate it.
+uintptr_t mmuReservationFlagAddress(void)
+{
+    return (uintptr_t)&reservation_valid;
+}
+
 static void discardReservationMappings(void);
 
 static uintptr_t lockReservation(void)
@@ -623,7 +630,7 @@ static void protectReservation(struct MmuPage* table, unsigned shift, uintptr_t 
 static void clearReservation(void)
 {
     if (!reservation_valid) { return; }
-    reservation_valid = 0;
+    __atomic_store_n(&reservation_valid, 0, __ATOMIC_RELEASE);
     *reservation_slot = 0;
     // Restore permissions and flush before merging page sizes. Both old and
     // new translations then describe the same frames and attributes (SDM 4.10.4.2).
@@ -728,7 +735,7 @@ uint32_t mmuLoadReserve(uintptr_t address)
         }
         reservation_word = physical;
         value = *(volatile uint32_t*)(RESERVATION_ADDRESS + (physical & 4095));
-        reservation_valid = 1;
+        __atomic_store_n(&reservation_valid, 1, __ATOMIC_RELEASE);
         unlockReservation(flags);
         return value;
     }
@@ -745,7 +752,7 @@ uint32_t mmuLoadReserve(uintptr_t address)
         mmuInvalidateTlb();
         reservation_word = physical;
         value = *(volatile uint32_t*)(RESERVATION_ADDRESS + (physical & 4095));
-        reservation_valid = 1;
+        __atomic_store_n(&reservation_valid, 1, __ATOMIC_RELEASE);
     }
     unlockReservation(flags);
     return value;

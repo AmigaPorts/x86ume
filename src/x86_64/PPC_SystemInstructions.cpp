@@ -15,6 +15,7 @@
 #include "PPC.h"
 #include "support.h"
 #include "emu68/pc/timer.h"
+#include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/timer.h"
 
 namespace Emu68::PPC {
@@ -648,21 +649,32 @@ int wait(PPCTranslatorContext* tc, uint32_t opcode)
     if ((opcode & 0x039ff801) || wc > 1) { return -1; }
 
     auto& e = tc->native();
-    if (wc == 0) {
-        auto poll = e.size();
-        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
-            Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
-        auto ready = e.jump(NOT_EQUAL);
-        e.pause();
-        e.bind(e.jump(), poll);
-        e.bind(ready, e.size());
-        tc->advancePC(4);
-        tc->flushPC();
-        tc->emitStop();
-    } else {
-        e.pause();
-        tc->advancePC(4);
+    // WAITRSV must let the other CPU invalidate the reservation without
+    // contending with a fresh LWARX on every trip around a guest wait loop.
+    Fixup lost{};
+    auto poll = e.size();
+    if (wc == 1) {
+        GPR flag = GPR::allocate();
+        Register address = nativeRegister(flag);
+        e.mov64(address, mmuReservationFlagAddress());
+        poll = e.size();
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::LONG, Address(address), 0, false);
+        lost = e.jump(EQUAL);
     }
+
+    e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+        Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+    auto ready = e.jump(NOT_EQUAL);
+    e.pause();
+    e.bind(e.jump(), poll);
+    e.bind(ready, e.size());
+    if (wc == 1) {
+        e.bind(lost, e.size());
+    }
+
+    tc->advancePC(4);
+    tc->flushPC();
+    tc->emitStop();
     return 1;
 }
 
