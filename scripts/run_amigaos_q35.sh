@@ -45,7 +45,7 @@ qemu-system-x86_64 \
     -serial stdio -monitor none -no-reboot \
     -kernel "$temporary/Emu68.img" \
     -initrd "$bootstrap,$kickstart,$temporary/q35-black.dtb" \
-    -append "enable_cache kickstart=A1200.47.115.q35.rom" \
+    -append "enable_cache ppc_enable kickstart=A1200.47.115.q35.rom" \
     -blockdev "driver=file,node-name=amiga_file,filename=$disk" \
     -blockdev driver=raw,node-name=amiga_disk,file=amiga_file \
     -device ide-hd,drive=amiga_disk,bus=ide.0 \
