@@ -14,6 +14,7 @@
 #include "emu68/pc/intc.h"
 #include "emu68/pc/io_apic.h"
 #include "emu68/x86_64/mmu.h"
+#include "address_space.h"
 #include "support.h"
 #include "tlsf.h"
 
@@ -37,6 +38,21 @@ static const char* selectConfig(const struct PcPciRoots* roots, struct PcPciConf
         if (!found) { return "No guest MMIO space for PCI configuration"; }
     }
     return NULL;
+}
+
+/* PC windows already have guest addresses. Track only the part of each
+   validated mapping inside the allocator's upper half of the address space. */
+static void reserveWindow(uint32_t address, uint64_t size)
+{
+    uint64_t end = address + size;
+
+    if (address < AS_BASE) {
+        address = AS_BASE;
+    }
+
+    if (end > address) {
+        addressSpaceAllocFixed(address, end - address);
+    }
 }
 
 const char* pcSetupPci(void)
@@ -125,6 +141,17 @@ const char* pcSetupPci(void)
     if (!error) { error = pcInitIoPorts(); }
     if (!error) { error = pcPublishAcpiTree(&devices, memory.mappings, memory.mapping_count, &madt, counts); }
     if (!error) {
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t buses = configs[i].config.end_bus - configs[i].config.start_bus + 1;
+            reserveWindow(configs[i].address, buses << 20);
+        }
+
+        for (uint32_t i = 0; i < memory.mapping_count; ++i) {
+            reserveWindow(memory.mappings[i].address, memory.mappings[i].size);
+        }
+
+        reserveWindow(pcIoPortBase(), 65536);
+
         kprintf("[PCIE] %u firmware host(s), %u guest memory window(s), %s device tree\n",
             count, memory.mapping_count, tree.present ? "supplied" : "published");
     }

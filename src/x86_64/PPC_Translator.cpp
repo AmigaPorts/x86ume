@@ -672,16 +672,16 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     } while (!unit);
 
     unit->ptu_CompileTime = time_end - time_start;
-    unit->ptu_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode) |
+    unit->ptu_HostEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->ptu_HostCode) |
         UINT64_C(0x0000001000000000));
     // Both the translation buffer and the unit have whole cache lines.
-    CopyAligned64(unit->ptu_ARMCode, local_translator.tc_CodeStart, line_length);
-    arm_flush_cache(reinterpret_cast<uintptr_t>(unit->ptu_ARMCode), line_length);
-    arm_icache_invalidate(reinterpret_cast<uintptr_t>(unit->ptu_ARMEntryPoint), line_length);
-    __builtin_prefetch(unit->ptu_ARMEntryPoint, 0, 3);
-    if (line_length > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->ptu_ARMEntryPoint) + 64, 0, 3); }
+    CopyAligned64(unit->ptu_HostCode, local_translator.tc_CodeStart, line_length);
+    arm_flush_cache(reinterpret_cast<uintptr_t>(unit->ptu_HostCode), line_length);
+    arm_icache_invalidate(reinterpret_cast<uintptr_t>(unit->ptu_HostEntryPoint), line_length);
+    __builtin_prefetch(unit->ptu_HostEntryPoint, 0, 3);
+    if (line_length > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->ptu_HostEntryPoint) + 64, 0, 3); }
     unit->ptu_PPCInsnCnt = local_translator.tc_InsnCount;
-    unit->ptu_ARMInsnCnt = local_translator.native().instructionCount();
+    unit->ptu_HostInsnCnt = local_translator.native().instructionCount();
     unit->ptu_PPCAddress = address;
     unit->ptu_DataRelocated = (ctx->MSR & BE32(MSR_DR)) != 0;
     unit->ptu_PPCLow = reinterpret_cast<uintptr_t>(ppc_low);
@@ -699,8 +699,8 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     if (debug_level) {
         kprintf("[PPC] Block checksum: %08x, Fingerprint: %08x\n", unit->ptu_CRC32, unit->ptu_Fingerprint);
         kprintf("[PPC] Compile time: %d, Verify time: %d\n", unit->ptu_CompileTime, unit->ptu_VerifyTime);
-        kprintf("[PPC] x86_64 code at %p\n-- x86_64 Code dump --\n", unit->ptu_ARMEntryPoint);
-        auto* bytes = reinterpret_cast<const uint8_t*>(unit->ptu_ARMCode);
+        kprintf("[PPC] x86_64 code at %p\n-- x86_64 Code dump --\n", unit->ptu_HostEntryPoint);
+        auto* bytes = reinterpret_cast<const uint8_t*>(unit->ptu_HostCode);
         for (size_t i = 0; i < line_length; ++i) {
             if (i % 20 == 0) { kprintf("   "); }
             kprintf(" %02x", bytes[i]);

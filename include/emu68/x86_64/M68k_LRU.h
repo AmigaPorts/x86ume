@@ -10,7 +10,7 @@
 #pragma once
 
 #include "config.h"
-#include "support.h"
+#include <support.h>
 
 // Every translated unit entry is aligned to 64 bytes.
 #define LRU_VERIFY_TAG ((uintptr_t)1)

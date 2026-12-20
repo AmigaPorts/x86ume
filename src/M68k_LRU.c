@@ -85,7 +85,7 @@ void LRU_InsertBlock(struct M68KTranslationUnit *unit)
 
     // Insert new entry
     e[loc].m68k = unit->mt_M68kAddress;
-    e[loc].arm = unit->mt_ARMEntryPoint;
+    e[loc].arm = unit->mt_HostEntryPoint;
 
     // Touch the last used
     touchWay(e, mask);

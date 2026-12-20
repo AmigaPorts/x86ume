@@ -8,6 +8,7 @@
 */
 
 #include "globals.h"
+#include "address_space.h"
 #include <stdint.h>
 #include "libdeflate.h"
 #include "config.h"
@@ -316,6 +317,8 @@ __asm__(
 
 void boot(void *dtree)
 {
+    extern uint32_t powerpc_rom_size;
+    extern uint32_t powerpc_stack_size;
     uintptr_t kernel_top_virt = ((uintptr_t)boot + (KERNEL_SYS_PAGES << 21)) & ~((1 << 21)-1);
     uintptr_t pool_size = kernel_top_virt - (uintptr_t)&__bootstrap_end;
     uintptr_t top_of_ram = 0;
@@ -331,6 +334,8 @@ void boot(void *dtree)
     /* PC framebuffer storage is supplied by firmware or the PCI device. */
     vid_memory = 0;
 
+    addressSpaceInit();
+
     /* Initialize tlsf */
     tlsf = tlsf_init_with_memory(&__bootstrap_end, pool_size);
 
@@ -344,6 +349,18 @@ void boot(void *dtree)
     dt_parse((void*)dtree);
 
     configureEmu68();
+
+    const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "ppc-enable");
+
+    if (powerpc_enabled) {
+        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size);
+        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size);
+    }
+
+    addressSpaceAllocFixed(0xdeadbeef, 4);
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+    addressSpaceAllocFixed(PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE);
+#endif
 
     /*
         At this place we have local memory manager but no MMU set up yet.
@@ -504,7 +521,7 @@ void boot(void *dtree)
         jit_tlsf = tlsf_init_with_memory((void*)globals.m68k_jit_virt_base, m68k_jit_size);
 
         /* If PPC was enabled, create proper MMU map here */
-        if (dt_find_property(dt_find_node("/emu68"), "ppc-enable"))
+        if (powerpc_enabled)
         {
             globals.ppc_jit_virt_base = (void*)0xffffffe200000000ULL;
             mmu_map((uintptr_t)globals.ppc_jit_phys_base, (uintptr_t)globals.ppc_jit_virt_base, ppc_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
@@ -671,6 +688,9 @@ void M68K_StartEmu(void* addr, void* fdt)
     struct M68KState m68k;
     cache_setup();
     M68K_InitializeCache();
+
+    addressSpaceDump();
+
     M68K_InitContext(&m68k, addr, fdt);
     kprintf("[JIT]\n");
     M68K_PrintContext(&m68k);

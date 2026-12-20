@@ -35,17 +35,16 @@ enum LogoTheme {
     WB20i
 };
 
-extern struct EmuLogo EmuLogo;
-
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+extern struct EmuLogo EmuLogo;
 uint16_t map_color(uint8_t gray);
 void put_char(uint8_t c);
 struct EmuLogo *rle_decode(uint8_t *logo_rle, uint32_t length);
 void draw_logo(struct EmuLogo *logo, uint32_t start_x, uint32_t start_y);
-void display_logo();
+void display_logo(void);
 
 #ifdef __cplusplus
 }

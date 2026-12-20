@@ -200,14 +200,20 @@ void put_char(uint8_t c)
 {
     if (framebuffer && pitch)
     {
-        uint16_t *pos_in_image = (uint16_t*)((uintptr_t)framebuffer + (text_y * 16 + 5)* pitch);
-        pos_in_image += 4 + text_x * 8;
-
         if (c == 10) {
             text_x = 0;
             text_y++;
         }
         else if (c >= 32) {
+            /* The complete doubled glyph must fit, including the text margins. */
+            uintptr_t row = (uintptr_t)text_y * 16 + 5;
+            uintptr_t column = (uintptr_t)text_x * 8 + 4;
+
+            if (row + 16 > fb_height || column + 8 > fb_width) {
+                return;
+            }
+
+            uint16_t *pos_in_image = (uint16_t *)((uintptr_t)framebuffer + row * pitch) + column;
             uint32_t loc = (topaz8_charloc[c - 32] >> 16) >> 3;
             const uint8_t *data = &topaz8_chardata[loc];
 

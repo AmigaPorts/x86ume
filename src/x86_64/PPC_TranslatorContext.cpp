@@ -245,7 +245,7 @@ void PPCTranslatorContext::emitException(uint16_t type, ProgramCause cause)
 void PPCTranslatorContext::putToLocalState(PPCLocalState* state)
 {
     if (!good()) { return; }
-    state->pls_ARMOffset = native().size();
+    state->pls_HostOffset = native().size();
     state->pls_PPCPtr = tc_PPCCodePtr;
     state->pls_PCRel = tc_pc_rel;
     gpr.putToLocalState(state->pls_RegMap);

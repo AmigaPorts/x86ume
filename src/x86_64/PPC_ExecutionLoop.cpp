@@ -73,11 +73,11 @@ static uint32_t* FindUnitQuick(uint32_t pc, uint32_t physical)
     uint32_t hash = (pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
     for (auto node : ICache[hash]) {
         if (node->ptu_Key == key.key && matchesPage(node, physical)) {
-            __builtin_prefetch(node->ptu_ARMEntryPoint, 0, 3);
+            __builtin_prefetch(node->ptu_HostEntryPoint, 0, 3);
 #if EMU68_USE_LRU
-            if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_ARMEntryPoint); }
+            if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
 #endif
-            return (uint32_t*)node->ptu_ARMEntryPoint;
+            return (uint32_t*)node->ptu_HostEntryPoint;
         }
     }
     return nullptr;
@@ -177,12 +177,12 @@ void PPCMainLoop()
                 // look like a normal standalone return.
                 if (!node) { translationFailed(copy_pc); }
 #if EMU68_USE_LRU
-                if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_ARMEntryPoint); }
+                if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
 #endif
                 ctx = GET_HOST_CTX();
                 pc = BE32(ctx->PC);
                 ppc_last_pc = pc;
-                native_code = node->ptu_ARMEntryPoint;
+                native_code = node->ptu_HostEntryPoint;
             }
         }
         if (pc != physical || (ctx->MSR & BE32(MSR_DR))) { ppc_last_pc = UINT32_MAX; }
@@ -281,3 +281,6 @@ extern "C" void PPCReportInterrupt(int interrupt)
             break;
     }
 }
+
+uint32_t powerpc_rom_size = sizeof(Emu68::PPC::ppc_rom_img);
+uint32_t powerpc_stack_size = sizeof(Emu68::PPC::ppc_tmp_stack);

@@ -90,17 +90,17 @@ static void emitChainJump(Emitter& e, uint32_t target, bool check_pc)
     Fixup wrong_pc{};
     if (check_pc) {
         e.arithmeticMemory(Arithmetic::CMP, Width::LONG,
-            Address(RAX, offsetof(M68kChainSlot, pc)), TC::NATIVE_PC, false);
+            Address(RAX, offsetof(ChainSlot, cs_M68kAddress)), TC::NATIVE_PC, false);
         wrong_pc = e.jump(NOT_EQUAL);
     }
     e.load64(RCX, TC::NATIVE_CTX, offsetof(M68KState, JIT_EPOCH));
-    e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(M68kChainSlot, epoch)),
+    e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(ChainSlot, cs_Epoch)),
         RCX, false);
     auto stale = e.jump(NOT_EQUAL);
     e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
         Address(TC::NATIVE_CTX, offsetof(M68KState, INT64)), 0, false);
     auto interrupt = e.jump(NOT_EQUAL);
-    e.jump(Address(RAX, offsetof(M68kChainSlot, entry)));
+    e.jump(Address(RAX, offsetof(ChainSlot, cs_HostEntry)));
     if (check_pc) { e.bind(wrong_pc, e.size()); }
     e.bind(stale, e.size());
     e.bind(interrupt, e.size());
@@ -108,7 +108,7 @@ static void emitChainJump(Emitter& e, uint32_t target, bool check_pc)
 
     // The slot moves with the exit when the builder relocates a side branch.
     e.bind(address, e.size());
-    M68kChainSlot slot = {0, CHAIN_EPOCH_NONE, target};
+    ChainSlot slot = {0, CHAIN_EPOCH_NONE, target};
     e.append(reinterpret_cast<const uint8_t*>(&slot), sizeof(slot), 0);
 }
 
@@ -595,7 +595,7 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
             if (found > 0 && insn_count - found - 1 > depth - insn_count) { break; }
         }
         auto& state = local_state[insn_count];
-        state.mls_ARMOffset = out_code;
+        state.mls_HostOffset = out_code;
         state.mls_M68kPtr = in_code;
         state.mls_PCRel = _pc_rel;
         gpr.putToLocalState(state.mls_RegMap);
@@ -836,9 +836,9 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
             return nullptr;
         }
 
-        CopyAligned64(unit->mt_ARMCode, jit_scratch, code_size);
+        CopyAligned64(unit->mt_HostCode, jit_scratch, code_size);
         unit->mt_CodeSize = code_size;
-        unit->mt_ARMInsnCnt = ctx.native().instructionCount();
+        unit->mt_HostInsnCnt = ctx.native().instructionCount();
         unit->mt_M68kInsnCnt = ctx.result.m68k_count;
         unit->mt_M68kLow = reinterpret_cast<uintptr_t>(ctx.result.low);
         unit->mt_M68kHigh = reinterpret_cast<uintptr_t>(ctx.result.high);
@@ -853,13 +853,13 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
 
     // Keep the original writable/executable pool aliases. Both are canonical
     // x86_64 virtual addresses; startup maps the same underlying JIT pages.
-    unit->mt_ARMEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->mt_ARMCode) |
+    unit->mt_HostEntryPoint = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(unit->mt_HostCode) |
         M68K_JIT_EXEC_ALIAS);
     // The translating CPU executes these write-back pages through their
     // second alias. Serialize its instruction fetch after the final write.
     cpuSynchronizeInstructions();
-    __builtin_prefetch(unit->mt_ARMEntryPoint, 0, 3);
-    if (unit->mt_CodeSize > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->mt_ARMEntryPoint) + 64, 0, 3); }
+    __builtin_prefetch(unit->mt_HostEntryPoint, 0, 3);
+    if (unit->mt_CodeSize > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->mt_HostEntryPoint) + 64, 0, 3); }
     unit->mt_Epoch = EPOCH;
     unit->mt_UseCount = 0;
     unit->mt_FetchCount = 0;
@@ -876,8 +876,8 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     __m68k_state->JIT_CACHE_MISS = BE32(BE32(__m68k_state->JIT_CACHE_MISS) + 1);
     if (debug_level) {
         kprintf("[ICache]   Block checksum: %08x, Fingerprint: %08x\n", unit->mt_CRC32, unit->mt_Fingerprint);
-        kprintf("[ICache]   x86_64 code at %p\n-- x86_64 Code dump --\n", unit->mt_ARMEntryPoint);
-        const auto* bytes = reinterpret_cast<const uint8_t*>(unit->mt_ARMCode);
+        kprintf("[ICache]   x86_64 code at %p\n-- x86_64 Code dump --\n", unit->mt_HostEntryPoint);
+        const auto* bytes = reinterpret_cast<const uint8_t*>(unit->mt_HostCode);
         for (unsigned i = 0; i < unit->mt_CodeSize; ++i) {
             if (!(i % 20)) { kprintf("   "); }
             kprintf(" %02x", bytes[i]);
@@ -888,7 +888,7 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
             kprintf("\n-- Local State --\n");
             for (unsigned i = 0; i < unit->mt_M68kInsnCnt; ++i) {
                 if (!local_state[i].mls_M68kPtr) { continue; }
-                kprintf("    %p -> %08x", local_state[i].mls_M68kPtr, local_state[i].mls_ARMOffset);
+                kprintf("    %p -> %08x", local_state[i].mls_M68kPtr, local_state[i].mls_HostOffset);
                 for (unsigned r = 0; r < 16; ++r) {
                     uint8_t reg = local_state[i].mls_RegMap[r];
                     if (reg != 0xff) { kprintf(" %c%d=r%d%s", r < 8 ? 'D' : 'A', r % 8,
@@ -915,12 +915,12 @@ void M68K_DumpStats()
             kprintf("[ICache]   Unit %p, mt_UseCount=%lld, mt_FetchCount=%lld, M68K address %08x "
                 "(range %08x-%08x)\n[ICache]      M68K insn count=%d, x86_64 insn count=%d\n",
                 unit, unit->mt_UseCount, unit->mt_FetchCount, unit->mt_M68kAddress,
-                unit->mt_M68kLow, unit->mt_M68kHigh, unit->mt_M68kInsnCnt, unit->mt_ARMInsnCnt);
+                unit->mt_M68kLow, unit->mt_M68kHigh, unit->mt_M68kInsnCnt, unit->mt_HostInsnCnt);
         }
         size += sizeof(M68KTranslationUnit) + unit->mt_CodeSize;
         m68k_count += unit->mt_M68kInsnCnt;
-        total_native_count += unit->mt_ARMInsnCnt;
-        native_count += unit->mt_ARMInsnCnt - unit->mt_PrologueSize - unit->mt_EpilogueSize;
+        total_native_count += unit->mt_HostInsnCnt;
+        native_count += unit->mt_HostInsnCnt - unit->mt_PrologueSize - unit->mt_EpilogueSize;
     }
     kprintf("[ICache] In total %d units (%d bytes) in cache\n", count, size);
     uint32_t mean = m68k_count ? 100 * native_count / m68k_count : 0;

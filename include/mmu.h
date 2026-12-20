@@ -16,6 +16,7 @@ extern "C" {
 
 #include <stdint.h>
 
+/* Low attributes passed to mmu_map(). */
 #define MMU_NG          0x800
 #define MMU_ACCESS      0x400
 #define MMU_ISHARE      0x300

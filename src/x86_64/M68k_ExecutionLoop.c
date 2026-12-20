@@ -59,11 +59,11 @@ static uint32_t* FindUnitQuick(uint32_t pc)
     ForeachNode(&ICache[hash], node) {
         struct M68KTranslationUnit* unit = (void*)node;
         if (unit->mt_Key == key.key) {
-            __builtin_prefetch(unit->mt_ARMEntryPoint, 0, 3);
+            __builtin_prefetch(unit->mt_HostEntryPoint, 0, 3);
 #if EMU68_USE_LRU
             LRU_InsertBlock(unit);
 #endif
-            return unit->mt_ARMEntryPoint;
+            return unit->mt_HostEntryPoint;
         }
     }
     return NULL;
@@ -93,11 +93,11 @@ static void* validateCode(void* code)
     // Original SYSValidateUnit path. Resolve the LRU verification tag before
     // the call: x86 has no AArch64 tagged instruction-abort address contract.
     uintptr_t entry = (uintptr_t)code & ~LRU_VERIFY_TAG;
-    uintptr_t address = (entry & ~M68K_JIT_EXEC_ALIAS) - offsetof(struct M68KTranslationUnit, mt_ARMCode);
+    uintptr_t address = (entry & ~M68K_JIT_EXEC_ALIAS) - offsetof(struct M68KTranslationUnit, mt_HostCode);
     struct M68KTranslationUnit* unit = (void*)address;
     uint32_t pc = unit->mt_M68kAddress;
     unit = M68K_VerifyUnit(unit);
-    if (unit) { unit->mt_ARMEntryPoint = (void*)entry; }
+    if (unit) { unit->mt_HostEntryPoint = (void*)entry; }
     else {
         // Verification freed the unit. Variable-length replacement code may
         // occupy a different allocation; never retain the tagged old pointer.
@@ -106,7 +106,7 @@ static void* validateCode(void* code)
         if (!unit) { translationFailed(pc); }
         m68k_last_pc = UINT32_MAX;
     }
-    return unit->mt_ARMEntryPoint;
+    return unit->mt_HostEntryPoint;
 }
 
 static __attribute__((noinline, cold)) void* findOrTranslateCode(struct M68KState* ctx, uint32_t pc)
@@ -123,7 +123,7 @@ static __attribute__((noinline, cold)) void* findOrTranslateCode(struct M68KStat
 #if EMU68_USE_LRU
     if (cache_enabled) { LRU_InsertBlock(unit); }
 #endif
-    return unit->mt_ARMEntryPoint;
+    return unit->mt_HostEntryPoint;
 }
 
 void MainLoop(void)
@@ -202,10 +202,10 @@ void MainLoop(void)
         } else if (returned_slot) {
             // Only link directly to an already verified unit. The slow path
             // can evict the previous unit and invalidate its slot.
-            struct M68kChainSlot* slot = (void*)(returned_slot & ~M68K_JIT_EXEC_ALIAS);
-            slot->entry = (uintptr_t)code;
-            slot->pc = pc;
-            slot->epoch = ctx->JIT_EPOCH;
+            struct ChainSlot* slot = (void*)(returned_slot & ~M68K_JIT_EXEC_ALIAS);
+            slot->cs_HostEntry = (uintptr_t)code;
+            slot->cs_M68kAddress = pc;
+            slot->cs_Epoch = ctx->JIT_EPOCH;
         }
 
         register uint32_t native_pc __asm__("r14") = pc;

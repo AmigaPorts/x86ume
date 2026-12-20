@@ -38,7 +38,7 @@ __attribute__((noinline)) void check_cacr(struct M68KState* state, uint32_t* las
 
         while ((n = REMTAIL(&LRU))) {
             struct M68KTranslationUnit* unit = (void*)((char*)n - offsetof(struct M68KTranslationUnit, mt_LRUNode));
-            uintptr_t start = (uintptr_t)unit->mt_ARMEntryPoint;
+            uintptr_t start = (uintptr_t)unit->mt_HostEntryPoint;
 
             // Retain exactly the unit which disabled the instruction cache.
             // Instruction count cannot describe a variable-length code span.

@@ -7,7 +7,8 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 
-#pragma once
+#ifndef _DISPLAY_H
+#define _DISPLAY_H
 
 #include <stdint.h>
 
@@ -16,9 +17,11 @@ extern "C" {
 #endif
 
 struct Size { uint16_t width; uint16_t height; };
-struct Size get_display_size();
+struct Size get_display_size(void);
 void init_display(struct Size dimensions, void **framebuffer, uint32_t *pitch);
 
 #ifdef __cplusplus
 }
 #endif
+
+#endif /* _DISPLAY_H */

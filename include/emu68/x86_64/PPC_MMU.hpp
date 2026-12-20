@@ -2,7 +2,7 @@
 #pragma once
 
 #include "PPC.h"
-#include "support.h"
+#include <support.h>
 
 namespace Emu68::PPC {
 

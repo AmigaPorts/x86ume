@@ -799,7 +799,7 @@ void SYSHandler(uint32_t vector, struct CpuExceptionFrame* ctx)
     extern struct List LRU;
     for (struct Node* node = LRU.lh_Head.ln_Next; node && node->ln_Next; node = node->ln_Next) {
         struct M68KTranslationUnit* unit = (void*)((char*)node - offsetof(struct M68KTranslationUnit, mt_LRUNode));
-        uintptr_t entry = (uintptr_t)unit->mt_ARMEntryPoint;
+        uintptr_t entry = (uintptr_t)unit->mt_HostEntryPoint;
         if (rip >= entry && rip - entry < unit->mt_CodeSize) {
             size_t extent = mmuAccessibleSize(entry, unit->mt_CodeSize, 0);
             if (rip - entry < extent) { start = (const void*)entry; length = extent; }
