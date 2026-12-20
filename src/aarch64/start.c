@@ -671,6 +671,32 @@ void make_emu68_node()
         }
     }
 
+
+    /* Create vc4-mem property if it doesn't exist */
+    if (!dt_find_property(e, "pcie-window-size"))
+    {
+        uint32_t sz = 0x04000000;
+        dt_add_property(e, "pcie-window-size", &sz, sizeof(sz));
+    }
+    else
+    {
+        /* vc4-mem property exists, user passed the requested size in megabytes */
+        uint32_t *sz = (uint32_t*)dt_find_property(e, "pcie-window-size")->op_value;
+        
+        /* If user-specified size is below 1024, it is in megabytes */
+        if (*sz <= 1024) {
+            *sz = *sz << 20;
+        }
+
+        /* If user-specified size is lower than 64MB, make it 64MB now */
+        if (*sz < 0x04000000) {
+            *sz = 0x04000000;
+        }
+
+        /* Round up the size to 2MB page size boundary */
+        *sz = (*sz + 0x001FFFFF) & ~0x001FFFFF;
+    }
+
     /*
         Check if /emu68/cma node exists. If this is the case, MMU setup will assign 
         uncached memory for it. For now make sure the second 32 bit word of "reg"
@@ -894,27 +920,25 @@ void boot(void *dtree)
 
     /* If PowerPC is enabled, make sure the area for PPC is pre-allocated */
     if (powerpc_enabled) {
-        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size);
-        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size);
+        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size, "PowerPC Stack");
+        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size, "PowerPC Kernel");
     }
 
-    addressSpaceAllocFixed(0xdeadbeef, 4);
-    
+    addressSpaceAllocFixed(0xdeadbeef, 4, "Debug port");
+
     /* 
         On PiStorm targets (Amiga) pre-alloc holes for Zorro3 space, probably need the same for 
         non-pistorm FPGA targets
     */
 #ifdef PISTORM_ANY_MODEL
-    addressSpaceAllocFixed(0xff000000, 65536);
+    addressSpaceAllocFixed(0xff000000, 65536, "Zorro3 Config");
 
     if (powerpc_enabled) {    
-        addressSpaceAllocFixed(0xff010000, 0xfff00000 - powerpc_stack_size - 0xff010000);
-        addressSpaceAllocFixed(0xfff00000 + powerpc_rom_size, 0x100000000ULL - 0xfff00000 - powerpc_rom_size);
+        addressSpaceAllocFixed(0xff010000, 0xfff00000 - powerpc_stack_size - 0xff010000, "Reserved");
+        addressSpaceAllocFixed(0xfff00000 + powerpc_rom_size, 0x100000000ULL - 0xfff00000 - powerpc_rom_size, "Reserved");
     } else {
-        addressSpaceAllocFixed(0xff010000, 0x100000000ULL - 0xff010000);
+        addressSpaceAllocFixed(0xff010000, 0x100000000ULL - 0xff010000, "Reserved");
     }
-    
-
 #endif
 
     /*
@@ -1119,8 +1143,13 @@ void boot(void *dtree)
                     sys_memory[block].mb_Base + sys_memory[block].mb_Size - 1, 
                     sys_memory[block].mb_Size >> 20);
             
+            /* 
+                Get the first allocated address in top 2G address space, subtract 2MB + 1 byte, 
+                then round to 2MB boundary - this way we create a memory hole, just in case... 
+            */
+            const uint32_t top_limit = (addressSpaceLowestAllocated() - 0x00200000 - 1) & 0xffe00000;
             
-            if (sys_memory[block].mb_Base < 0xf2000000)
+            if (sys_memory[block].mb_Base < top_limit)
             {
                 uint64_t size = sys_memory[block].mb_Size;
 
@@ -1133,9 +1162,9 @@ void boot(void *dtree)
                 }
                 else
                 {
-                    if (sys_memory[block].mb_Base + size > 0xf2000000)
+                    if (sys_memory[block].mb_Base + size > top_limit)
                     {
-                        size = 0xf2000000 - sys_memory[block].mb_Base;
+                        size = top_limit - sys_memory[block].mb_Base;
                     }
                 }
 
