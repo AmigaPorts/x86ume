@@ -2,6 +2,7 @@
 #include "emu68/pc/pci_bars.h"
 
 #include "emu68/pc/pci_mapping.h"
+#include "address_space.h"
 #include "support.h"
 #include "tlsf.h"
 
@@ -49,9 +50,8 @@ static int writeConfig(void* context, uint32_t offset, unsigned width, uint32_t 
     return 1;
 }
 
-// The old planner already exposes complete low producer windows and the
-// first 64 MiB of each high window. Probe only BARs in larger high producers;
-// their full extent cannot be inferred from the assigned base alone.
+// Keep low BARs at their firmware addresses. High BARs only need separate
+// mappings if their producer extends beyond the configured aperture.
 static int selectSpan(void* context, uint64_t address, uint32_t flags)
 {
     const struct PcPciRoot* root = ((const struct ConfigAccess*)context)->root;
@@ -60,10 +60,12 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
         if (((flags ^ range->flags) & UINT32_C(0x03000000)) ||
             address < range->pci_address || address - range->pci_address >= range->size) { continue; }
         uint64_t physical = range->cpu_address + address - range->pci_address;
-        if (physical < UINT64_C(0x100000000)) { return 0; }
+        if (physical < UINT64_C(0x100000000)) {
+            return physical >= AS_BASE;
+        }
         uint64_t start = range->cpu_address > UINT64_C(0x100000000) ?
             range->cpu_address : UINT64_C(0x100000000);
-        return range->cpu_address + range->size - start > UINT64_C(0x04000000) - (start & 4095);
+        return range->cpu_address + range->size - start > pcPciWindowSize(root->window_size) - (start & 4095);
     }
     // Leave unrelated low firmware assignments under the existing policy.
     return address < UINT64_C(0x100000000) ? 0 : -1;
@@ -101,23 +103,11 @@ static const char* collectSpan(void* context, uint64_t address, uint64_t size, u
     return NULL;
 }
 
-static int needsAssignedSpans(const struct PcPciRoot* root)
-{
-    for (uint32_t i = 0; i < root->ranges.count; ++i) {
-        const struct PcPciRange* range = &root->ranges.entries[i];
-        if (((range->flags >> 24) & 3) < 2) { continue; }
-        uint64_t start = range->cpu_address > UINT64_C(0x100000000) ?
-            range->cpu_address : UINT64_C(0x100000000);
-        uint64_t end = range->cpu_address + range->size;
-        if (end > start && end - start > UINT64_C(0x04000000) - (start & 4095)) { return 1; }
-    }
-    return 0;
-}
-
 const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     const struct PcPciConfigMapping* configs)
 {
     if (!roots || (roots->count && (!roots->entries || !configs))) { return "Invalid assigned PCI memory request"; }
+    int relocate = 0;
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
         if (root->assigned.entries || root->assigned.count ||
@@ -125,10 +115,23 @@ const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
             root->config.start_bus != configs[i].config.start_bus ||
             root->config.end_bus != configs[i].config.end_bus ||
             root->config.segment != configs[i].config.segment) { return "Invalid assigned PCI host"; }
+        for (uint32_t j = 0; j < root->ranges.count; ++j) {
+            const struct PcPciRange* range = &root->ranges.entries[j];
+            if (((range->flags >> 24) & 3) >= 2 &&
+                (range->cpu_address < 0x1000000 || range->cpu_address + range->size > UINT64_C(0x100000000))) {
+                relocate = 1;
+            }
+        }
     }
+
+    // All roots share one guest address space, including roots without
+    // high ranges of their own.
+    if (!relocate) {
+        return NULL;
+    }
+
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
-        if (!needsAssignedSpans(root)) { continue; }
         struct ConfigAccess config = {configs[i].address,
             ((uint32_t)root->config.end_bus - root->config.start_bus + 1) << 20, root};
         struct PcPciBarAccess access = {&config, readConfig, writeConfig, selectSpan};

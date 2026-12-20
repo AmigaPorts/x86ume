@@ -13,6 +13,8 @@
 #include "devicetree.h"
 #include "support.h"
 
+uint32_t pcPeripheralBase = 0xf2000000;
+
 static uint64_t memoryValue(const uint8_t* data, unsigned cells)
 {
     uint64_t value = 0;

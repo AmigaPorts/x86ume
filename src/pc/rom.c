@@ -7,6 +7,7 @@
     with this file, You can obtain one at http://mozilla.org/MPL/2.0/.
 */
 #include "emu68/pc/rom.h"
+#include "emu68/pc/memory.h"
 #include "emu68/pc/amiga.h"
 #include "emu68/pc/autoconfig.h"
 #include "emu68/x86_64/vectors.h"
@@ -78,7 +79,7 @@ const char* pcLoadRom(const void* image, uintptr_t size)
 
     struct PcRomInfo* info = tlsf_malloc(tlsf, sizeof(*info));
     if (!info) { return "Not enough memory for ROM boot information"; }
-    const char* error = pcBuildRomInfo(info, sys_memory, limit_2g ? 0x80000000 : 0xf2000000);
+    const char* error = pcBuildRomInfo(info, sys_memory, limit_2g ? 0x80000000 : pcPeripheralBase);
     for (unsigned i = 0; !error && i < BE32(info->memory_count); ++i) {
         uintptr_t base = BE32(info->memory[i].base), size = BE32(info->memory[i].size);
         if (mmuAccessibleSize(base, size, 1) != size) {
@@ -161,8 +162,8 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     // 64 KiB beneath that stack top before placing the FDT or exporting RAM.
     uintptr_t stack_limit = (((uintptr_t)entry - 4096) & ~4095UL) - 65536;
     if (limit > stack_limit) { limit = stack_limit; }
-    if (limit > (limit_2g ? 0x80000000u : 0xf2000000u)) {
-        limit = limit_2g ? 0x80000000u : 0xf2000000u;
+    if (limit > (limit_2g ? 0x80000000u : pcPeripheralBase)) {
+        limit = limit_2g ? 0x80000000u : pcPeripheralBase;
     }
     const char* error = pcBuildRomInfo(&info, sys_memory, limit);
     if (error) { return error; }

@@ -177,6 +177,7 @@ set(OVERLAY_FILES
     src/overlays/swap_df0.dts
     src/overlays/logger.dts
     src/overlays/cma.dts
+    src/overlays/pcie.dts
 )
 
 build_devicetree(OVERLAY_FILES)

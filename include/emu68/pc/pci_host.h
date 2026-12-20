@@ -8,14 +8,33 @@ extern "C" {
 
 struct uacpi_namespace_node;
 
+#define PC_PCI_DEFAULT_WINDOW 0x04000000u
+
 struct PcPciRoot {
     struct PcAcpiConfig config;
     struct PcPciResources resources; // Retain original spaces/attributes for mapping policy.
     struct PcPciRanges ranges;
     struct PcPciRanges assigned; // Exact firmware BAR spans, only for the PC MMU layout.
     struct PcPciInterrupts interrupts; // Explicit _PRT routes from the root and described bridges.
+    uint32_t window_size; // Spare high MMIO per producer, in bytes. Zero selects the default.
     uint8_t routing_present; // Root _PRT presence, independent of downstream tables.
 };
+
+// Match /emu68/pcie-window-size. Small values are MiB, larger ones
+// are byte counts. Round to a 2 MiB page without overflowing the cell.
+static inline uint32_t pcPciWindowSize(uint32_t value)
+{
+    if (value <= 1024) {
+        value <<= 20;
+    }
+    if (value < PC_PCI_DEFAULT_WINDOW) {
+        return PC_PCI_DEFAULT_WINDOW;
+    }
+    if (value > 0x40000000) {
+        return 0x40000000;
+    }
+    return (value + 0x001fffff) & ~0x001fffffu;
+}
 
 // Read a PCI root found through PNP0A03/PNP0A08 in the initialized APIC-model
 // namespace. Evaluate _SEG, _BBN, _CRS and the hierarchy's _PRT, match MCFG coverage,

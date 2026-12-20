@@ -15,6 +15,7 @@
 #include "emu68/pc/io_apic.h"
 #include "emu68/x86_64/mmu.h"
 #include "address_space.h"
+#include "devicetree.h"
 #include "support.h"
 #include "tlsf.h"
 
@@ -42,7 +43,7 @@ static const char* selectConfig(const struct PcPciRoots* roots, struct PcPciConf
 
 /* PC windows already have guest addresses. Track only the part of each
    validated mapping inside the allocator's upper half of the address space. */
-static void reserveWindow(uint32_t address, uint64_t size)
+static void reserveWindow(uint32_t address, uint64_t size, const char* name)
 {
     uint64_t end = address + size;
 
@@ -51,7 +52,7 @@ static void reserveWindow(uint32_t address, uint64_t size)
     }
 
     if (end > address) {
-        addressSpaceAllocFixed(address, end - address);
+        addressSpaceAllocFixed(address, end - address, name);
     }
 }
 
@@ -118,7 +119,23 @@ const char* pcSetupPci(void)
         error = pcPlanPciTreeMemory(&roots, &tree, configs, &memory);
         if (!error) { error = pcCheckPciConfig(configs, count); }
     } else if (!error) {
-        error = selectConfig(&roots, configs);
+        of_node_t* emu = dt_find_node("/emu68");
+        of_property_t* property = dt_find_property(emu, "pcie-window-size");
+        if (property && property->op_length != sizeof(uint32_t)) {
+            error = "Invalid PCIe window size";
+        } else {
+            uint32_t size = pcPciWindowSize(dt_get_property_value_u32(emu, "pcie-window-size", 0, 0));
+            uint32_t cell = BE32(size);
+            if (property) {
+                *(uint32_t*)property->op_value = cell;
+            } else {
+                dt_add_property(emu, "pcie-window-size", &cell, sizeof(cell));
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                roots.entries[i].window_size = size;
+            }
+            error = selectConfig(&roots, configs);
+        }
         if (!error) { error = pcMapPciConfig(configs, count); }
         if (!error) { error = pcReadPciAssignedMemory(&roots, configs); }
         if (!error) { error = pcPlanPciMemory(&roots, configs, &memory); }
@@ -143,14 +160,14 @@ const char* pcSetupPci(void)
     if (!error) {
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t buses = configs[i].config.end_bus - configs[i].config.start_bus + 1;
-            reserveWindow(configs[i].address, buses << 20);
+            reserveWindow(configs[i].address, buses << 20, "PCIe ECAM");
         }
 
         for (uint32_t i = 0; i < memory.mapping_count; ++i) {
-            reserveWindow(memory.mappings[i].address, memory.mappings[i].size);
+            reserveWindow(memory.mappings[i].address, memory.mappings[i].size, "PCIe MMIO");
         }
 
-        reserveWindow(pcIoPortBase(), 65536);
+        reserveWindow(pcIoPortBase(), 65536, "PCI I/O");
 
         kprintf("[PCIE] %u firmware host(s), %u guest memory window(s), %s device tree\n",
             count, memory.mapping_count, tree.present ? "supplied" : "published");

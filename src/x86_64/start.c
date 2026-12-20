@@ -26,10 +26,9 @@
 #include "cache.h"
 #include "spinlock.h"
 #include "intc.h"
-#if defined(FORCE_ROM_BOOT) || defined(AMIGA_MEMORY_LAYOUT)
 #include "emu68/pc/rom.h"
-#endif
 #include "emu68/pc/boot_info.h"
+#include "emu68/pc/memory.h"
 #include "emu68/pc/intc.h"
 #include "emu68/pc/devicetree.h"
 #include "emu68/pc/pci_setup.h"
@@ -353,14 +352,20 @@ void boot(void *dtree)
     const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "ppc-enable");
 
     if (powerpc_enabled) {
-        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size);
-        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size);
+        addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size, "PowerPC Stack");
+        addressSpaceAllocFixed(0xfff00000, powerpc_rom_size, "PowerPC Kernel");
     }
 
-    addressSpaceAllocFixed(0xdeadbeef, 4);
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-    addressSpaceAllocFixed(PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE);
-#endif
+    addressSpaceAllocFixed(0xdeadbeef, 4, "Debug port");
+    addressSpaceAllocFixed(PC_ROM_BOARD_ADDRESS, PC_ROM_BOARD_SIZE, "Boot ROM");
+    addressSpaceAllocFixed(0xff000000, 65536, "Zorro3 Config");
+
+    if (powerpc_enabled) {
+        addressSpaceAllocFixed(0xff010000, 0xfff00000 - powerpc_stack_size - 0xff010000, "Reserved");
+        addressSpaceAllocFixed(0xfff00000 + powerpc_rom_size, 0x100000000ULL - 0xfff00000 - powerpc_rom_size, "Reserved");
+    } else {
+        addressSpaceAllocFixed(0xff010000, 0xff0000, "Reserved");
+    }
 
     /*
         At this place we have local memory manager but no MMU set up yet.
@@ -401,6 +406,10 @@ void boot(void *dtree)
 
     /* Setup platform (peripherals etc) */
     platform_init();
+
+    /* Leave the same guard below the first reserved address as on AArch64.
+       PCI discovery runs after relocation and must preserve this RAM map. */
+    pcPeripheralBase = (addressSpaceLowestAllocated() - 0x00200000 - 1) & 0xffe00000;
 
     /* Setup debug console on serial port */
     setup_serial();
@@ -479,23 +488,13 @@ void boot(void *dtree)
                     sys_memory[block].mb_Base + sys_memory[block].mb_Size - 1,
                     sys_memory[block].mb_Size >> 20);
 
-            if (sys_memory[block].mb_Base < 0xf2000000)
+            const uint32_t top_limit = limit_2g ? 0x80000000u : pcPeripheralBase;
+            if (sys_memory[block].mb_Base < top_limit)
             {
                 uint64_t size = sys_memory[block].mb_Size;
-
-                if (limit_2g)
+                if (size > top_limit - sys_memory[block].mb_Base)
                 {
-                    if (sys_memory[block].mb_Base + size > 0x80000000)
-                    {
-                        size = 0x80000000 - sys_memory[block].mb_Base;
-                    }
-                }
-                else
-                {
-                    if (sys_memory[block].mb_Base + size > 0xf2000000)
-                    {
-                        size = 0xf2000000 - sys_memory[block].mb_Base;
-                    }
+                    size = top_limit - sys_memory[block].mb_Base;
                 }
 
                 mmu_map(sys_memory[block].mb_Base, sys_memory[block].mb_Base, size,

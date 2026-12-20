@@ -360,12 +360,12 @@ int SYSWriteValToAddr(uint64_t value, uint64_t value2, int size, uint64_t far)
     if (emu68IsRomAddress(far, size)) { return 1; }
     if (pcWriteAmigaAbsent(value, value2, far, size)) { return 1; }
     if (pcIsIoPortAccess(far, size)) { return pcWriteIoPort(value, size, far); }
-    if (pcIsPeripheralAccess(far, size)) { return 0; }
     if (far == 0xdeadbeef && size == 1) {
         kprintf("%c", value);
         return 1;
     }
 
+    if (pcIsPeripheralAccess(far, size)) { return 0; }
     if (!physical_fallback) { return 0; }
     switch (size) {
         case 1:

@@ -6,6 +6,7 @@
 #include "emu68/pc/rom.h"
 #include "emu68/pc/io_ports.h"
 #include "emu68/x86_64/mmu.h"
+#include "address_space.h"
 #include "mmu.h"
 #include "support.h"
 #include "tlsf.h"
@@ -243,23 +244,17 @@ static const char* relocateRange(struct PciLayout* layout, uint32_t host, const 
             return "Assigned PCI memory spans overlap partially";
         }
     }
-    uint64_t alignment = mapped >= 0x200000 ? 0x200000 : 4096;
-    uint64_t residue = (physical - offset) & (alignment - 1);
-    uint64_t candidate = 0xf2000000;
-    while (candidate < 0xff000000) {
-        uint64_t start = (candidate & ~(alignment - 1)) + residue;
-        if (start < candidate) { start += alignment; }
-        if (start >= 0xff000000 || mapped > UINT64_C(0xff000000) - start) { break; }
-        uint64_t end = start + mapped, position = start;
-        int blocked = 0;
-        while (position < end) {
-            uint64_t next = guestSpan(layout, position, end, 0, &blocked);
-            if (blocked) { candidate = next; break; }
-            position = next;
-        }
-        if (!blocked) { return appendRange(layout, host, source, physical, start + offset, size); }
+    // Keep the offset within a large page for unaligned bridge windows.
+    uint64_t padding = mapped >= 0x200000 ? (physical - offset) & 0x1fffff : 0;
+    if (mapped > AS_SIZE - padding) {
+        return "PCI memory aperture exceeds guest address space";
     }
-    return "No guest peripheral space for PCI memory aperture";
+
+    uint32_t base = addressSpaceAlloc(mapped + padding, "PCIe MMIO");
+    if (base == AS_INVALID) {
+        return "No guest peripheral space for PCI memory aperture";
+    }
+    return appendRange(layout, host, source, physical, base + padding + offset, size);
 }
 
 // A spare allocation window may intersect an already mapped assigned BAR.
@@ -343,6 +338,65 @@ void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout)
     *layout = (struct PcPciMemoryLayout){0};
 }
 
+// The PC discovers PCI after installing RAM and the firmware framebuffer.
+// Exclude those mappings and live low BARs before allocating high windows.
+// The ROM and debug page were already reserved at startup.
+static const char* reserveOccupied(const struct PciLayout* layout, const struct PcPciRoots* roots)
+{
+    uint64_t start = AS_BASE;
+    uint64_t reserved = 0;
+    uint64_t firmware_end = 0;
+    int firmware_ram = 0;
+
+    while (start < 0xff000000) {
+        int blocked;
+        uint64_t end = guestSpan(layout, start, 0xff000000, 0, &blocked);
+
+        for (uint32_t i = 0; i < roots->count; ++i) {
+            const struct PcPciRanges* bars = &roots->entries[i].assigned;
+            for (uint32_t j = 0; j < bars->count; ++j) {
+                const struct PcPciRange* bar = &bars->entries[j];
+                if (bar->cpu_address <= UINT32_MAX) {
+                    clipReservation(start, bar->cpu_address, bar->size, &end, &blocked);
+                }
+            }
+        }
+
+        if (start < 0xf2000000) {
+            if (start >= firmware_end) {
+                struct PcFirmwareMemoryRange range;
+                const char* error = pcReadFirmwareMemory(start, 0xf2000000 - start, &range);
+                if (error) {
+                    return error;
+                }
+                firmware_end = start + range.size;
+                firmware_ram = range.described && range.type != 2;
+            }
+            blocked |= firmware_ram;
+            end = minimum(end, firmware_end);
+        }
+
+        if (start == PC_ROM_BOARD_ADDRESS || start == 0xdeadb000) {
+            blocked = 0;
+            end = start + (start == PC_ROM_BOARD_ADDRESS ? PC_ROM_BOARD_SIZE : AS_PAGE_SIZE);
+        }
+
+        if (blocked && !reserved) {
+            reserved = start;
+        } else if (!blocked && reserved) {
+            if (!addressSpaceAllocFixed(reserved, start - reserved, "PC memory")) {
+                return "Cannot reserve existing PC mappings";
+            }
+            reserved = 0;
+        }
+        start = (end + AS_PAGE_SIZE - 1) & ~(AS_PAGE_SIZE - 1);
+    }
+    if (reserved && !addressSpaceAllocFixed(reserved, start - reserved, "PC memory")) {
+        return "Cannot reserve existing PC mappings";
+    }
+    return NULL;
+}
+
 const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
     struct PcPciMemoryLayout* result)
 {
@@ -397,7 +451,7 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
             }
             if (!error && end > UINT64_C(0x100000000)) {
                 uint64_t start = range->cpu_address > UINT64_C(0x100000000) ? range->cpu_address : UINT64_C(0x100000000);
-                error = checkPhysical(start, minimum(end - start, UINT64_C(0x04000000) - (start & 4095)));
+                error = checkPhysical(start, minimum(end - start, pcPciWindowSize(roots->entries[i].window_size) - (start & 4095)));
             }
             if (error) { return error; }
             for (uint32_t k = 0; k < roots->count; ++k) {
@@ -416,13 +470,20 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
         error = checkAssigned(&roots->entries[i]);
         if (error) { return error; }
     }
+    error = reserveOccupied(&layout, roots);
+    if (error) {
+        return error;
+    }
+
     // Map high BARs before the spare aperture so each device gets one
     // contiguous translation, even when it straddles the aperture boundary.
     for (uint32_t i = 0; i < roots->count && !error; ++i) {
         const struct PcPciRanges* assigned = &roots->entries[i].assigned;
         for (uint32_t j = 0; j < assigned->count && !error; ++j) {
             const struct PcPciRange* range = &assigned->entries[j];
-            error = relocateRange(&layout, i, range, range->cpu_address, range->size);
+            if (range->cpu_address > UINT32_MAX) {
+                error = relocateRange(&layout, i, range, range->cpu_address, range->size);
+            }
         }
     }
     // Allocate relocated windows first, so subsequent identity ranges leave
@@ -438,7 +499,7 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
             if (!error && end > UINT64_C(0x100000000)) {
                 uint64_t start = range->cpu_address > UINT64_C(0x100000000) ? range->cpu_address : UINT64_C(0x100000000);
                 error = relocateSpare(&layout, i, range, start,
-                    minimum(end - start, UINT64_C(0x04000000) - (start & 4095)));
+                    minimum(end - start, pcPciWindowSize(roots->entries[i].window_size) - (start & 4095)));
             }
         }
     }

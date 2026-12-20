@@ -42,13 +42,14 @@ struct PcPciMemoryLayout {
 // Plan the memory views of validated firmware roots, with one selected ECAM
 // placement per root. Keep usable low identity windows; relocate low Amiga-memory
 // conflicts and high windows into the original peripheral area. A relocated
-// spare aperture is bounded to 64 MiB, as on the original platform. Exact
+// spare aperture follows /emu68/pcie-window-size (default 64 MiB). Exact
 // firmware-assigned BAR spans are additionally mapped in full without moving BARs.
 // Retain bus addresses and flags while reporting only accessible guest ranges.
 // All physical pages must be firmware MMIO holes/reserved memory. Existing
 // identity mappings (including framebuffer policy) are retained for installation;
 // occupied aliases, config windows, ROM handoff and debug addresses are excluded.
 // Requires stable mappings and exclusive TLSF access after firmware discovery.
+// Uses the startup address space allocator. A failure stops startup.
 // No mapping, register writes, BAR assignment or publication. Input is immutable;
 // start with an empty result. Every error frees temporary allocations.
 const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,

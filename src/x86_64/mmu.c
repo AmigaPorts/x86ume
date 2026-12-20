@@ -670,7 +670,7 @@ static void discardReservationMappings(void)
 static uintptr_t reservationPhysical(uintptr_t address)
 {
     if (mmuAccessibleSize(address, 4, 0) == 4) { return mmu_virt2phys(address); }
-    if (address < UINT64_C(0xf2000000)) { return address; }
+    if (address < pcPeripheralBase) { return address; }
     return UINTPTR_MAX;
 }
 

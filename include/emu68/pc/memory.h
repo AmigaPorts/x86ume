@@ -7,13 +7,14 @@
 extern "C" {
 #endif
 
-// Original standalone startup reserves the top of the 32-bit guest space
-// for peripheral mappings, beginning at f2000000. Include crossing operands;
-// those guest addresses must never fall through to unrelated PC physical RAM.
+// Set once before mapping guest RAM. Include crossing operands so faults in
+// the peripheral area cannot fall through to unrelated PC physical RAM.
+extern uint32_t pcPeripheralBase;
+
 static inline int pcIsPeripheralAccess(uintptr_t address, unsigned size)
 {
     return size && address <= UINT32_MAX &&
-        (address >= UINT32_C(0xf2000000) || UINT32_C(0xf2000000) - address < size);
+        (address >= pcPeripheralBase || pcPeripheralBase - address < size);
 }
 
 struct PcFirmwareMemoryRange {
