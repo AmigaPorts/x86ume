@@ -2237,10 +2237,11 @@ static uint32_t EMIT_MOVEC(struct TranslatorContext *ctx, uint16_t opcode)
                 tmp = RA_AllocARMRegister(ctx);
                 tmp2 = RA_AllocARMRegister(ctx);
                 EMIT(ctx,
-                    tbz(reg, 31, 5),
+                    tbz(reg, 31, 6),
                         ldr64_offset(ctxreg, tmp, __builtin_offsetof(struct M68KState, PPC_EE_FLAG)),
                         mov_immed_u16(tmp2, 255, 0),
                         strb_offset(tmp, tmp2, 0),
+                        dsb_ishst(),
                         sev(),
                     tbz(reg, 30, 2),
                         strb_offset(ctxreg, WZR, __builtin_offsetof(struct M68KState, INTF.PPC)),
@@ -3406,8 +3407,8 @@ void check_cacr()
             uint32_t *start;
             uint32_t *end;
             uint32_t *ret = __builtin_return_address(0);
-            start = u->mt_ARMEntryPoint;
-            end = start + u->mt_ARMInsnCnt;
+            start = u->mt_HostEntryPoint;
+            end = start + u->mt_HostInsnCnt;
 
             /* Keep only one entry in cache - the one that flushed it, throw everything else away */
             if (ret >= start && ret < end) {

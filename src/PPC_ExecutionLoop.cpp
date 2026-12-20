@@ -188,12 +188,12 @@ static inline uint32_t * FindUnitQuick()
         if (node->ptu_Key == key)
         {
             /* Tell CPU we are going to execute the code soon, give it time to prefetch eventually */
-            asm volatile ("prfm plil1keep, [%0]"::"r"(node->ptu_ARMEntryPoint));
+            asm volatile ("prfm plil1keep, [%0]"::"r"(node->ptu_HostEntryPoint));
 
 #if EMU68_USE_LRU
-            cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_ARMEntryPoint);
+            cache.insertBlock(node->ptu_PPCAddress, (uint32_t*)node->ptu_HostEntryPoint);
 #endif
-            return (uint32_t *)(node->ptu_ARMEntryPoint);
+            return (uint32_t *)(node->ptu_HostEntryPoint);
         }
     }
 
@@ -263,6 +263,15 @@ void PPCMainLoop()
             if (vector == 0x500) ctx->INT.EXT = 0;
 
             if (vector) {
+                /*
+                    An interrupt may lead to a task switch in the PPC kernel. Drop any
+                    open lwarx reservation, otherwise a stwcx. of the next task can
+                    succeed against the interrupted task's reservation. The PowerPC
+                    architecture allows a reservation to be lost at any time; an
+                    interrupted lwarx/stwcx. loop simply retries.
+                */
+                __asm__ volatile("clrex" ::: "memory");
+
                 /* 
                     When entering interrupt or exception:
                     - remember PC and MSR in SRR0 and SRR1
@@ -349,13 +358,13 @@ void PPCMainLoop()
             }
 
 #if EMU68_USE_LRU
-            cache.insertBlock(node->ptu_PPCAddress, (uint32_t *)node->ptu_ARMEntryPoint);
+            cache.insertBlock(node->ptu_PPCAddress, (uint32_t *)node->ptu_HostEntryPoint);
 #endif
             /* Load CPU context */
             loadContext(GET_HOST_CTX());
             __asm__ volatile("mov " CTX_LAST_PC_ASM ", %w0": :"r"(PC));
             /* Prepare ARM pointer in x12 and call it */
-            ARMCode = (void (*)())node->ptu_ARMEntryPoint;
+            ARMCode = (void (*)())node->ptu_HostEntryPoint;
             ARMCode();
         }
     }
@@ -382,7 +391,7 @@ extern "C" void InitPPC()
 
     kprintf("[PPC] Setting up ICache\n");
 
-    Emu68::PPC::local_translator.tc_CodeStart = (uint32_t *)Emu68::PPC::jit_ppc.malloc((JCCB_INSN_DEPTH_MASK + 1) * 16 * 64);
+    Emu68::PPC::local_translator.tc_CodeStart = (uint32_t *)Emu68::PPC::jit_ppc.malloc_aligned((JCCB_INSN_DEPTH_MASK + 1) * 16 * 64, 64);
     kprintf("[PPC] Temporary code at %p\n", Emu68::PPC::local_translator.tc_CodeStart);
     Emu68::PPC::local_state = (struct Emu68::PPC::PPCLocalState *)tlsf_malloc(tlsf, sizeof(Emu68::PPC::PPCLocalState)*(JCCB_INSN_DEPTH_MASK + 1)*2);
     kprintf("[PPC] ICache array at %p\n", Emu68::PPC::ICache);
@@ -482,3 +491,6 @@ extern "C" void PPCReportInterrupt(int interrupt)
             break;
     }
 }
+
+uint32_t powerpc_rom_size = sizeof(Emu68::PPC::ppc_rom_img);
+uint32_t powerpc_stack_size = sizeof(Emu68::PPC::ppc_tmp_stack);
