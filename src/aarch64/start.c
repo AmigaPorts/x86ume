@@ -683,8 +683,8 @@ void make_emu68_node()
         /* vc4-mem property exists, user passed the requested size in megabytes */
         uint32_t *sz = (uint32_t*)dt_find_property(e, "pcie-window-size")->op_value;
         
-        /* If user-specified size is below 1024, it is in megabytes */
-        if (*sz < 1024) {
+        /* Values through 1024 are in MiB. */
+        if (*sz <= 1024) {
             *sz = *sz << 20;
         }
 
