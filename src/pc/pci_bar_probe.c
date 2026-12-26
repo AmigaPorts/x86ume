@@ -581,8 +581,10 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (!selected[i]) {
             continue;
         }
-        uint32_t high = (saved[i] & 6) == 4 ? saved[i + 1] : 0;
-        if (!sizes[i] && (command & 4) && (saved[i] & 15) == 4 && access->cover) {
+        int wide = (saved[i] & 6) == 4;
+        uint32_t high = wide ? saved[i + 1] : 0;
+
+        if (!sizes[i] && (command & 4) && wide && access->cover) {
             uint64_t address = ((uint64_t)high << 32) | (saved[i] & ~UINT32_C(15));
             error = access->cover(access->context, address);
             if (error) {

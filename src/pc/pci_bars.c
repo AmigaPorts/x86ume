@@ -381,8 +381,8 @@ static const char* coverWindow(void* context, uint64_t address)
         return "Invalid PCI bus master window placement";
     }
 
-    // The host may allow prefetching, but the register BAR does not.
-    // Keep the entire bound non-prefetchable since the BAR end is unknown.
+    // Even a prefetchable BAR can share this bound with other devices'
+    // registers. Keep the entire window non-prefetchable.
     uint32_t flags = producer->flags & ~UINT32_C(0x40000000);
     if (collection->needs_sizing) {
         return checkKnownSpan(context, address, bound, flags);
