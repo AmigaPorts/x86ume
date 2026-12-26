@@ -201,10 +201,6 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
         }
 
         uint64_t physical = range->cpu_address + delta;
-        if (physical < AS_BASE) {
-            return 0;
-        }
-
         uint64_t bound = address & -address;
         if (physical <= UINT32_MAX) {
             uint64_t available = range->size - delta;
@@ -213,6 +209,11 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
             }
 
             bound = limitReservation(collection->windows, address, bound);
+            // Translation can move a naturally aligned BAR across the
+            // allocator boundary even when its first byte lies below it.
+            if (physical < AS_BASE && bound <= AS_BASE - physical) {
+                return 0;
+            }
             if (bound > UINT64_C(0x100000000) - physical) {
                 return 1;
             }

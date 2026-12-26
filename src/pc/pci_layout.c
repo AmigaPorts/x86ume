@@ -392,7 +392,10 @@ static const char* reserveOccupied(const struct PciLayout* layout, const struct 
             for (uint32_t j = 0; j < bars->count; ++j) {
                 const struct PcPciRange* bar = &bars->entries[j];
                 if (bar->cpu_address <= UINT32_MAX) {
-                    clipReservation(start, bar->cpu_address, bar->size, &end, &blocked);
+                    // The scan advances to the next page. Include the
+                    // first page even when the entire BAR fits inside it.
+                    uint64_t offset = bar->cpu_address & (AS_PAGE_SIZE - 1);
+                    clipReservation(start, bar->cpu_address - offset, bar->size + offset, &end, &blocked);
                 }
             }
         }
