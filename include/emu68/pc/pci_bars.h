@@ -48,8 +48,9 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
 
 // Size assigned memory BARs without changing their assignments. The caller
 // owns the entire host during this bootstrap operation. Use stable PCIe
-// Resizable BAR sizes where available. Recheck all reported sizes before
-// disabling decoding and before each sizing write, including the upper
+// Resizable BAR sizes where available. Recheck the status register locations
+// used by the probe and the full set of reported sizes before disabling
+// decoding and before each sizing write, including the upper
 // half of a 64-bit BAR. Bus masters require read-only sizes for every
 // selected BAR. Disable only memory decoding for sizing writes.
 // Preserve I/O decoding and forwarding. Check PCIe Transactions Pending before
