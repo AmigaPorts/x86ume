@@ -33,6 +33,7 @@ extern "C" {
 #define MMU_ATTR_DEVICE_GRE     MMU_ATTR(4)
 
 void mmu_init();
+uintptr_t mmuReserveMemory(void);
 uintptr_t mmu_virt2phys(uintptr_t addr);
 void mmu_map(uintptr_t phys, uintptr_t virt, uintptr_t length, uint32_t attr_low, uint32_t attr_high);
 void mmu_print_stats(void);

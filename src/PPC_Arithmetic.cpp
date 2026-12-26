@@ -20,15 +20,15 @@
 
 namespace Emu68::PPC::Emit {
 
-/* OE forms: OV from the A64 V flag, SO is sticky */
-static void setOV(PPCTranslatorContext* tc, uint8_t reg_xer, uint8_t cond = A64_CC_VS)
+/* OE forms: OV from the selected condition, SO is sticky */
+static void setOV(PPCTranslatorContext* tc, uint8_t reg_xer, uint8_t condition = A64_CC_VS)
 {
     GPR tmp = GPR::allocate();
 
     tc->emit({
         bic_immed(reg_xer, reg_xer, 1, 2),          // OV = 0
         orr_immed(tmp, reg_xer, 2, 2),              // OV and SO
-        csel(reg_xer, tmp, reg_xer, cond)
+        csel(reg_xer, tmp, reg_xer, condition)
     });
 }
 
@@ -1375,14 +1375,10 @@ int mullwx(PPCTranslatorContext* tc, uint32_t opcode)
     tc->emit(smull(reg_rd, reg_ra, reg_rb));
 
     if (oe) {
-        GPR tmp = GPR::allocate();
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
-        /* Overflow if the 64-bit product is not a sign extended 32-bit number */
-        tc->emit({
-            sxtw64(tmp, reg_rd),
-            cmp64_reg(tmp, reg_rd, LSL, 0)
-        });
+        // The signed product must fit in the low word.
+        tc->emit(cmp64_reg_ext(reg_rd, reg_rd, SXTW, 0));
         setOV(tc, reg_xer, A64_CC_NE);
     }
 

@@ -58,6 +58,9 @@ struct M68KTranslationUnit
     uint64_t        mt_UseCount;
     uint64_t        mt_FetchCount;
     struct M68KLocalState *  mt_LocalState;
+#if defined(__x86_64__)
+    uint32_t        mt_CodeSize;            /* Native code extent in bytes; instructions have variable length */
+#endif
 
     uint32_t        mt_HostCode[] __attribute__((aligned(64)));
 };
@@ -97,6 +100,10 @@ struct ChainSlot
     uint64_t    cs_Epoch;
     uint32_t    cs_M68kAddress;
 } __attribute__((packed, may_alias));
+
+struct M68KState;
+void M68K_InitContext(struct M68KState *m68k, void *addr, void *fdt);
+void M68K_PrintContext(struct M68KState *m68k);
 
 void M68K_PushReturnAddress(uint16_t *ret_addr);
 uint16_t *M68K_PopReturnAddress(uint8_t *success);

@@ -17,6 +17,8 @@
 
 #if defined(__aarch64__)
 #include <emu68/aarch64/m68k_jit.h>
+#elif defined(__x86_64__)
+#include <emu68/x86_64/m68k_jit.h>
 #endif
 
 #endif /* _M68K_H */

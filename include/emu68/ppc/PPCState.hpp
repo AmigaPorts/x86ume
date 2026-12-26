@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <emu68/jit_control.h>
 
+#if defined(__x86_64__)
+#include <emu68/x86_64/PPC_TLB.hpp>
+#endif
+
 namespace Emu68::PPC {
 
 struct PPCState
@@ -65,6 +69,14 @@ struct PPCState
     uint32_t JIT_CONTROL2;
     uint32_t BASEREG;
     uint8_t * M68K_FLAG;
+#if defined(__x86_64__)
+    uint32_t SR[16];
+    uint32_t SDR1;
+    uint32_t IBAT[8];  /* Upper and lower halves in SPR order */
+    uint32_t DBAT[8];
+    TranslationLookasideBuffer tlb;
+    uint32_t HID0;
+#endif
 };
 
 #define MSR_LE      0x000001

@@ -289,6 +289,14 @@ constexpr uint8_t FP_REG_MAPPING[] = {
 
 namespace Emit {
 
+/* Keep the original unsupported-instruction path on AArch64. */
+static inline int mtsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mtsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsr(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int mfsrin(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbie(PPCTranslatorContext *, uint32_t) { return -1; }
+static inline int tlbsync(PPCTranslatorContext *, uint32_t) { return -1; }
+
 void setCRnLogic(PPCTranslatorContext *tc, uint8_t cr);
 void setCRnLogicNoMinus(PPCTranslatorContext *tc, uint8_t cr);
 void setCRnUnsigned(PPCTranslatorContext *tc, uint8_t cr);

@@ -3,7 +3,11 @@
 
 #include <stdint.h>
 
+#if defined(__aarch64__)
 #include "RegLock.h"
+#elif defined(__x86_64__)
+#include "emu68/x86_64/math.h"
+#endif
 
 /* Get the more significant 32 bit int from a double.  */
 
@@ -12,8 +16,13 @@ typedef union
   double value;
   struct
   { 
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     uint32_t msw;
     uint32_t lsw;
+#else
+    uint32_t lsw;
+    uint32_t msw;
+#endif
   } parts;
   struct
   { 
@@ -110,13 +119,25 @@ static __inline unsigned long long __DOUBLE_BITS(double __f)
 
 static inline double sqrt(double x)
 {
-    __asm__ volatile("fsqrt %d0, %d0":"+w"(x));
+#if defined(__aarch64__)
+    __asm__ volatile("fsqrt %d0, %d0":"+w"(x):"0"(x));
+#elif defined(__x86_64__)
+    x = mathSqrt(x);
+#else
+#error Unsupported host architecture
+#endif
     return x;
 }
 
 static inline double fabs(double x)
 {
-    __asm__ volatile("fabs %d0, %d0":"+w"(x));
+#if defined(__aarch64__)
+    __asm__ volatile("fabs %d0, %d0":"+w"(x):"0"(x));
+#elif defined(__x86_64__)
+    x = mathFabs(x);
+#else
+#error Unsupported host architecture
+#endif
     return x;
 }
 

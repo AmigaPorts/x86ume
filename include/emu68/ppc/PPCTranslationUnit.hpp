@@ -47,6 +47,9 @@ struct PPCTranslationUnit : public Emu68::Node
     uint32_t            ptu_CompileTime;
     uint32_t            ptu_VerifyTime;
     struct PPCLocalState * ptu_LocalState;
+#if defined(__x86_64__)
+    bool                ptu_DataRelocated;
+#endif
 
     uint32_t            ptu_HostCode[0] __attribute__((aligned(64)));
 };

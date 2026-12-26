@@ -16,6 +16,8 @@
 
 #if defined(__aarch64__)
 #include <emu68/aarch64/ppc_jit.hpp>
+#elif defined(__x86_64__)
+#include <emu68/x86_64/ppc_jit.hpp>
 #endif
 
 #endif /* _PPC_H */

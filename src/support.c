@@ -221,6 +221,18 @@ static void int_ftoa(char *buf, double value)
 void kprintf_pc(putc_func putc_f, void *putc_data, const char * restrict format, ...);
 
 
+#if defined(__x86_64__)
+#include <emu68/pc/timer.h>
+#include <cpuid.h>
+
+static inline uint32_t get_core_id(void)
+{
+    unsigned eax, ebx, ecx, edx;
+    __cpuid(1, eax, ebx, ecx, edx);
+
+    return ebx >> 24;
+}
+#else
 static inline uint64_t read_cntfrq(void)
 {
     uint64_t v;
@@ -233,23 +245,6 @@ static inline uint64_t read_cntvct(void)
     uint64_t v;
     asm volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(v) :: "memory");
     return v;
-}
-
-struct timestamp {
-    uint32_t sec;
-    uint32_t usec;
-};
-
-static inline void get_timestamp(struct timestamp *ts)
-{
-    uint64_t freq = read_cntfrq();
-    uint64_t cnt  = read_cntvct();
-
-    uint64_t sec = cnt / freq;
-    uint64_t rem = cnt - sec * freq;            /* rem < freq < 2^32 */
-
-    ts->sec  = (uint32_t)sec;
-    ts->usec = (uint32_t)((rem * 1000000ULL) / freq);   /* < 2^52, no overflow */
 }
 
 static inline uint64_t read_mpidr(void)
@@ -267,6 +262,32 @@ static inline uint32_t get_core_id(void)
         return (mpidr >> 8) & 0xff;
     else                                    /* MT=0: the core is in Aff0 */
         return mpidr & 0xff;
+}
+
+#endif
+
+struct timestamp {
+    uint32_t sec;
+    uint32_t usec;
+};
+
+static inline void get_timestamp(struct timestamp *ts)
+{
+#if defined(__x86_64__)
+    // Early boot messages precede HPET discovery.
+    uint64_t ns = pcTimerFrequency() ? pcTimerNanoseconds() : 0;
+    ts->sec = ns / 1000000000;
+    ts->usec = ns % 1000000000 / 1000;
+#else
+    uint64_t freq = read_cntfrq();
+    uint64_t cnt  = read_cntvct();
+
+    uint64_t sec = cnt / freq;
+    uint64_t rem = cnt - sec * freq;            /* rem < freq < 2^32 */
+
+    ts->sec  = (uint32_t)sec;
+    ts->usec = (uint32_t)((rem * 1000000ULL) / freq);   /* < 2^52, no overflow */
+#endif
 }
 
 void putc_proxy(putc_func putc_f, void *putc_data, char c)
@@ -605,6 +626,7 @@ void kprintf_pc(putc_func putc_f, void *putc_data, const char * restrict format,
     va_end(v);
 }
 
+#if defined(__aarch64__)
 void arm_flush_cache(uintptr_t addr, uint32_t length)
 {
     int line_size = 0;
@@ -705,6 +727,8 @@ void arm_dcache_invalidate(uintptr_t addr, uint32_t length)
     }
     __asm__ __volatile__("dsb sy");
 }
+
+#endif
 
 void putc_s(void *data, char c)
 {
@@ -1157,7 +1181,11 @@ void __attribute__((noreturn)) __assert_fail()
 {
     kprintf("[ERR] Assertion failed!\n");
     while (1)
+#if defined(__aarch64__)
         __asm__ volatile("wfi");
+#elif defined(__x86_64__)
+        __asm__ volatile("hlt");
+#endif
 }
 
 int isdigit(int c)
@@ -1395,6 +1423,7 @@ strcspn(const char *s1, const char *s2)
     /* NOTREACHED */
 }
 
+#if defined(__aarch64__)
 /* Attempt to convert 32-bit number to bitmask encoding, returns 0 if it failed. Always assume N=0 (32-bit mask) */
 uint32_t number_to_mask(uint32_t value)
 {
@@ -1520,3 +1549,5 @@ void EMIT_LoadImmediate(struct TranslatorContext *ctx, uint8_t rd, uint32_t imme
         );
     }
 }
+
+#endif
