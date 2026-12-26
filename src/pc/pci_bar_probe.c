@@ -137,10 +137,9 @@ static int canProbe(const struct BarSnapshot* saved, unsigned offset, uint32_t l
     const struct PcPciBarAccess* access = saved->access;
     uint32_t slot = saved->slot;
 
-    return (!saved->device_status && !saved->power_control) ||
-        (requestsIdle(access, slot, saved->device_status) && samePower(saved) && sameCapabilities(saved, 0) &&
-            (!wide || matches(access, slot, offset + 4, 4, high)) &&
-            matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled));
+    return requestsIdle(access, slot, saved->device_status) && samePower(saved) && sameCapabilities(saved, 0) &&
+        (!wide || matches(access, slot, offset + 4, 4, high)) &&
+        matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled);
 }
 
 static int probe(const struct BarSnapshot* saved, unsigned offset,
@@ -444,12 +443,8 @@ static int readResizableBars(const struct BarSnapshot* saved, uint64_t* sizes, i
 
 static int sameCapabilities(const struct BarSnapshot* saved, int restoring)
 {
-    if (!saved->device_status && !saved->power_control) {
-        return 1;
-    }
-
-    // A clear sample at an old offset cannot authorize a sizing write.
-    // Check both locations even on devices without Resizable BARs.
+    // A newly visible register invalidates the snapshot just like a moved
+    // one. In either case we have no valid status sample at that offset.
     unsigned status, power;
     if (!findStatusRegisters(saved->access, saved->slot, &status, &power, restoring) ||
         status != saved->device_status || power != saved->power_control) {
@@ -627,7 +622,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             return "Cannot confirm PCIe requests completed before BAR sizing";
         }
         if (!samePower(&snapshot) || !sameCapabilities(&snapshot, 0) ||
-            ((snapshot.device_status || snapshot.power_control) && !sameAssignments(&snapshot, command))) {
+            !sameAssignments(&snapshot, command)) {
             return "PCI configuration changed before disabling decoding";
         }
     }
