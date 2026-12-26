@@ -240,6 +240,32 @@ static const char* checkInterrupt(const uint8_t* table, uint32_t offset)
     return NULL;
 }
 
+static const char* checkApicReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcAcpiMadt* madt = context;
+    uint64_t local = madt->local_apic_address;
+
+    if (local <= last && first <= local + 0xfff) {
+        return "Local APIC overlaps DMA reservation";
+    }
+
+    // The validated MADT can describe multiple I/O APICs. Their 32-byte
+    // register windows need only be dword aligned and can cross a page.
+    for (uint32_t offset = 44; offset < madt->size; offset += madt->table[offset + 1]) {
+        const uint8_t* entry = madt->table + offset;
+
+        if (entry[0] == 1) {
+            uint64_t address = read32(entry + 4);
+
+            if (address <= last && first <= address + 0x1f) {
+                return "I/O APIC overlaps DMA reservation";
+            }
+        }
+    }
+
+    return NULL;
+}
+
 const char* pcReadAcpiMadt(const struct PcAcpi* acpi, struct PcAcpiMadt* result)
 {
     *result = (struct PcAcpiMadt) { 0 };
@@ -304,12 +330,19 @@ const char* pcReadAcpiMadt(const struct PcAcpi* acpi, struct PcAcpiMadt* result)
     if (!address || (address & 4095) || !count) {
         return "Invalid ACPI local APIC configuration";
     }
-    *result = (struct PcAcpiMadt) {
+    struct PcAcpiMadt madt = {
         .table = table, .size = size, .cpu_count = count,
         .io_apic_count = io_apics, .override_count = overrides,
         .nmi_source_count = nmi_sources, .local_nmi_count = local_nmis,
         .local_apic_address = address, .flags = read32(table + 40)
     };
+
+    error = pcVisitAcpiDmaReservations(acpi, checkApicReservation, &madt);
+    if (error) {
+        return error;
+    }
+
+    *result = madt;
     return NULL;
 }
 
@@ -502,6 +535,19 @@ const char* pcReadAcpiRtc(const struct PcAcpi* acpi, uint8_t* century)
     return NULL;
 }
 
+static const char* checkHpetReservation(const void* context, uint64_t first, uint64_t last)
+{
+    uint64_t address = *(const uint64_t*)context;
+
+    // pcTimerInit needs the full register block. Firmware can underreport
+    // the number of comparators and the block can span two pages.
+    if (address <= last && first <= address + 0x4ff) {
+        return "HPET overlaps DMA reservation";
+    }
+
+    return NULL;
+}
+
 const char* pcReadAcpiHpet(const struct PcAcpi* acpi, struct PcAcpiHpet* result)
 {
     *result = (struct PcAcpiHpet) { 0 };
@@ -526,6 +572,12 @@ const char* pcReadAcpiHpet(const struct PcAcpi* acpi, struct PcAcpiHpet* result)
             address > UINT64_MAX - 0x4ff) {
             return "Invalid ACPI HPET address";
         }
+
+        error = pcVisitAcpiDmaReservations(acpi, checkHpetReservation, &address);
+        if (error) {
+            return error;
+        }
+
         *result = (struct PcAcpiHpet) {
             .address = address, .block_id = read32(table + 36),
             .minimum_tick = table[53] | ((uint16_t)table[54] << 8),

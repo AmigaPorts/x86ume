@@ -47,7 +47,8 @@ void platform_init(void)
 
     // Map the complete register block even when firmware puts it across a
     // page boundary. The shared clock must run before secondary CPU startup.
-    mmu_map(hpet.address & ~UINT64_C(4095), PC_HPET_VIRT_BASE, 8192,
+    unsigned register_bytes = ((hpet.address & 4095) + 0x500 + 4095) & ~4095u;
+    mmu_map(hpet.address & ~UINT64_C(4095), PC_HPET_VIRT_BASE, register_bytes,
         MMU_ACCESS | MMU_ATTR_DEVICE, 0);
     error = pcTimerInit(&hpet, PC_HPET_VIRT_BASE + (hpet.address & 4095));
     if (error) {

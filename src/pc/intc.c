@@ -129,14 +129,15 @@ void intc_global_init(void)
         struct PcAcpiIoApic firmware;
         pcAcpiIoApic(&madt, i, &firmware);
         uintptr_t address = PC_IO_APIC_BASE + (uintptr_t)i * 8192;
-        mmu_map(firmware.address & ~UINT64_C(4095), address, 8192, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
+        uintptr_t page = firmware.address & ~UINT64_C(4095);
+        unsigned size = ((firmware.address & 4095) + 0x20 + 4095) & ~4095u;
+
+        mmu_map(page, address, size, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
         error = pcIoApicInit(&controllers[i], &firmware, address + (firmware.address & 4095));
         if (error) { interruptFailure(error); }
         // Match the firmware window published in the device tree. Mapping it
         // does not transfer indexed-controller ownership or enable any input.
         if (firmware.address <= UINT32_MAX - 0x1f) {
-            uintptr_t page = firmware.address & ~UINT64_C(4095);
-            unsigned size = ((firmware.address & 4095) + 0x20 + 4095) & ~4095u;
             mmu_map(page, page, size, MMU_ACCESS | MMU_ALLOW_EL0 | MMU_ATTR_DEVICE, 0);
         }
         for (uint32_t j = 0; j < i; ++j) {
