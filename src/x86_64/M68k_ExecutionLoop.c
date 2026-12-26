@@ -82,7 +82,7 @@ static struct M68KTranslationUnit* FindUnitNoLRU(uint32_t pc)
 
 static __attribute__((noreturn)) void translationFailed(uint32_t pc)
 {
-    // In particular, the deferred FMOD must never execute a translated prefix
+    // A failed translation must never execute a translated prefix
     // or return to startup as if the guest had completed normally.
     kprintf("[JIT] Unable to translate M68k unit at %08x\n", pc);
     __builtin_trap();

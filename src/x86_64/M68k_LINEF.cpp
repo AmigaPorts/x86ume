@@ -23,6 +23,9 @@
 
 extern "C" {
 #include "../math/libm.h"
+
+struct rq FPU_FREM(double dst, double src);
+struct rq FPU_FMOD(double dst, double src);
 }
 
 using Emu68::M68k::M68kTranslatorContext;
@@ -1499,16 +1502,22 @@ uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) { kprintf("FREM\n"); shown = 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
+    const bool nearest = (extension & 4) != 0;
+    static bool shown[2];
+
+    if (!shown[nearest]) {
+        kprintf(nearest ? "FREM\n" : "FMOD\n");
+        shown[nearest] = true;
+    }
+
     uint8_t ext_words = 1, fp_source = 0xff;
     FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
     VectorRegister source = static_cast<VectorRegister>(fp_source);
     VectorRegister dest = static_cast<VectorRegister>(RA_MapFPURegisterForWrite(ctx, (extension >> 7) & 7));
     Register quotient = tc.gpr.allocGPR();
     FPUCallFrame frame = saveFPUCallFrame(tc, 1u << dest, 1u << quotient);
-    // remquo(dest, source): neither argument assignment may lose the other.
+    // Pass the dividend and divisor without clobbering either operand.
     if (source == XMM0 && dest == XMM1) {
         e.vectorToInteger(Width::QUAD, RAX, source);
         e.moveScalarZero(Precision::DOUBLE, XMM0, dest);
@@ -1520,10 +1529,10 @@ uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
         if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, XMM0, dest); }
         if (source != XMM1) { e.moveScalarZero(Precision::DOUBLE, XMM1, source); }
     }
-    e.mov64(RAX, reinterpret_cast<uintptr_t>(remquo));
+    e.mov64(RAX, reinterpret_cast<uintptr_t>(nearest ? FPU_FREM : FPU_FMOD));
     e.call(RAX);
     // The repository's mixed struct result uses XMM0/RAX under SysV.
-    // Retain the original low quotient byte, including its negative encoding.
+    // The helper already encoded the sign and seven magnitude bits.
     if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, dest, XMM0); }
     e.extend(Width::BYTE, Width::LONG, quotient, RAX, false);
     restoreFPUCallFrame(tc, frame);

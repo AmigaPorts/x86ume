@@ -147,6 +147,42 @@ const double *FPU_GetConstants(void)
     return FPUConstants;
 }
 
+/*
+    FREM and FMOD: remainder of dst / src with quotient rounded to the nearest integer or towards zero,
+    respectively. The quotient is returned in the format of FPSR quotient byte: sign in bit 7 and seven
+    least significant bits of the magnitude.
+*/
+static inline struct rq FPU_Remainder(double dst, double src, int round_to_zero)
+{
+    struct rq result = remquo(dst, src);
+    uint32_t quotient = __builtin_abs((int32_t)result.quo);
+
+    /* If the quotient was rounded up, the remainder has different sign than dst. Step one back then */
+    if (round_to_zero && ((result.rem < 0.0 && dst > 0.0) || (result.rem > 0.0 && dst < 0.0)))
+    {
+        result.rem += __builtin_copysign(src, dst);
+        quotient--;
+    }
+
+    result.quo = quotient & 0x7f;
+
+    /* The sign has to be taken from operands, remquo does not provide it if the quotient is zero */
+    if (!__builtin_signbit(dst) != !__builtin_signbit(src))
+        result.quo |= 0x80;
+
+    return result;
+}
+
+struct rq FPU_FREM(double dst, double src)
+{
+    return FPU_Remainder(dst, src, 0);
+}
+
+struct rq FPU_FMOD(double dst, double src)
+{
+    return FPU_Remainder(dst, src, 1);
+}
+
 #if defined(__aarch64__)
 #if 0
 void PolySine(void);
@@ -2957,8 +2993,8 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
 #endif
     }
-    /* FREM */
-    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0025)
+    /* FREM, FMOD */
+    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07b) == 0x0021)
     {
 #if defined(__x86_64__)
         return EMIT_FREM(ctx, opcode);
@@ -2976,7 +3012,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             uint16_t u16[4];
         } u;
 
-        u.u64 = (uintptr_t)remquo;
+        u.u64 = (opcode2 & 0x0004) ? (uintptr_t)FPU_FREM : (uintptr_t)FPU_FMOD;
 
         if (fp_src != 1) {
             EMIT(ctx, fcpyd(1, fp_src));
@@ -2992,27 +3028,23 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
             blr(0),
 
-            // Clear V0
-            fmov_0(0),
-            // The result of remquo is not in FPU regiser, but rather integer. Put it into destination now
+            // The remainder is returned in integer register, not in FPU one. Put it into destination now
             mov_reg_to_simd(fp_dst, TS_D, 0, 0),
-            // Put quotient byte to the v0 first, before restoring register frame
-            mov_reg_to_simd(0, TS_B, 2, 1)
+            // Keep the quotient byte in v0, x1 may be overwritten when the register frame is restored
+            mov_reg_to_simd(0, TS_S, 0, 1)
         );
 
         EMIT_RestoreRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
 
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        EMIT(ctx, bic_immed(fpsr, fpsr, 8, 16));
+        uint8_t quotient = RA_AllocARMRegister(ctx);
 
-        // Once frame is resotred, get quotient byte and put it into FPSR
-        uint8_t tmp_quot = RA_AllocARMRegister(ctx);
         EMIT(ctx, 
-            mov_simd_to_reg(tmp_quot, 0, TS_S, 0),
-            orr_reg(fpsr, fpsr, tmp_quot, LSL, 0)
+            mov_simd_to_reg(quotient, 0, TS_S, 0),
+            bfi(fpsr, quotient, 16, 8)
         );
-        RA_FreeARMRegister(ctx, tmp_quot);
 
+        RA_FreeARMRegister(ctx, quotient);
         RA_FreeFPURegister(ctx, fp_src);
 
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
@@ -3025,56 +3057,6 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
 
         EMIT(ctx, INSN_TO_LE(0xfffffff0));
-#endif
-    }
-    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa07f) == 0x0021)
-    {
-#if defined(__x86_64__)
-        // FMOD is deferred pending the upstream quotient-byte decision.
-        EMIT_RejectTranslation(ctx);
-        return 1;
-#else
-        uint8_t fp_src = 0xff;
-        uint8_t fp_dst = (opcode2 >> 7) & 7;
-        uint8_t tmp = RA_AllocARMRegister(ctx);
-
-        FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
-        fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
-
-        EMIT(ctx, 
-            /* Compute FPn / Source */
-            fdivd(0, fp_dst, fp_src),
-            /* Round to zero the result -> N */
-            frint64z(0, 0),
-            /* And store for later */
-            fcvtzs_Dto64(tmp, 0),
-            /* Get Source * N */
-            fmuld(1, 0, fp_src),
-            /* Calculate reminder */
-            fsubd(fp_dst, fp_dst, 1),
-            /* Test sign of result */
-            fcmpzd(0),
-            bic_immed(1, 0, 25, 25),
-            orr_immed(0, 0, 25, 25),
-            csel(0, 1, 0, A64_CC_PL)
-        );
-
-        uint8_t fpsr = RA_ModifyFPSR(ctx);
-        EMIT(ctx, bfi(fpsr, 0, 16, 8));
-
-        RA_FreeFPURegister(ctx, fp_src);
-        RA_FreeARMRegister(ctx, tmp);
-
-        EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
-        ctx->tc_M68kCodePtr += ext_count;
-
-        if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0))
-        {
-            uint8_t fpsr = RA_ModifyFPSR(ctx);
-
-            EMIT(ctx, fcmpzd(fp_dst));
-            EMIT_GetFPUFlags(ctx, fpsr);
-        }
 #endif
     }
     /* FLOGNP1 */

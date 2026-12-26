@@ -529,7 +529,7 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
 {
     auto& e = native();
     // A context represents exactly one translation unit. Never publish a
-    // partial unit, including an explicitly deferred instruction such as FMOD.
+    // partial unit after an emission failure.
     if (!good() || current() != this || e.size() || insn_count || !local_state || !__m68k_state) {
         e.invalidate();
         return false;
