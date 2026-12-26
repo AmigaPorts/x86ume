@@ -10,6 +10,7 @@ struct BarSpan {
 
 struct BarSnapshot {
     const struct PcPciBarAccess* access;
+    const uint64_t* sizes;
     uint32_t slot, identity, header, command, disabled;
     uint32_t bars[6], rom;
     uint32_t forwarding[7];
@@ -125,15 +126,17 @@ static int samePower(const struct BarSnapshot* saved)
     return !saved->power_control || (readPowerState(saved, &state) && state == saved->power_state);
 }
 
-// Firmware can change the command or reassign a BAR during either status
-// read. Check the target again before writing.
+static int sameSizes(const struct BarSnapshot* saved);
+
+// Firmware can resize another BAR while decoding is off, including
+// between the two mask writes for a 64-bit BAR.
 static int canProbe(const struct BarSnapshot* saved, unsigned offset, uint32_t low, uint32_t high, int wide)
 {
     const struct PcPciBarAccess* access = saved->access;
     uint32_t slot = saved->slot;
 
     return (!saved->device_status && !saved->power_control) ||
-        (requestsIdle(access, slot, saved->device_status) && samePower(saved) &&
+        (requestsIdle(access, slot, saved->device_status) && samePower(saved) && sameSizes(saved) &&
             (!wide || matches(access, slot, offset + 4, 4, high)) &&
             matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled));
 }
@@ -436,8 +439,12 @@ static int readResizableBars(const struct BarSnapshot* saved, uint64_t* sizes)
     return 1;
 }
 
-static int sameSizes(const struct BarSnapshot* saved, const uint64_t* sizes)
+static int sameSizes(const struct BarSnapshot* saved)
 {
+    if (!saved->sizes) {
+        return 1;
+    }
+
     uint64_t current[6] = {0};
     unsigned status;
 
@@ -447,7 +454,7 @@ static int sameSizes(const struct BarSnapshot* saved, const uint64_t* sizes)
     }
 
     for (unsigned i = 0; i < saved->count; ++i) {
-        if (sizes[i] != current[i]) {
+        if (saved->sizes[i] != current[i]) {
             return 0;
         }
     }
@@ -519,7 +526,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     uint32_t disabled = command;
     const char* error = NULL;
     uint64_t sizes[6] = {0};
-    int have_sizes = 0, need_probe = rom_selected;
+    int need_probe = rom_selected;
 
     // The current Resizable BAR sizes are useful even when bus mastering
     // is off. Validate them before deciding whether to touch decoding.
@@ -532,6 +539,11 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     }
 
     for (unsigned i = 0; i < count; ++i) {
+        // Memory decoding applies to the whole function. Keep the sizes
+        // of BARs already covered by a window in the stability check too.
+        if (sizes[i]) {
+            snapshot.sizes = sizes;
+        }
         if (!selected[i]) {
             continue;
         }
@@ -544,7 +556,6 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (!describeBar(saved[i], high, sizes[i], &spans[i])) {
             return "Invalid PCIe Resizable BAR size";
         }
-        have_sizes = 1;
     }
 
     if (need_probe) {
@@ -568,9 +579,9 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
     }
 
-    // A mixed function can change an already described BAR while we
-    // check forwarding. Confirm the size before the first sizing write.
-    if ((need_probe && have_sizes && !sameSizes(&snapshot, sizes)) || !sameAssignments(&snapshot, command)) {
+    // A fully described function needs a second sample even in the
+    // read-only pass. Mixed functions are checked at each write below.
+    if ((check_only && !need_probe && !sameSizes(&snapshot)) || !sameAssignments(&snapshot, command)) {
         return "PCI configuration changed before BAR sizing";
     }
 
@@ -580,7 +591,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (!requestsIdle(access, slot, snapshot.device_status)) {
             return "Cannot confirm PCIe requests completed before BAR sizing";
         }
-        if (!samePower(&snapshot) ||
+        if (!samePower(&snapshot) || !sameSizes(&snapshot) ||
             ((snapshot.device_status || snapshot.power_control) && !sameAssignments(&snapshot, command))) {
             return "PCI configuration changed before disabling decoding";
         }
@@ -628,14 +639,14 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             }
         }
     }
-    if (have_sizes && !sameSizes(&snapshot, sizes)) {
-        return "Cannot confirm PCIe Resizable BAR sizes";
-    }
 
     // Discard sizes on a power change, but still recover our command if
     // the function and all of its original assignments can be verified.
     if (!error && !samePower(&snapshot)) {
         error = "PCI power state changed during BAR sizing";
+    }
+    if (!sameSizes(&snapshot)) {
+        return "Cannot confirm PCIe Resizable BAR sizes";
     }
 
     // A changed function or assignment invalidates our saved command too.
@@ -647,11 +658,11 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     if (disabled != command) {
         if (!writeRegister(access, slot, 4, 2, command) || !matches(access, slot, 4, 2, command)) {
             error = "PCI command restoration failed";
-            if ((!have_sizes || sameSizes(&snapshot, sizes)) && sameAssignments(&snapshot, disabled)) {
+            if (sameSizes(&snapshot) && sameAssignments(&snapshot, disabled)) {
                 writeRegister(access, slot, 4, 2, command);
             }
         }
-        if ((have_sizes && !sameSizes(&snapshot, sizes)) || !samePower(&snapshot) ||
+        if (!samePower(&snapshot) || !sameSizes(&snapshot) ||
             !sameAssignments(&snapshot, command)) {
             return "PCI configuration changed after BAR sizing";
         }
