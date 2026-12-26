@@ -222,24 +222,39 @@ static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
     Register index = nativeRegister(tc->mapGPRForRead(rb));
     Register base = ra ? nativeRegister(update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra)) : NO_REGISTER;
     Register dest = nativeRegister(tc->mapGPRForWrite(rd));
+    auto& e = tc->native();
+    Address address(index);
     GPR offset;
+
     if (ra) {
         offset = GPR::allocate();
-        Register signed_index = nativeRegister(offset);
-        tc->native().extend(Width::LONG, Width::QUAD, signed_index, index, true);
+        Register temp = nativeRegister(offset);
+
+        if (update && rd == rb) {
+            // The load overwrites the index. Save the 32-bit effective
+            // address and commit it to rA only after the load succeeds.
+            e.address(Width::LONG, temp, Address(base, index, 0));
+            address = Address(temp);
+        } else {
+            e.extend(Width::LONG, Width::QUAD, temp, index, true);
+            address = Address(base, temp, 0);
+        }
     }
-    Address address = ra ? Address(base, nativeRegister(offset), 0) : Address(index);
-    auto& e = tc->native();
+
     e.load(width, dest, address);
     if (!reverse && width != Width::BYTE) {
         e.swap32(dest);
         if (width == Width::WORD) { e.shift(sign_extend ? Shift::SAR : Shift::SHR, Width::LONG, dest, 16); }
     }
+
     if (update) {
-        // Keep the original load-then-add order: when rd == rb, the base
-        // update uses the loaded value, not the old index.
-        e.address(Width::LONG, base, Address(base, index, 0));
+        if (rd == rb) {
+            e.mov32(base, nativeRegister(offset));
+        } else {
+            e.address(Width::LONG, base, Address(base, index, 0));
+        }
     }
+
     tc->advancePC(4);
     return 1;
 }
