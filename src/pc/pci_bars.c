@@ -365,18 +365,26 @@ static const char* coverWindow(void* context, uint64_t address)
     const struct PcPciRange* producer = NULL;
     uint64_t bound = address & -address;
 
-    if (bound < 4096 || bound > pcPciWindowSize(root->window_size) || bound > UINT64_MAX - address) {
+    // A sub-page BAR fits entirely in the page containing its base.
+    // Require one producer for the whole mapping, including the bytes
+    // outside the BAR. Keep only the original bound in the PCI ranges.
+    uint64_t first = address & ~UINT64_C(4095);
+    uint64_t size = bound < 4096 ? 4096 : bound;
+
+    if (!bound || size > pcPciWindowSize(root->window_size) || size > UINT64_MAX - first) {
         return "Cannot bound PCI bus master window";
     }
+
+    uint64_t end = first + size;
 
     for (uint32_t i = 0; i < root->ranges.count; ++i) {
         const struct PcPciRange* range = &root->ranges.entries[i];
         if ((range->flags & UINT32_C(0x03000000)) != UINT32_C(0x03000000) ||
-            range->pci_address >= address + bound || range->pci_address + range->size <= address) {
+            range->pci_address >= end || range->pci_address + range->size <= first) {
             continue;
         }
 
-        if (producer || address < range->pci_address || address + bound > range->pci_address + range->size) {
+        if (producer || first < range->pci_address || end > range->pci_address + range->size) {
             return "PCI bus master window requires a single firmware aperture";
         }
         producer = range;
@@ -386,7 +394,7 @@ static const char* coverWindow(void* context, uint64_t address)
         return "PCI bus master window is outside firmware apertures";
     }
 
-    uint64_t physical = producer->cpu_address + (address - producer->pci_address);
+    uint64_t physical = producer->cpu_address + (first - producer->pci_address);
     if ((physical & 4095) || physical < spareEnd(root, producer)) {
         return "Invalid PCI bus master window placement";
     }
