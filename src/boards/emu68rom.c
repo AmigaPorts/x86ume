@@ -43,6 +43,7 @@ __attribute__((aligned(4096)))
 #endif
 #ifdef __aarch64__
 #include "./gic400.library.h"
+#include "./arm-intc.library.h"
 #include "./cma.resource.h"
 #elif defined(__x86_64__)
 #include "emu68/pc/rom.h"
@@ -100,6 +101,7 @@ static struct {
     { powerpc_library, sizeof(powerpc_library), 0 },
 #ifdef __aarch64__
     { gic400_library, sizeof(gic400_library), 0 },
+    { arm_intc_library, sizeof(arm_intc_library), 0 },
     { cma_resource, sizeof(cma_resource), 0 },
 #elif defined(__x86_64__)
     { interrupt_library, sizeof(interrupt_library), 0 },
