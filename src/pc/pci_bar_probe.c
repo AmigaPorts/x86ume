@@ -16,6 +16,7 @@ struct BarSnapshot {
     const struct PcPciBarAccess* access;
     const uint64_t* sizes;
     uint32_t slot, identity, header, command, disabled;
+    uint32_t pch_class_revision, sata_layout;
     uint32_t bars[6], rom;
     uint32_t forwarding[7], bridge_routing;
     unsigned forwarding_count;
@@ -509,6 +510,61 @@ static int readResizableBars(const struct BarSnapshot* saved, uint64_t* sizes, i
     return 1;
 }
 
+// Intel 100 Series/C230 PCH-H, 332691-001EN sections 14.1.10-13,
+// 14.1.26 and 18.1.11. Only describe assigned memory for the native
+// mapping pass. Port decoding and controller ownership stay untouched.
+static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
+{
+    const uint32_t* bars = snapshot->bars;
+    int sata = snapshot->identity == 0xa1028086;
+
+    if ((!sata && snapshot->identity != 0xa12f8086) || (snapshot->slot >> 20) ||
+        snapshot->count != 6 || snapshot->rom) {
+        return 1;
+    }
+
+    uint32_t revision;
+    if (!readRegister(snapshot->access, snapshot->slot, 8, 4, &revision)) {
+        return 0;
+    }
+
+    if (!sata) {
+        if ((revision >> 8) != 0x0c0330 || (bars[0] & 15) != 4 ||
+            bars[2] || bars[3] || bars[4] || bars[5]) {
+            return 1;
+        }
+
+        sizes[0] = 65536;
+    } else {
+        if ((revision >> 8) != 0x010601 || !bars[0] || !bars[1] || !bars[5] ||
+            ((bars[0] | bars[1] | bars[5]) & 15) || (bars[2] & 3) != 1 ||
+            (bars[3] & 3) != 1 || (bars[4] & 0xffff001f) != 1) {
+            return 1;
+        }
+
+        uint32_t control;
+        if (!readRegister(snapshot->access, snapshot->slot, 0x9c, 4, &control)) {
+            return 0;
+        }
+
+        // SATAGC.SMS selects AHCI. MSS and ASSEL select the MSI-X
+        // table and AHCI register lengths independently.
+        unsigned table = (control >> 3) & 3;
+        unsigned abar = control & 7;
+        if ((control & 0x10000) || table == 3 || abar == 7) {
+            return 0;
+        }
+
+        snapshot->sata_layout = control & 31;
+        sizes[0] = 32768u >> table;
+        sizes[1] = 256;
+        sizes[5] = abar ? 8192u << abar : 2048;
+    }
+
+    snapshot->pch_class_revision = revision;
+    return 1;
+}
+
 static int sameCapabilities(const struct BarSnapshot* saved, int restoring)
 {
     // A newly visible register invalidates the snapshot just like a moved
@@ -518,6 +574,16 @@ static int sameCapabilities(const struct BarSnapshot* saved, int restoring)
         regs.device_status != saved->registers.device_status || regs.power_control != saved->registers.power_control ||
         regs.msi != saved->registers.msi || regs.msix != saved->registers.msix) {
         return 0;
+    }
+    if (saved->pch_class_revision) {
+        uint32_t current;
+        if (!readRegister(saved->access, saved->slot, 8, 4, &current) || current != saved->pch_class_revision) {
+            return 0;
+        }
+
+        return saved->identity != 0xa1028086 ||
+            (readRegister(saved->access, saved->slot, 0x9c, 4, &current) &&
+                (current & 0x1001f) == saved->sata_layout);
     }
     if (!regs.device_status) {
         return 1;
@@ -604,8 +670,8 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     uint64_t sizes[6] = {0};
     unsigned probes_left = rom_selected != 0;
 
-    // The current Resizable BAR sizes are useful even when bus mastering
-    // is off. Validate them before deciding whether to touch decoding.
+    // Validate live sizes before deciding whether to touch decoding,
+    // even when bus mastering is off.
     const struct ProbeRegisters* regs = &snapshot.registers;
     if (!findStatusRegisters(access, slot, &snapshot.registers, 0)) {
         return "Cannot determine PCI status registers for BAR sizing";
@@ -613,6 +679,9 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     snapshot.sizes = sizes;
     if (regs->device_status && !readResizableBars(&snapshot, sizes, 0)) {
         return "Cannot read PCIe Resizable BAR sizes";
+    }
+    if (config && !regs->device_status && !readPchSizes(&snapshot, sizes)) {
+        return "Cannot determine Intel PCH BAR sizes";
     }
 
     int messages = messageState(access, slot, regs);
@@ -644,7 +713,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
 
         if (!describeBar(saved[i], high, sizes[i], &spans[i])) {
-            return "Invalid PCIe Resizable BAR size";
+            return snapshot.pch_class_revision ? "Invalid Intel PCH BAR size" : "Invalid PCIe Resizable BAR size";
         }
         if (access->check) {
             error = access->check(access->context, spans[i].address, spans[i].size, spans[i].flags);
