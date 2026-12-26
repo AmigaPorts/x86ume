@@ -99,20 +99,31 @@ const char* pcCheckPciSpareReservation(const void* context, uint64_t first, uint
     return NULL;
 }
 
-const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last)
+const char* pcCheckPciMappingReservation(const void* context, uint64_t first, uint64_t last)
 {
     const struct PcPciMemoryLayout* layout = context;
-    uint64_t size = last - first + 1;
 
     // Both firmware and the PCI planner can use type 2 ranges. Compare the
     // physical pages actually selected, including relocated and assigned BARs.
     for (uint32_t i = 0; i < layout->mapping_count; ++i) {
         const struct PcPciMemoryMapping* mapping = &layout->mappings[i];
 
-        if (overlap(first, size, mapping->physical, mapping->size)) {
+        if (overlap(first, last - first + 1, mapping->physical, mapping->size)) {
             return "PCI MMIO overlaps DMA reserved memory";
         }
     }
+
+    return NULL;
+}
+
+const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const char* conflict = pcCheckPciMappingReservation(context, first, last);
+    if (conflict) {
+        return conflict;
+    }
+
+    uint64_t size = last - first + 1;
 
     // Unlike ordinary MMIO, reserved DMA buffers require explicit coverage
     // in the firmware map. A hole cannot establish that the pages are reserved.
@@ -170,7 +181,7 @@ const char* pcCheckPciBarMemory(const struct PcAcpi* acpi, uint64_t address, uin
         return error;
     }
 
-    // Both RMRRs and IVMDs arrive as whole physical pages.
+    // Both reserved memory and register windows arrive as whole physical pages.
     struct PcPciMemoryMapping bar = {.physical = address, .size = size};
     return pcVisitAcpiDmaReservations(acpi, checkBarReservation, &bar);
 }

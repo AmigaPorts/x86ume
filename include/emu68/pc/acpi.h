@@ -100,12 +100,17 @@ struct PcAcpiConfig {
 const char* pcReadAcpiMcfg(const struct PcAcpi* acpi, struct PcAcpiMcfg* result);
 int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiConfig* result);
 
-// Check DMAR reserved regions and pages covered by IVRS device access
-// or exclusion ranges, independent of the requesting device.
+// Check DMAR/IVRS memory reservations and IOMMU register windows separately.
+// MMIO may occupy a firmware map hole. Reserved RAM requires explicit coverage.
 // Bounds are inclusive physical addresses. Checks must have no side effects
 // since a later record may still invalidate the table. Both tables are optional.
-const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
-    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context);
+typedef const char* (*PcDmaRangeCheck)(const void* context, uint64_t first, uint64_t last);
+const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+    PcDmaRangeCheck registers, const void* context);
+
+// For mappings that must avoid both kinds of reservation.
+const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi, PcDmaRangeCheck check,
+    const void* context);
 
 // No allocation or hardware writes. The caller maps firmware memory and keeps
 // it intact while these views are in use. All reads are bounded by that window.

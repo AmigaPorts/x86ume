@@ -158,7 +158,7 @@ const char* pcSetupPci(void)
         }
     }
     if (!error) {
-        error = pcVisitAcpiDmaReservations(&acpi, pcCheckPciDmaReservation, &memory);
+        error = pcVisitAcpiDmaRanges(&acpi, pcCheckPciDmaReservation, pcCheckPciMappingReservation, &memory);
     }
     if (!error) { error = pcMapPciMemory(memory.mappings, memory.mapping_count); }
     // Generated roots already installed UC ECAM for the BAR sizing pass.

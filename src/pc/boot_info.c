@@ -495,7 +495,7 @@ static int rangeBoundary(uint64_t position, uint64_t start, uint64_t end, uint64
 // pcReadBootInfo validated the complete variable-length map. Require explicit
 // coverage by the requested type, including every overlapping descriptor.
 static int firmwareBoundary(const struct PcBootInfo* info, uint32_t required,
-    uint64_t position, uint64_t* next)
+    uint64_t position, uint64_t* next, int allow_hole)
 {
     const uint8_t* map = physicalData(info, info->memory_map, info->memory_map_size);
     int covered = 0, conflict = 0;
@@ -510,7 +510,7 @@ static int firmwareBoundary(const struct PcBootInfo* info, uint32_t required,
         }
         offset += read32(map + offset) + 4;
     }
-    return covered && !conflict;
+    return (covered || allow_hole) && !conflict;
 }
 
 struct BootReservation {
@@ -518,9 +518,9 @@ struct BootReservation {
     uint64_t kernel_start, kernel_end;
 };
 
-static const char* checkBootReservation(const void* context, uint64_t first, uint64_t last)
+static const char* checkBootRange(const struct BootReservation* boot, uint64_t first,
+    uint64_t last, int mmio)
 {
-    const struct BootReservation* boot = context;
     const struct PcBootInfo* info = boot->info;
 
     // The bootstrap heap and loader modules have fixed locations independent
@@ -542,13 +542,24 @@ static const char* checkBootReservation(const void* context, uint64_t first, uin
     while (first <= last) {
         uint64_t next = last + 1;
 
-        if (!firmwareBoundary(info, 2, first, &next)) {
-            return "DMA memory is not reserved by firmware";
+        if (!firmwareBoundary(info, 2, first, &next, mmio)) {
+            return mmio ? "IOMMU registers overlap firmware memory" :
+                "DMA memory is not reserved by firmware";
         }
         first = next;
     }
 
     return NULL;
+}
+
+static const char* checkBootReservation(const void* context, uint64_t first, uint64_t last)
+{
+    return checkBootRange(context, first, last, 0);
+}
+
+static const char* checkBootRegisters(const void* context, uint64_t first, uint64_t last)
+{
+    return checkBootRange(context, first, last, 1);
 }
 
 const char* pcCheckBootDmaReservations(const struct PcBootInfo* info, uint64_t kernel_start, uint64_t kernel_size)
@@ -564,13 +575,13 @@ const char* pcCheckBootDmaReservations(const struct PcBootInfo* info, uint64_t k
     }
 
     const struct BootReservation boot = {info, kernel_start, kernel_start + kernel_size};
-    return pcVisitAcpiDmaReservations(&acpi, checkBootReservation, &boot);
+    return pcVisitAcpiDmaRanges(&acpi, checkBootReservation, checkBootRegisters, &boot);
 }
 
 static int memoryBoundary(const struct PcBootInfo* info, const struct BootTree* tree,
     uint64_t position, uint64_t* next)
 {
-    int available = firmwareBoundary(info, 1, position, next);
+    int available = firmwareBoundary(info, 1, position, next, 0);
     int reserved = 0;
 
     // A supplied tree can reserve platform data not listed separately by

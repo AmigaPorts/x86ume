@@ -67,6 +67,7 @@ void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout);
 // Check the mandatory relocated windows of validated PcPciRoots before
 // probing BARs. Check the completed layout again for all selected pages.
 const char* pcCheckPciSpareReservation(const void* context, uint64_t first, uint64_t last);
+const char* pcCheckPciMappingReservation(const void* context, uint64_t first, uint64_t last);
 const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last);
 // Map immutable supplied CPU windows back to their firmware PCI bus windows.
 // Fill one ECAM placement per enabled supplied host. No address relocation or

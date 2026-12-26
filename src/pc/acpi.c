@@ -536,8 +536,18 @@ const char* pcReadAcpiHpet(const struct PcAcpi* acpi, struct PcAcpiHpet* result)
     return "ACPI HPET is missing";
 }
 
-static const char* visitDmarReservations(const struct PcAcpi* acpi,
-    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context)
+static const char* checkRegisterRange(uint64_t base, uint64_t bytes, PcDmaRangeCheck check,
+    const void* context)
+{
+    if (!base || (base & (bytes - 1)) || base > UINT64_MAX - bytes) {
+        return "Invalid ACPI IOMMU register range";
+    }
+
+    return check(context, base, base + bytes - 1);
+}
+
+static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+    PcDmaRangeCheck registers, const void* context)
 {
     const uint8_t* table;
     uint32_t size;
@@ -547,7 +557,7 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi,
         return error;
     }
 
-    // Intel VT-d, sections 8.1 and 8.4. Only RMRRs describe reserved RAM.
+    // Intel VT-d, sections 8.1, 8.3 and 8.4.
     if (size < 48) {
         return "Truncated ACPI DMAR header";
     }
@@ -567,6 +577,21 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi,
         }
 
         offset += length;
+        if (read16(entry) == 0) {
+            if (length < 16) {
+                return "Truncated ACPI DMAR hardware unit";
+            }
+
+            // DRHD Size is the log2 page count. Older tables have zero
+            // in the reserved byte and describe one 4 KiB register page.
+            uint64_t bytes = UINT64_C(4096) << (entry[5] & 15);
+            error = checkRegisterRange(read64(entry + 8), bytes, registers, context);
+            if (error) {
+                return error;
+            }
+            continue;
+        }
+
         if (read16(entry) != 1) {
             continue;
         }
@@ -592,7 +617,7 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi,
             pos += entry[pos + 1];
         }
 
-        error = check(context, first, last);
+        error = memory(context, first, last);
         if (error) {
             return error;
         }
@@ -601,10 +626,10 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi,
     return NULL;
 }
 
-const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
-    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context)
+const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+    PcDmaRangeCheck registers, const void* context)
 {
-    const char* error = visitDmarReservations(acpi, check, context);
+    const char* error = visitDmarReservations(acpi, memory, registers, context);
     if (error) {
         return error;
     }
@@ -642,6 +667,18 @@ const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
             if (length < (type == 0x10 ? 24 : 40)) {
                 return "Truncated ACPI IVHD block";
             }
+
+            // AMD 48882, IOMMU Base Address Low and IVHD feature reporting.
+            // Type 10h reports PNBanks and PNCounters. Later formats give
+            // PCSup directly in the Extended Feature Register image.
+            uint32_t counters = type == 0x10 ? (read32(entry + 20) >> 13) & 0x3ff :
+                read32(entry + 24) & (1u << 9);
+            uint64_t bytes = counters ? 512 * 1024 : 16 * 1024;
+            error = checkRegisterRange(read64(entry + 8), bytes, registers, context);
+            if (error) {
+                return error;
+            }
+
             hardware = 1;
             continue;
         }
@@ -675,13 +712,19 @@ const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
             return "Invalid ACPI IVMD memory range";
         }
 
-        error = check(context, first & ~UINT64_C(4095), last);
+        error = memory(context, first & ~UINT64_C(4095), last);
         if (error) {
             return error;
         }
     }
 
     return hardware ? NULL : "ACPI IVRS has no hardware definition";
+}
+
+const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi, PcDmaRangeCheck check,
+    const void* context)
+{
+    return pcVisitAcpiDmaRanges(acpi, check, check, context);
 }
 
 int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiConfig* result)
