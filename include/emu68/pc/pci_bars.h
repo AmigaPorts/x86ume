@@ -13,7 +13,7 @@ struct PcDisplayMemory;
 // volatile status bits and retain only the power state from PMCSR.
 struct PcPciProbeState {
     uint32_t slot, identity, header, command, rom;
-    uint32_t bars[6], forwarding[7];
+    uint32_t bars[6], forwarding[7], bridge_routing;
     uint64_t sizes[6];
     unsigned device_status, power_control, power_state, selected;
 };
@@ -57,8 +57,9 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
 // disabling decoding and before sizing writes. Check PMCSR PowerState
 // across the probe and command restoration. Leave bridge forwarding
 // intact if a downstream function can master the bus or reports outstanding
-// requests. Verify bus numbers and forwarding windows before restoring
-// bridge decode. These checks cannot establish exclusive ownership.
+// requests. Reject a secondary bus in reset. Verify bus numbers, forwarding
+// windows and ISA/VGA routing before restoring bridge decode. These checks
+// cannot establish exclusive ownership.
 // Restore and verify configuration before visiting any resource.
 // A failed restoration is fatal to bootstrap.
 // Config offsets are relative to the root's first bus, as in its ECAM mapping.

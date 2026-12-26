@@ -361,6 +361,7 @@ static int sameProbe(const struct PcPciProbeState* saved, const struct PcPciProb
     if (saved->slot != current->slot || saved->identity != current->identity ||
         saved->header != current->header || saved->command != current->command ||
         saved->rom != current->rom || saved->selected != current->selected ||
+        saved->bridge_routing != current->bridge_routing ||
         saved->device_status != current->device_status || saved->power_control != current->power_control ||
         saved->power_state != current->power_state) {
         return 0;

@@ -13,7 +13,7 @@ struct BarSnapshot {
     const uint64_t* sizes;
     uint32_t slot, identity, header, command, disabled;
     uint32_t bars[6], rom;
-    uint32_t forwarding[7];
+    uint32_t forwarding[7], bridge_routing;
     unsigned forwarding_count;
     unsigned count, rom_offset, device_status;
     unsigned power_control, power_state;
@@ -55,6 +55,28 @@ static int sameFunction(const struct BarSnapshot* saved, uint32_t command)
         matches(saved->access, saved->slot, 4, 2, command);
 }
 
+// A secondary bus in reset can hide active children from the scan. Track
+// ISA Enable, VGA Enable and VGA 16-bit Decode, ignoring unrelated status.
+static int readBridgeRouting(const struct PcPciBarAccess* access, uint32_t slot, uint32_t* routing, int retry)
+{
+    uint32_t control;
+
+    if (!readConfigField(access, slot, 0x3e, 2, &control, retry) || (control & 0x40)) {
+        return 0;
+    }
+
+    *routing = control & 0x1c;
+    return 1;
+}
+
+static int sameBridgeRouting(const struct BarSnapshot* saved, int retry)
+{
+    uint32_t routing;
+
+    return !saved->forwarding_count ||
+        (readBridgeRouting(saved->access, saved->slot, &routing, retry) && routing == saved->bridge_routing);
+}
+
 static int sameAssignments(const struct BarSnapshot* saved, uint32_t command)
 {
     for (unsigned i = 0; i < saved->count; ++i) {
@@ -71,7 +93,8 @@ static int sameAssignments(const struct BarSnapshot* saved, uint32_t command)
         }
     }
 
-    return matches(saved->access, saved->slot, saved->rom_offset, 4, saved->rom) &&
+    return sameBridgeRouting(saved, 1) &&
+        matches(saved->access, saved->slot, saved->rom_offset, 4, saved->rom) &&
         sameFunction(saved, command);
 }
 
@@ -138,7 +161,7 @@ static int canProbe(const struct BarSnapshot* saved, unsigned offset, uint32_t l
     uint32_t slot = saved->slot;
 
     return requestsIdle(access, slot, saved->device_status) && samePower(saved) && sameCapabilities(saved, 0) &&
-        (!wide || matches(access, slot, offset + 4, 4, high)) &&
+        sameBridgeRouting(saved, 0) && (!wide || matches(access, slot, offset + 4, 4, high)) &&
         matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled);
 }
 
@@ -304,6 +327,10 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
     const struct PcPciBarAccess* access = saved->access;
     uint32_t current;
 
+    if (!readBridgeRouting(access, saved->slot, &saved->bridge_routing, 0)) {
+        return 0;
+    }
+
     // Type 1 bus numbers and forwarding windows. Exclude Secondary Status.
     saved->forwarding_count = sizeof(saved->forwarding) / sizeof(saved->forwarding[0]);
     for (unsigned i = 0; i < saved->forwarding_count; ++i) {
@@ -312,6 +339,10 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
         if (!readRegister(access, saved->slot, offset, offset == 0x1c ? 2 : 4, &saved->forwarding[i])) {
             return 0;
         }
+    }
+
+    if (!(saved->command & 3)) {
+        return 1;
     }
 
     uint32_t numbers = saved->forwarding[0];
@@ -331,7 +362,7 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
 
             for (unsigned i = 0; i < functions; ++i) {
                 uint32_t slot = base + (i << 12);
-                uint32_t identity, header, command;
+                uint32_t identity, header, command, routing;
                 unsigned status;
 
                 if (readFunction(access, slot, &functions, &identity, &header)) {
@@ -342,6 +373,7 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
                 }
                 if ((header & 127) > 1 || !readRegister(access, slot, 4, 2, &command) || (command & 4) ||
                     !findStatusRegisters(access, slot, &status, NULL, 0) || !requestsIdle(access, slot, status) ||
+                    ((header & 127) == 1 && !readBridgeRouting(access, slot, &routing, 0)) ||
                     !matches(access, slot, 0, 4, identity) || !matches(access, slot, 14, 1, header) ||
                     !matches(access, slot, 4, 2, command)) {
                     return 0;
@@ -580,7 +612,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         // I/O live, including any downstream I/O window on a bridge.
         disabled &= ~2u;
         snapshot.disabled = disabled;
-        if (count == 2 && (command & 3) && !bridgeIdle(config, &snapshot)) {
+        if (count == 2 && !bridgeIdle(config, &snapshot)) {
             return "Cannot disable PCI bridge forwarding for BAR sizing";
         }
 
@@ -589,6 +621,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
                 .slot = slot, .identity = snapshot.identity, .header = snapshot.header,
                 .command = command, .rom = rom, .device_status = snapshot.device_status,
                 .power_control = snapshot.power_control, .power_state = snapshot.power_state,
+                .bridge_routing = snapshot.bridge_routing,
                 .selected = (rom_selected != 0) << count
             };
 
