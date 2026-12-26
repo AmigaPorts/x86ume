@@ -226,6 +226,53 @@ static uint64_t guestSpan(const struct PciLayout* layout, uint64_t address, uint
     return end;
 }
 
+struct LowBarReservation {
+    struct PciLayout layout;
+    uint64_t address, end;
+};
+
+static const char* checkLowReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct LowBarReservation* bar = context;
+    if (first >= bar->end || last < bar->address) {
+        return NULL;
+    }
+
+    // The base is assigned even if its guest address is occupied.
+    if (first <= bar->address) {
+        return "PCI MMIO overlaps DMA reserved memory";
+    }
+
+    // Below AS_BASE the allocator cannot place relocated windows. Above
+    // it reserveOccupied excludes the low BAR's alignment bound. In both
+    // cases identityRange will publish every otherwise available byte.
+    uint64_t end = minimum(last + 1, bar->end);
+    while (first < end) {
+        int blocked;
+        first = guestSpan(&bar->layout, first, end, 1, &blocked);
+        if (!blocked) {
+            return "PCI MMIO overlaps DMA reserved memory";
+        }
+    }
+
+    return NULL;
+}
+
+const char* pcCheckPciLowBarMemory(const struct PcAcpi* acpi, const struct PcPciConfigMapping* configs,
+    uint32_t count, uint64_t address, uint64_t bound)
+{
+    const char* error = checkPhysical(address, 1);
+    if (error) {
+        return error;
+    }
+
+    const struct LowBarReservation bar = {
+        .layout = {.configs = configs, .host_count = count},
+        .address = address, .end = address + bound
+    };
+    return pcVisitAcpiDmaReservations(acpi, checkLowReservation, &bar);
+}
+
 const char* pcInitIoPorts(void)
 {
     if (pcIoPortBase()) { return NULL; }

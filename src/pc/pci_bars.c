@@ -35,6 +35,8 @@ struct ProbeList {
 
 struct AssignedCollection {
     const struct PcAcpi* acpi;
+    const struct PcPciConfigMapping* configs;
+    uint32_t host_count;
     const struct PcPciRoot* root;
     int* needs_sizing;
     struct ProbeList* probes;
@@ -228,29 +230,29 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
         uint64_t physical = range->cpu_address + delta;
         uint64_t bound = address & -address;
         if (physical <= UINT32_MAX) {
-            // Low windows can have holes, so the spare-window check does
-            // not cover them. The assigned base is known even if the extent
-            // is not. Never use the alignment bound as the decoded size.
-            collection->error = pcCheckPciBarMemory(collection->acpi, physical, 1);
-            if (collection->error) {
-                return -1;
-            }
-
             uint64_t available = range->size - delta;
             if (bound > available) {
                 bound = available;
             }
 
             bound = limitReservation(collection->windows, address, bound);
+            if (bound > UINT64_C(0x100000000) - physical) {
+                // This BAR needs an exact size before we can reserve space.
+                collection->error = pcCheckPciBarMemory(collection->acpi, physical, 1);
+                return collection->error ? -1 : 1;
+            }
+
+            collection->error = pcCheckPciLowBarMemory(collection->acpi, collection->configs,
+                collection->host_count, physical, bound);
+            if (collection->error) {
+                return -1;
+            }
+
             // Translation can move a naturally aligned BAR across the
             // allocator boundary even when its first byte lies below it.
             if (physical < AS_BASE && bound <= AS_BASE - physical) {
                 return 0;
             }
-            if (bound > UINT64_C(0x100000000) - physical) {
-                return 1;
-            }
-
             if (collection->needs_sizing && *collection->needs_sizing) {
                 return 0;
             }
@@ -557,7 +559,8 @@ static const char* collectRoots(struct PcPciRoots* roots,
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
         struct AssignedCollection collection = {
-            .acpi = acpi, .root = root, .needs_sizing = needs_sizing, .probes = probes
+            .acpi = acpi, .configs = configs, .host_count = roots->count,
+            .root = root, .needs_sizing = needs_sizing, .probes = probes
         };
         error = scanRoot(&collection, configs[i].address);
         if (collection.error) {

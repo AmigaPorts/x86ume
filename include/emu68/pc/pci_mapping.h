@@ -47,6 +47,11 @@ const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct
 // Check the physical pages needed for an assigned BAR outside the spare window.
 const char* pcCheckPciBarMemory(const struct PcAcpi* acpi, uint64_t address, uint64_t size);
 
+// Check the assigned base and the identity mappings that cannot be displaced
+// by relocation within the low BAR's reservation. The bound is not a BAR size.
+const char* pcCheckPciLowBarMemory(const struct PcAcpi* acpi, const struct PcPciConfigMapping* configs,
+    uint32_t count, uint64_t address, uint64_t bound);
+
 // Plan the memory views of validated firmware roots, with one selected ECAM
 // placement per root. Keep usable low identity windows; relocate low Amiga-memory
 // conflicts and high windows into the original peripheral area. A relocated
