@@ -344,7 +344,7 @@ static const char* collectSpan(void* context, uint64_t address, uint64_t size, u
     return NULL;
 }
 
-// A bus master may still be using its BARs. Map a window large enough
+// An active function may still be using its BARs. Map a window large enough
 // for every naturally aligned size at this base, without changing decode.
 // The bound describes host coverage only. Never clip it to a bridge or
 // producer limit, or use it as the device's resource length.
@@ -409,7 +409,7 @@ static int sameProbe(const struct PcPciProbeState* saved, const struct PcPciProb
         saved->rom != current->rom || saved->selected != current->selected ||
         saved->bridge_routing != current->bridge_routing ||
         saved->device_status != current->device_status || saved->power_control != current->power_control ||
-        saved->power_state != current->power_state) {
+        saved->power_state != current->power_state || saved->msi != current->msi || saved->msix != current->msix) {
         return 0;
     }
 

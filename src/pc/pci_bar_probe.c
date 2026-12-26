@@ -8,6 +8,10 @@ struct BarSpan {
     uint32_t flags;
 };
 
+struct ProbeRegisters {
+    unsigned device_status, power_control, msi, msix;
+};
+
 struct BarSnapshot {
     const struct PcPciBarAccess* access;
     const uint64_t* sizes;
@@ -15,8 +19,8 @@ struct BarSnapshot {
     uint32_t bars[6], rom;
     uint32_t forwarding[7], bridge_routing;
     unsigned forwarding_count;
-    unsigned count, rom_offset, device_status;
-    unsigned power_control, power_state;
+    unsigned count, rom_offset, power_state;
+    struct ProbeRegisters registers;
 };
 
 static int readRegister(const struct PcPciBarAccess* access, uint32_t slot, unsigned offset,
@@ -135,7 +139,7 @@ static int readPowerState(const struct BarSnapshot* saved, unsigned* state)
 {
     uint32_t value;
 
-    if (!readRegister(saved->access, saved->slot, saved->power_control, 2, &value) ||
+    if (!readRegister(saved->access, saved->slot, saved->registers.power_control, 2, &value) ||
         value == UINT16_MAX) {
         return 0;
     }
@@ -148,7 +152,21 @@ static int samePower(const struct BarSnapshot* saved)
 {
     unsigned state;
 
-    return !saved->power_control || (readPowerState(saved, &state) && state == saved->power_state);
+    return !saved->registers.power_control || (readPowerState(saved, &state) && state == saved->power_state);
+}
+
+// Read the ID and Message Control together. Function Mask does not
+// relinquish an enabled MSI-X table. A failed sample cannot permit writes.
+static int messageState(const struct PcPciBarAccess* access, uint32_t slot, const struct ProbeRegisters* regs)
+{
+    uint32_t msi = 0, msix = 0;
+
+    if ((regs->msi && (!readRegister(access, slot, regs->msi, 4, &msi) || (msi & 255) != 0x05)) ||
+        (regs->msix && (!readRegister(access, slot, regs->msix, 4, &msix) || (msix & 255) != 0x11))) {
+        return -1;
+    }
+
+    return (msi & 0x00010000) || (msix & 0x80000000);
 }
 
 static int sameCapabilities(const struct BarSnapshot* saved, int restoring);
@@ -160,7 +178,8 @@ static int canProbe(const struct BarSnapshot* saved, unsigned offset, uint32_t l
     const struct PcPciBarAccess* access = saved->access;
     uint32_t slot = saved->slot;
 
-    return requestsIdle(access, slot, saved->device_status) && samePower(saved) && sameCapabilities(saved, 0) &&
+    return requestsIdle(access, slot, saved->registers.device_status) && samePower(saved) &&
+        sameCapabilities(saved, 0) && !messageState(access, slot, &saved->registers) &&
         sameBridgeRouting(saved, 0) && (!wide || matches(access, slot, offset + 4, 4, high)) &&
         matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled);
 }
@@ -232,16 +251,13 @@ static int containsRegister(uint64_t seen, unsigned start, unsigned offset)
 }
 
 static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slot,
-    unsigned* device_status, unsigned* power_control, int restoring)
+    struct ProbeRegisters* regs, int restoring)
 {
     uint32_t status, next;
     uint64_t seen = 0;
     unsigned power = 0, express = 0;
 
-    *device_status = 0;
-    if (power_control) {
-        *power_control = 0;
-    }
+    *regs = (struct ProbeRegisters){0};
 
     if (!readConfigField(access, slot, 6, 2, &status, restoring) || status == UINT16_MAX) {
         return 0;
@@ -275,6 +291,16 @@ static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slo
                 return 0;
             }
             power = next;
+        } else if ((header & 255) == 0x05) {
+            if (regs->msi) {
+                return 0;
+            }
+            regs->msi = next;
+        } else if ((header & 255) == 0x11) {
+            if (regs->msix) {
+                return 0;
+            }
+            regs->msix = next;
         }
 
         seen |= bit;
@@ -286,10 +312,8 @@ static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slo
         return 0;
     }
 
-    *device_status = express ? express + 10 : 0;
-    if (power_control && power) {
-        *power_control = power + 4;
-    }
+    regs->device_status = express ? express + 10 : 0;
+    regs->power_control = power ? power + 4 : 0;
 
     return 1;
 }
@@ -363,7 +387,7 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
             for (unsigned i = 0; i < functions; ++i) {
                 uint32_t slot = base + (i << 12);
                 uint32_t identity, header, command, routing;
-                unsigned status;
+                struct ProbeRegisters regs;
 
                 if (readFunction(access, slot, &functions, &identity, &header)) {
                     return 0;
@@ -372,7 +396,8 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
                     continue;
                 }
                 if ((header & 127) > 1 || !readRegister(access, slot, 4, 2, &command) || (command & 4) ||
-                    !findStatusRegisters(access, slot, &status, NULL, 0) || !requestsIdle(access, slot, status) ||
+                    !findStatusRegisters(access, slot, &regs, 0) || !requestsIdle(access, slot, regs.device_status) ||
+                    messageState(access, slot, &regs) ||
                     ((header & 127) == 1 && !readBridgeRouting(access, slot, &routing, 0)) ||
                     !matches(access, slot, 0, 4, identity) || !matches(access, slot, 14, 1, header) ||
                     !matches(access, slot, 4, 2, command)) {
@@ -477,12 +502,13 @@ static int sameCapabilities(const struct BarSnapshot* saved, int restoring)
 {
     // A newly visible register invalidates the snapshot just like a moved
     // one. In either case we have no valid status sample at that offset.
-    unsigned status, power;
-    if (!findStatusRegisters(saved->access, saved->slot, &status, &power, restoring) ||
-        status != saved->device_status || power != saved->power_control) {
+    struct ProbeRegisters regs;
+    if (!findStatusRegisters(saved->access, saved->slot, &regs, restoring) ||
+        regs.device_status != saved->registers.device_status || regs.power_control != saved->registers.power_control ||
+        regs.msi != saved->registers.msi || regs.msix != saved->registers.msix) {
         return 0;
     }
-    if (!status) {
+    if (!regs.device_status) {
         return 1;
     }
 
@@ -569,12 +595,18 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
 
     // The current Resizable BAR sizes are useful even when bus mastering
     // is off. Validate them before deciding whether to touch decoding.
-    if (!findStatusRegisters(access, slot, &snapshot.device_status, &snapshot.power_control, 0)) {
+    const struct ProbeRegisters* regs = &snapshot.registers;
+    if (!findStatusRegisters(access, slot, &snapshot.registers, 0)) {
         return "Cannot determine PCI status registers for BAR sizing";
     }
     snapshot.sizes = sizes;
-    if (snapshot.device_status && !readResizableBars(&snapshot, sizes, 0)) {
+    if (regs->device_status && !readResizableBars(&snapshot, sizes, 0)) {
         return "Cannot read PCIe Resizable BAR sizes";
+    }
+
+    int messages = messageState(access, slot, regs);
+    if (messages < 0) {
+        return "Cannot read PCI message interrupt state for BAR sizing";
     }
 
     for (unsigned i = 0; i < count; ++i) {
@@ -584,7 +616,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         int wide = (saved[i] & 6) == 4;
         uint32_t high = wide ? saved[i + 1] : 0;
 
-        if (!sizes[i] && (command & 4) && wide && access->cover) {
+        if (!sizes[i] && ((command & 4) || messages) && wide && access->cover) {
             uint64_t address = ((uint64_t)high << 32) | (saved[i] & ~UINT32_C(15));
             error = access->cover(access->context, address);
             if (error) {
@@ -611,10 +643,14 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
     }
 
-    int check_power = probes_left && snapshot.power_control;
+    int check_power = probes_left && regs->power_control;
+    int check_messages = probes_left && (regs->msi || regs->msix);
     if (probes_left) {
         if (command & 4) {
             return "Cannot size PCI bus master without firmware handoff";
+        }
+        if (messages) {
+            return "Cannot size PCI BARs with message interrupts enabled";
         }
 
         if (check_power && !readPowerState(&snapshot, &snapshot.power_state)) {
@@ -632,8 +668,9 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (access->prepare) {
             struct PcPciProbeState state = {
                 .slot = slot, .identity = snapshot.identity, .header = snapshot.header,
-                .command = command, .rom = rom, .device_status = snapshot.device_status,
-                .power_control = snapshot.power_control, .power_state = snapshot.power_state,
+                .command = command, .rom = rom, .device_status = regs->device_status,
+                .power_control = regs->power_control, .power_state = snapshot.power_state,
+                .msi = regs->msi, .msix = regs->msix,
                 .bridge_routing = snapshot.bridge_routing,
                 .selected = (rom_selected != 0) << count
             };
@@ -664,10 +701,10 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     // The read-only pass also checks devices with decoding already off.
     // They will go straight to a mask write in the sizing pass.
     if (disabled != command || (check_only && probes_left)) {
-        if (!requestsIdle(access, slot, snapshot.device_status)) {
+        if (!requestsIdle(access, slot, regs->device_status)) {
             return "Cannot confirm PCIe requests completed before BAR sizing";
         }
-        if (!samePower(&snapshot) || !sameCapabilities(&snapshot, 0) ||
+        if (!samePower(&snapshot) || !sameCapabilities(&snapshot, 0) || messageState(access, slot, regs) ||
             !sameAssignments(&snapshot, command)) {
             return "PCI configuration changed before disabling decoding";
         }
@@ -726,6 +763,9 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     if (!error && check_power && !samePower(&snapshot)) {
         error = "PCI power state changed during BAR sizing";
     }
+    if (!error && check_messages && messageState(access, slot, regs)) {
+        error = "PCI message interrupt state changed during BAR sizing";
+    }
     if (!sameCapabilities(&snapshot, disabled != command)) {
         return "Cannot confirm PCI capabilities during BAR sizing";
     }
@@ -743,7 +783,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
                 writeRegister(access, slot, 4, 2, command);
             }
         }
-        if (!samePower(&snapshot) || !sameCapabilities(&snapshot, 0) ||
+        if (!samePower(&snapshot) || !sameCapabilities(&snapshot, 0) || messageState(access, slot, regs) ||
             !sameAssignments(&snapshot, command)) {
             return "PCI configuration changed after BAR sizing";
         }

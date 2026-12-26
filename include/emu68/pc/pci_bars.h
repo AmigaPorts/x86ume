@@ -15,7 +15,7 @@ struct PcPciProbeState {
     uint32_t slot, identity, header, command, rom;
     uint32_t bars[6], forwarding[7], bridge_routing;
     uint64_t sizes[6];
-    unsigned device_status, power_control, power_state, selected;
+    unsigned device_status, power_control, power_state, msi, msix, selected;
 };
 
 struct PcPciBarAccess {
@@ -33,7 +33,7 @@ struct PcPciBarAccess {
     const char* (*check)(void* context, uint64_t address, uint64_t size, uint32_t flags);
     // Record during read-only preflight and compare before sizing writes.
     const char* (*prepare)(void* context, const struct PcPciProbeState* state);
-    // Optional non-prefetchable coverage for a bus master's 64-bit BAR
+    // Optional non-prefetchable coverage for an active function's 64-bit BAR
     // without a reported size. Validate provisional coverage in both
     // passes. A covered BAR is never passed to the sized BAR visitor.
     const char* (*cover)(void* context, uint64_t address);
@@ -55,13 +55,15 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
 // Resizable BAR sizes where available. Recheck the status register locations
 // used by the probe and the full set of reported sizes before disabling
 // decoding and before each sizing write, including the upper
-// half of a 64-bit BAR. Bus masters require read-only sizes or complete
-// window coverage. Disable only memory decoding for sizing writes.
+// half of a 64-bit BAR. Bus masters and functions with MSI or MSI-X
+// enabled require read-only sizes or complete window coverage.
+// Disable only memory decoding for sizing writes.
 // Preserve I/O decoding and forwarding. Check PCIe Transactions Pending before
 // disabling decoding and before sizing writes. Check PMCSR PowerState
 // across the probe and command restoration. Leave bridge forwarding
-// intact if a downstream function can master the bus or reports outstanding
-// requests. Reject a secondary bus in reset. Verify bus numbers, forwarding
+// intact if a downstream function can master the bus, has message
+// interrupts enabled or reports outstanding requests. Reject a secondary
+// bus in reset. Verify bus numbers, forwarding
 // windows and ISA/VGA routing before restoring bridge decode. These checks
 // cannot establish exclusive ownership.
 // Restore and verify configuration before visiting any resource.
