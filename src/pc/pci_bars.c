@@ -344,6 +344,50 @@ static const char* collectSpan(void* context, uint64_t address, uint64_t size, u
     return NULL;
 }
 
+// A bus master may still be using its BARs. Map a window large enough
+// for every naturally aligned size at this base, without changing decode.
+// The bound describes host coverage only. Never clip it to a bridge or
+// producer limit, or use it as the device's resource length.
+static const char* coverWindow(void* context, uint64_t address)
+{
+    struct AssignedCollection* collection = ((const struct ConfigAccess*)context)->collection;
+    const struct PcPciRoot* root = collection->root;
+    const struct PcPciRange* producer = NULL;
+    uint64_t bound = address & -address;
+
+    if (bound < 4096 || bound > pcPciWindowSize(root->window_size) || bound > UINT64_MAX - address) {
+        return "Cannot bound PCI bus master window";
+    }
+
+    for (uint32_t i = 0; i < root->ranges.count; ++i) {
+        const struct PcPciRange* range = &root->ranges.entries[i];
+        if ((range->flags & UINT32_C(0x03000000)) != UINT32_C(0x03000000) ||
+            range->pci_address >= address + bound || range->pci_address + range->size <= address) {
+            continue;
+        }
+
+        if (producer || (range->flags & UINT32_C(0x40000000)) ||
+            address < range->pci_address || address + bound > range->pci_address + range->size) {
+            return "PCI bus master window requires a single non-prefetchable aperture";
+        }
+        producer = range;
+    }
+
+    if (!producer) {
+        return "PCI bus master window is outside firmware apertures";
+    }
+
+    uint64_t physical = producer->cpu_address + (address - producer->pci_address);
+    if ((physical & 4095) || physical < spareEnd(root, producer)) {
+        return "Invalid PCI bus master window placement";
+    }
+
+    if (collection->needs_sizing) {
+        return checkKnownSpan(context, address, bound, producer->flags);
+    }
+    return collectSpan(collection, address, bound, producer->flags);
+}
+
 static int checkSpan(void* context, uint64_t address, uint32_t flags)
 {
     const struct ConfigAccess* config = context;
@@ -426,7 +470,8 @@ static const char* scanRoot(struct AssignedCollection* collection, uintptr_t add
         ((uint32_t)host->end_bus - host->start_bus + 1) << 20, collection};
     struct PcPciBarAccess access = {
         .context = &config, .read = readConfig, .select = selectSpan,
-        .function = selectFunction, .check = checkKnownSpan, .prepare = prepareProbe
+        .function = selectFunction, .check = checkKnownSpan, .prepare = prepareProbe,
+        .cover = coverWindow
     };
 
     if (collection->needs_sizing) {
@@ -477,7 +522,7 @@ const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     // Check every root before touching the first device's decode bits.
     // When all high assignments are already covered, the low reservations
     // from this pass are the complete plan. Otherwise start again with
-    // fresh assignments on every host before collecting exact spans.
+    // fresh assignments on every host before collecting high windows.
     int needs_sizing = 0;
     struct ProbeList probes = {0};
     const char* error = collectRoots(roots, configs, acpi, &needs_sizing, &probes);

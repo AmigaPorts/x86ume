@@ -14,7 +14,7 @@ struct PcPciRoot {
     struct PcAcpiConfig config;
     struct PcPciResources resources; // Retain original spaces/attributes for mapping policy.
     struct PcPciRanges ranges;
-    struct PcPciRanges assigned; // Low reservations and exact high BAR spans for the PC MMU layout only.
+    struct PcPciRanges assigned; // Low reservations and high MMIO windows for the PC layout only.
     struct PcPciInterrupts interrupts; // Explicit _PRT routes from the root and described bridges.
     uint32_t window_size; // Spare high MMIO per producer, in bytes. Zero selects the default.
     uint8_t routing_present; // Root _PRT presence, independent of downstream tables.

@@ -33,6 +33,10 @@ struct PcPciBarAccess {
     const char* (*check)(void* context, uint64_t address, uint64_t size, uint32_t flags);
     // Record during read-only preflight and compare before sizing writes.
     const char* (*prepare)(void* context, const struct PcPciProbeState* state);
+    // Optional native layout coverage for a bus master's non-prefetchable
+    // 64-bit BAR without a reported size. Validate provisional coverage in
+    // both passes. A covered BAR is never passed to the sized BAR visitor.
+    const char* (*cover)(void* context, uint64_t address);
 };
 
 // Check the selected functions without sizing writes or publishing spans.
@@ -51,8 +55,8 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
 // Resizable BAR sizes where available. Recheck the status register locations
 // used by the probe and the full set of reported sizes before disabling
 // decoding and before each sizing write, including the upper
-// half of a 64-bit BAR. Bus masters require read-only sizes for every
-// selected BAR. Disable only memory decoding for sizing writes.
+// half of a 64-bit BAR. Bus masters require read-only sizes or complete
+// window coverage. Disable only memory decoding for sizing writes.
 // Preserve I/O decoding and forwarding. Check PCIe Transactions Pending before
 // disabling decoding and before sizing writes. Check PMCSR PowerState
 // across the probe and command restoration. Leave bridge forwarding

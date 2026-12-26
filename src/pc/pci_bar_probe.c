@@ -552,7 +552,7 @@ static const char* readSnapshot(struct BarSnapshot* snapshot)
 }
 
 static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapshot snapshot,
-    const unsigned* selected, int check_only, struct BarSpan* spans)
+    unsigned* selected, int check_only, struct BarSpan* spans)
 {
     const struct PcPciBarAccess* access = snapshot.access;
     uint32_t slot = snapshot.slot;
@@ -581,12 +581,23 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (!selected[i]) {
             continue;
         }
+        uint32_t high = (saved[i] & 6) == 4 ? saved[i + 1] : 0;
+        if (!sizes[i] && (command & 4) && (saved[i] & 15) == 4 && access->cover) {
+            uint64_t address = ((uint64_t)high << 32) | (saved[i] & ~UINT32_C(15));
+            error = access->cover(access->context, address);
+            if (error) {
+                return error;
+            }
+
+            selected[i] = 0;
+            continue;
+        }
+
         if (!sizes[i]) {
             ++probes_left;
             continue;
         }
 
-        uint32_t high = (saved[i] & 6) == 4 ? saved[i + 1] : 0;
         if (!describeBar(saved[i], high, sizes[i], &spans[i])) {
             return "Invalid PCIe Resizable BAR size";
         }
@@ -772,7 +783,7 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
         return invalid;
     }
 
-    const unsigned selected[7] = {1, 0, 1};
+    unsigned selected[7] = {1, 0, 1};
     struct BarSpan spans[7];
     error = sizeBars(NULL, snapshot, selected, 0, spans);
     if (error) {
