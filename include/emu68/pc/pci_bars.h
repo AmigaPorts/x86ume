@@ -18,8 +18,9 @@ struct PcPciBarAccess {
     int (*select)(void* context, uint64_t address, uint32_t flags);
     // Optional notification before examining any BARs on this function.
     void (*function)(void* context, uint32_t slot, uint32_t header);
-    // Validate a selected BAR with a known size before any sizing writes.
-    // Called in both passes. Do not retain or publish the provisional span.
+    // Validate known sizes in both passes and newly measured spans before
+    // probing another BAR or ROM. Memory decoding may be disabled here.
+    // Do not access the device or publish the provisional span.
     const char* (*check)(void* context, uint64_t address, uint64_t size, uint32_t flags);
 };
 

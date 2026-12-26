@@ -526,7 +526,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     uint32_t disabled = command;
     const char* error = NULL;
     uint64_t sizes[6] = {0};
-    int need_probe = rom_selected;
+    unsigned probes_left = rom_selected != 0;
 
     // The current Resizable BAR sizes are useful even when bus mastering
     // is off. Validate them before deciding whether to touch decoding.
@@ -548,7 +548,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             continue;
         }
         if (!sizes[i]) {
-            need_probe = 1;
+            ++probes_left;
             continue;
         }
 
@@ -564,7 +564,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
     }
 
-    if (need_probe) {
+    if (probes_left) {
         if (command & 4) {
             return "Cannot size PCI bus master without firmware handoff";
         }
@@ -587,13 +587,13 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
 
     // A fully described function needs a second sample even in the
     // read-only pass. Mixed functions are checked at each write below.
-    if ((check_only && !need_probe && !sameSizes(&snapshot)) || !sameAssignments(&snapshot, command)) {
+    if ((check_only && !probes_left && !sameSizes(&snapshot)) || !sameAssignments(&snapshot, command)) {
         return "PCI configuration changed before BAR sizing";
     }
 
     // The read-only pass also checks devices with decoding already off.
     // They will go straight to a mask write in the sizing pass.
-    if (disabled != command || (check_only && need_probe)) {
+    if (disabled != command || (check_only && probes_left)) {
         if (!requestsIdle(access, slot, snapshot.device_status)) {
             return "Cannot confirm PCIe requests completed before BAR sizing";
         }
@@ -620,11 +620,16 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         uint32_t high = wide ? saved[i + 1] : 0;
         uint32_t low_mask = 0, high_mask = 0;
 
+        --probes_left;
         if (!probe(&snapshot, 0x10 + 4 * i, saved[i], high, wide,
             UINT32_MAX, &low_mask, &high_mask)) {
             error = "Cannot size and restore assigned PCI BAR";
         } else if (!decode(saved[i], high, low_mask, high_mask, &spans[i])) {
             error = "Invalid assigned PCI BAR size";
+        } else if (probes_left && access->check) {
+            // Stop before touching another BAR or the ROM. Leave command
+            // restoration to the common path even if this span is invalid.
+            error = access->check(access->context, spans[i].address, spans[i].size, spans[i].flags);
         }
     }
     // Disabled ROMs do not need a CPU mapping. Never set the ROM enable bit
