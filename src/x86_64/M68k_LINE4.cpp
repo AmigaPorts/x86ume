@@ -542,6 +542,8 @@ uint32_t EMIT_STOP(struct TranslatorContext* ctx, uint16_t)
     EMIT_AdvancePC(ctx, 4);
     EMIT_FlushPC(ctx);
     bool masked = (next & SR_IPL) >= (6 << SRB_IPL);
+    Register timer = static_cast<Register>(RA_AllocARMRegister(ctx));
+    Register start = static_cast<Register>(RA_AllocARMRegister(ctx));
     // x86 accepts the vector before the native handoff. Once it is in ISR,
     // HLT cannot observe it again, unlike ARM WFI with an unacknowledged IRQ.
     // Exclude arrival while testing the retained native notification; STI/HLT
@@ -565,9 +567,22 @@ uint32_t EMIT_STOP(struct TranslatorContext* ctx, uint16_t)
     if (!masked) { e.maskInterrupts(false); }
     auto accepted = e.jump();
     e.bind(wait, e.size());
-    if (masked) { waitForMaskedInterrupt(tc); }
-    else { e.maskInterrupts(false); e.halt(); }
+    e.mov64(timer, pcTimerCounterAddress());
+    e.load64(start, timer);
+    if (masked) {
+        waitForMaskedInterrupt(tc);
+    } else {
+        e.maskInterrupts(false);
+        e.halt();
+    }
+
+    e.load64(timer, timer);
+    e.arithmetic(Arithmetic::SUB, Width::QUAD, timer, start);
+    e.arithmeticMemory(Arithmetic::ADD, Width::QUAD,
+        Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, IDLE_TIME)), timer, false);
     e.bind(accepted, e.size());
+    RA_FreeARMRegister(ctx, start);
+    RA_FreeARMRegister(ctx, timer);
     host_flags = 0;
     ++ctx->tc_M68kCodePtr;
     tc.stop_translation = true;
@@ -1451,6 +1466,8 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
             e.conditionalMove(Width::LONG, value, sp, control == 0x803 ? BELOW : ABOVE_EQUAL);
             e.mov32(reg, value);
         }
+    } else if ((control == 0x1e1 || control == 0x1e2) && !write) {
+        e.load32(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, IDLE_TIME) + (control - 0x1e1) * 4);
     } else if (control >= 0xe0 && control <= 0xe6 && !write) {
         if (control == 0xe0) {
             e.mov32(reg, pcTimerFrequency());

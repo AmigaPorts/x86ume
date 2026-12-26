@@ -26,13 +26,12 @@ namespace Emu68::PPC {
 void InitContext(struct PPCState *ppc);
 void PrintContext(struct PPCState *ppc);
 
-extern uint32_t ppc_epoch;
 extern uint32_t ppc_last_pc;
 extern PPCState* ppc_context;
 
 static inline uint32_t GET_EPOCH()
 {
-    return ppc_epoch;
+    return JIT_EPOCH_UNITS(ppc_context->JIT_EPOCH);
 }
 
 static inline struct PPCState *GET_HOST_CTX()
@@ -68,8 +67,6 @@ int mfcr(PPCTranslatorContext* tc, uint32_t opcode);
 int mtcrf(PPCTranslatorContext* tc, uint32_t opcode);
 int mcrxr(PPCTranslatorContext* tc, uint32_t opcode);
 int subfex(PPCTranslatorContext* tc, uint32_t opcode);
-int lswi(PPCTranslatorContext *tc, uint32_t opcode);
-int stswi(PPCTranslatorContext *tc, uint32_t opcode);
 int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
 int mfsr(PPCTranslatorContext *tc, uint32_t opcode);

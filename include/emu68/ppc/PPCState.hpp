@@ -49,6 +49,7 @@ struct PPCState
         } INT;
         volatile uint64_t INT64;
     };
+    uint64_t JIT_EPOCH;     /* Must follow INT64 immediately! */
 
     /* OEA */
     uint32_t MSR;
@@ -58,6 +59,7 @@ struct PPCState
     uint32_t DAR;
     uint32_t DSISR;
 
+    uint64_t IDLE_TIME;
     uint64_t INSN_COUNT;
     uint32_t JIT_CACHE_MISS;
     uint32_t JIT_UNIT_COUNT;

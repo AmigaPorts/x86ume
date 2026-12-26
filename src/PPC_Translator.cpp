@@ -59,6 +59,13 @@ uint32_t * ppc_entry_point;
 uint32_t debug_range_min = 0x00000000;
 uint32_t debug_range_max = 0xffffffff;
 
+/*
+    Side exits are placed after the main path of the unit and may be reached with tbz/tbnz, which
+    has a range of +/- 8192 instructions only. Stop the translation early enough, the reserve covers
+    code of one more instruction, its exit and the end of the unit.
+*/
+constexpr ptrdiff_t PPC_MAX_UNIT_WORDS = 7000;
+
 namespace Emit {
 
 #if defined(__aarch64__)
@@ -304,7 +311,7 @@ static __used__ int EMIT_bx(PPCTranslatorContext *tc, uint32_t opcode)
     /* If jump distance is larger than allowed, break translation */
     ptrdiff_t distance = 4 * (tc->getPC() - old_pc);
     if (distance > var_EMU68_BRANCH_INLINE_DISTANCE || distance < -var_EMU68_BRANCH_INLINE_DISTANCE) {
-        tc->emitStop();
+        tc->emitStopAtKnownPC();
     }
 
     /* If jump to itself, insert NOP */
@@ -388,6 +395,7 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
         }
     } else {
         uint8_t success_condition;
+        uint32_t *other_pc;
         bool use_tbz = false;
 
         /* BO[2] == 0 - decrement CTR and set condition */
@@ -426,10 +434,12 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
         if (take_branch)
         {
             success_condition ^= 1;
+            other_pc = tc->getPC() + 1;
             tc->setPC((uint32_t *)(uintptr_t)branch_target);
         }
         else
         {
+            other_pc = (uint32_t *)(uintptr_t)branch_target;
             tc->setPC(tc->getPC() + 1);
         }
 
@@ -485,7 +495,7 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
         }
 
         /* Insert local exit */
-        tc->emitLocalExit(1);
+        bool inner_loop = tc->emitLocalExit(1, other_pc);
         
         uint32_t *exit_code_end = tc->restore();
         tc->tc_CodePtr = exit_code_end;
@@ -493,8 +503,13 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
         /* Insert fixup location */
         tc->emit({ 
             (uint32_t)(exit_code_end - jump_location),
-            fixup_type,
-            1,
+            fixup_type
+        });
+
+        if (inner_loop) tc->emit({ 0, FIXUP_LOOP });
+
+        tc->emit({
+            inner_loop ? 2U : 1U,
             (uint32_t)(exit_code_end - exit_code_start),
             INSN_TO_LE(MARKER_EXIT_BLOCK)
         });
@@ -503,7 +518,7 @@ static __used__ int EMIT_bcx(PPCTranslatorContext *tc, uint32_t opcode)
     /* If jump distance is larger than allowed, break translation */
     ptrdiff_t distance = 4 * (tc->getPC() - old_pc);
     if (distance > var_EMU68_BRANCH_INLINE_DISTANCE || distance < -var_EMU68_BRANCH_INLINE_DISTANCE) {
-        tc->emitStop();
+        tc->emitStopAtKnownPC();
     }
 
     return 1;
@@ -787,7 +802,7 @@ static __used__ int EMIT_crxor(PPCTranslatorContext *tc, uint32_t opcode)
         GPR tmp = GPR::allocate();
         tc->emit({
             lsr(tmp, cr_reg, (31 - cra)),
-            orr_reg(tmp, tmp, cr_reg, LSR, (31 - crb)),
+            eor_reg(tmp, tmp, cr_reg, LSR, (31 - crb)),
             bfi(cr_reg, tmp, 31 - crd, 1)
         });
     }
@@ -862,6 +877,8 @@ static __used__ int EMIT_bclrx(PPCTranslatorContext *tc, uint32_t opcode)
         uint8_t success_condition;
         GPR tmp = GPR::allocate();
         uint32_t *last_pc = return_stack.pop(&success);
+        /* Target of the exit is known only if branch is considered taken */
+        uint32_t *other_pc = take_branch ? tc->getPC() + 1 : nullptr;
         int8_t pc_offset = 4;
         
         return_stack.reset();
@@ -1001,7 +1018,7 @@ static __used__ int EMIT_bclrx(PPCTranslatorContext *tc, uint32_t opcode)
         tc->resetOffsetPC();
 
         /* Insert local exit */
-        tc->emitLocalExit(1);
+        bool inner_loop = tc->emitLocalExit(1, other_pc);
         
         uint32_t *exit_code_end = tc->restore();
         tc->tc_CodePtr = exit_code_end;
@@ -1009,8 +1026,13 @@ static __used__ int EMIT_bclrx(PPCTranslatorContext *tc, uint32_t opcode)
         /* Insert fixup location */
         tc->emit({ 
             (uint32_t)(exit_code_end - jump_location),
-            fixup_type,
-            1,
+            fixup_type
+        });
+
+        if (inner_loop) tc->emit({ 0, FIXUP_LOOP });
+
+        tc->emit({
+            inner_loop ? 2U : 1U,
             (uint32_t)(exit_code_end - exit_code_start),
             INSN_TO_LE(MARKER_EXIT_BLOCK)
         });
@@ -1319,6 +1341,7 @@ static inline int EMIT_Group_59(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b10100: return Emit::fsubsx(tc, opcode);
         case 0b10101: return Emit::faddsx(tc, opcode);
         case 0b10110: return Emit::fsqrtsx(tc, opcode);
+        case 0b11000: return Emit::fresx(tc, opcode);
         case 0b11001: return Emit::fmulsx(tc, opcode);
         case 0b11100: return Emit::fmsubsx(tc, opcode);
         case 0b11101: return Emit::fmaddsx(tc, opcode);
@@ -1342,6 +1365,7 @@ static inline int EMIT_Group_63(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0000100000: return Emit::fcmpu(tc, opcode);     // fcmpo, same without FPSCR exceptions
         case 0b0000100110: return Emit::mtfsb1x(tc, opcode);
         case 0b0000101000: return Emit::fnegx(tc, opcode);
+        case 0b0001000000: return Emit::mcrfs(tc, opcode);
         case 0b0001000110: return Emit::mtfsb0x(tc, opcode);
         case 0b0001001000: return Emit::fmrx(tc, opcode);
         case 0b0010000110: return Emit::mtfsfix(tc, opcode);
@@ -1358,6 +1382,7 @@ static inline int EMIT_Group_63(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b10110: return Emit::fsqrtx(tc, opcode);
         case 0b10111: return Emit::fselx(tc, opcode);
         case 0b11001: return Emit::fmulx(tc, opcode);
+        case 0b11010: return Emit::frsqrtex(tc, opcode);
         case 0b11100: return Emit::fmsubx(tc, opcode);
         case 0b11101: return Emit::fmadd(tc, opcode);
         case 0b11110: return Emit::fnmsubx(tc, opcode);
@@ -1440,7 +1465,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0100010111: return Emit::lhzx(tc, opcode);
         case 0b0100011100: return Emit::eqvx(tc, opcode);
         case 0b0100110010: return Emit::tlbie(tc, opcode);     // OEA, supervisor, optional
-        //case 0b0100110110: return EMIT_eciwx(tc, opcode);     // optional
+        case 0b0100110110: return Emit::externalControl(tc, opcode);   // eciwx, optional
         case 0b0100110111: return Emit::lhzux(tc, opcode);
         case 0b0100111100: return Emit::xorx(tc, opcode);
         case 0b0101010011: return Emit::mfspr(tc, opcode);
@@ -1450,7 +1475,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0101110111: return Emit::lhaux(tc, opcode);
         case 0b0110010111: return Emit::sthx(tc, opcode);
         case 0b0110011100: return Emit::orcx(tc, opcode);
-        //case 0b0110110110: return EMIT_ecowx(tc, opcode);     // optional
+        case 0b0110110110: return Emit::externalControl(tc, opcode);   // ecowx, optional
         case 0b0110110111: return Emit::sthux(tc, opcode);
         case 0b0110111100: return Emit::orx(tc, opcode);
         case 0b0111001011: return Emit::divwux(tc, opcode);
@@ -1459,19 +1484,17 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0111011100: return Emit::nandx(tc, opcode);
         case 0b0111101011: return Emit::divwx(tc, opcode);
         case 0b1000000000: return EMIT_mcrxr(tc, opcode);
-        //case 0b1000010101: return EMIT_lswx(tc, opcode);
+        case 0b1000010101: return Emit::lswx(tc, opcode);
         case 0b1000010110: return Emit::lwbrx(tc, opcode);
         case 0b1000011000: return Emit::srwx(tc, opcode);
         case 0b1000110110: return Emit::tlbsync(tc, opcode);   // OEA, supervisor, optional
         case 0b1001010011: return Emit::mfsr(tc, opcode);      // OEA, supervisor
-#if defined(__x86_64__)
         case 0b1001010101: return Emit::lswi(tc, opcode);
-        case 0b1011010101: return Emit::stswi(tc, opcode);
-#endif
         case 0b1001010110: return Emit::sync(tc, opcode);
         case 0b1010010011: return Emit::mfsrin(tc, opcode);    // OEA, supervisor
-        //case 0b1010010101: return EMIT_stswx(tc, opcode);
+        case 0b1010010101: return Emit::stswx(tc, opcode);
         case 0b1010010110: return Emit::stwbrx(tc, opcode);
+        case 0b1011010101: return Emit::stswi(tc, opcode);
         case 0b1011110110: return Emit::dcba(tc, opcode);      // VEA, optional
         case 0b1100010110: return Emit::lhbrx(tc, opcode);
         case 0b1100011000: return Emit::srawx(tc, opcode);
@@ -1588,7 +1611,11 @@ int EmitINSN(PPCTranslatorContext *tc)
         disasm_print_ppc_only(instruction);
         #endif
 
-        while(1);
+        /*
+            As on real PowerPC, illegal and unimplemented instructions raise program exception. Emit
+            function which returns -1 shall do it before it maps any register for write.
+        */
+        count = Emit::emitIllegalInstruction(tc);
     }
 
     return count;
@@ -1626,6 +1653,7 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
     local_translator.setPC(PPCCodePtr);
     local_translator.setPCStart(PPCCodePtr);
     local_translator.tc_SupervisorChecked = false;
+    local_translator.resetTargetKnown();
     local_translator.tc_InsnCount = 0;
 
     uint32_t *last_rev_jump = (uint32_t *)0xffffffff;
@@ -1674,12 +1702,16 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
 
     int inner_loop_length = 0;
     int inner_loop_limit = 0;
+    ptrdiff_t exit_words = 0;
 
     while (break_loop == FALSE && soft_break == FALSE && local_translator.tc_InsnCount < var_EMU68_PPC_INSN_DEPTH)
     {
         uint16_t insn_consumed;
         uint32_t * const in_code = local_translator.getPC();
         uint32_t * const out_code = local_translator.tc_CodePtr;
+
+        if (out_code - local_translator.tc_CodeStart + exit_words > PPC_MAX_UNIT_WORDS)
+            break;
 
         if (local_translator.tc_InsnCount && ((uintptr_t)local_translator.getPC() < (uintptr_t)local_state[local_translator.tc_InsnCount-1].pls_PPCPtr))
         {
@@ -1761,6 +1793,7 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
                 }
 
                 exitList.addTail(eb);
+                exit_words += insn_count;
             }
             else if (local_translator.tc_CodePtr[-1] == INSN_TO_LE(0xfffffffe))
             {
@@ -1891,7 +1924,12 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         uint32_t *tmpptr = local_translator.tc_CodePtr;
         local_translator.emit(cbz_64(tmp2, local_translator.tc_CodeStart - tmpptr));
     }
-    local_translator.emit(bx_lr());
+
+    /* If translation has not stopped at a jump to unknown location, the unit ends at known address */
+    if (inner_loop || (break_loop && !local_translator.isTargetKnown()))
+        local_translator.emit(bx_lr());
+    else
+        local_translator.emitChainJump(local_translator.getPC());
     
     uint32_t *main_block_end = local_translator.tc_CodePtr;
 
@@ -1938,6 +1976,16 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
                     op |= ((old_end - eb->eb_Fixup[i].location) & 0x3fff) << 5;
                     *eb->eb_Fixup[i].location = I32(op);
                     break;
+
+                case FIXUP_LOOP:
+                {
+                    uint32_t *cbz = local_translator.tc_CodePtr - 2;
+                    op = I32(*cbz);
+                    op &= ~(0x7ffff << 5);
+                    op |= ((local_translator.tc_CodeStart - cbz) & 0x7ffff) << 5;
+                    *cbz = I32(op);
+                    break;
+                }
 
                 default:
                     kprintf("[PPC] I don't know how to deal with fixup type 0x%08x\n", eb->eb_Fixup[i].type);
@@ -2064,8 +2112,9 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
                 ctx->JIT_UNIT_COUNT--;
             }
             ctx->JIT_CACHE_FREE = jit_ppc.free_size();
-            
-            __asm__ volatile("mov " CTX_LAST_PC_ASM ", %w0"::"r"(0xffffffff));
+
+            /* Units were removed, break the links between units */
+            ctx->JIT_EPOCH++;
         }
     } while(unit == NULL);
 
@@ -2209,6 +2258,9 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
 
             ctx->JIT_UNIT_COUNT--;
             ctx->JIT_CACHE_FREE = jit_ppc.free_size();
+
+            /* The unit was removed, break the links between units */
+            ctx->JIT_EPOCH++;
 
             unit = nullptr;
         }

@@ -708,7 +708,11 @@ template<bool Store>
 static uint32_t mappedString(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
 {
     PPCDataAccess access;
-    unsigned count = op.flags;
+    unsigned count = op.flags ? op.flags : (BE32(state->XER) & 127);
+    if (!count) {
+        return 0;
+    }
+
     uint32_t fault = access.resolve<Store>(*state, pc, address, count);
     if (fault) { return fault; }
 
@@ -727,9 +731,8 @@ static int stringImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool store
     unsigned count = (opcode >> 11) & 31;
     if (!count) { count = 32; }
 
-    // The destination range wraps through r0. Even a zero base field
-    // must not name a register in the load range.
-    if ((opcode & 1) || (!store && ((ra - first) & 31) < (count + 3) / 4)) {
+    // A zero base field does not read r0.
+    if ((opcode & 1) || (!store && ra && ((ra - first) & 31) < (count + 3) / 4)) {
         return -1;
     }
 
@@ -772,6 +775,30 @@ static int stringImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool store
     }
     tc->advancePC(4);
     return 1;
+}
+
+static int stringIndexed(PPCTranslatorContext* tc, uint32_t opcode, bool store)
+{
+    unsigned first = (opcode >> 21) & 31;
+    unsigned ra = (opcode >> 16) & 31;
+    unsigned rb = (opcode >> 11) & 31;
+
+    if ((opcode & 1) || (!store && ((ra && ra == first) || rb == first))) {
+        return -1;
+    }
+
+    // XER selects a variable number of GPRs, including wraparound at r31.
+    return emitMapped(tc, opcode, true, false, store ? mappedString<true> : mappedString<false>, 0);
+}
+
+int lswx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return stringIndexed(tc, opcode, false);
+}
+
+int stswx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return stringIndexed(tc, opcode, true);
 }
 
 int lswi(PPCTranslatorContext* tc, uint32_t opcode)

@@ -146,11 +146,99 @@ static void writeTimeBase(PPCTranslatorContext* tc, Register source, bool upper)
     e.store64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
 }
 
+static bool isReadableSPR(uint32_t spr)
+{
+    switch (spr) {
+        case 1:             /* XER */
+        case 8:             /* LR */
+        case 9:             /* CTR */
+        case 18:            /* DSISR */
+        case 19:            /* DAR */
+        case 22:            /* DEC */
+        case 25:            /* SDR1 */
+        case 26:            /* SRR0 */
+        case 27:            /* SRR1 */
+        case 272 ... 279:   /* SPRG0..SPRG7 */
+        case 282:           /* EAR */
+        case 287:           /* PVR */
+        case 528 ... 543:   /* IBAT0..IBAT3, DBAT0..DBAT3 */
+        case 900 ... 906:   /* Emu68 counters */
+        case 916 ... 921:   /* Emu68 JIT status and control */
+        case 936 ... 943:   /* Performance monitor, user access */
+        case 944:           /* BASE */
+        case 952 ... 959:   /* Performance monitor */
+        case 1008:          /* HID0 */
+        case 1009:          /* HID1 */
+        case 1010:          /* IABR */
+        case 1013:          /* DABR */
+        case 1017:          /* L2CR */
+        case 1019:          /* ICTC */
+        case 1020 ... 1022: /* THRM1..THRM3 */
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool isWritableSPR(uint32_t spr)
+{
+    switch (spr) {
+        case 284:           /* TBL */
+        case 285:           /* TBU */
+            return true;
+        case 900 ... 906:   /* Read only on user level, there is no such register for mtspr */
+        case 936 ... 943:
+            return false;
+        default:
+            /* Writes to privileged read only registers are ignored, as for PVR in PowerPC 750 */
+            return isReadableSPR(spr);
+    }
+}
+
+int emitIllegalInstruction(PPCTranslatorContext* tc)
+{
+    tc->emitException(0x700, PPCTranslatorContext::ProgramCause::IllegalInstruction);
+    tc->emitStop();
+    return 1;
+}
+
+int externalControl(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 1) {
+        return -1;
+    }
+
+    unsigned ra = (opcode >> 16) & 31;
+    unsigned rb = (opcode >> 11) & 31;
+    bool store = ((opcode >> 1) & 1023) == 438;
+    auto& e = tc->native();
+
+    // No external device is installed. EAR[E] reads as zero.
+    {
+        GPR temporary = GPR::allocate();
+        auto value = nativeRegister(temporary);
+        e.mov32(value, nativeRegister(tc->mapGPRForRead(rb)));
+        if (ra) {
+            e.add32(value, nativeRegister(tc->mapGPRForRead(ra)));
+        }
+        e.swap32(value);
+        e.store32(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, DAR));
+        e.storeImmediate(Width::LONG, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, DSISR)),
+            BE32(store ? 0x02100000u : 0x00100000u));
+    }
+
+    tc->emitException(0x300);
+    tc->emitStop();
+    return 1;
+}
+
 int mftb(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
     unsigned tbr = specialRegister(opcode);
-    if (tbr != 268 && tbr != 269) { return -1; }
+    if (tbr != 268 && tbr != 269) {
+        return emitIllegalInstruction(tc);
+    }
     Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
     auto& e = tc->native();
     GPR counter = GPR::allocate();
@@ -323,6 +411,10 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
     unsigned spr = specialRegister(opcode);
+    if (!isWritableSPR(spr)) {
+        return emitIllegalInstruction(tc);
+    }
+
     Register source = nativeRegister(tc->mapGPRForRead((opcode >> 21) & 31));
     auto& e = tc->native();
     if (spr & 0x10) {
@@ -338,9 +430,7 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
             if (offset >= 0 && (spr < 916 || spr > 919)) {
                 GPR temporary = GPR::allocate();
                 Register tmp = nativeRegister(temporary);
-                if (spr == 920) { kprintf("[PPC] JIT_CONTROL written to, need update\n"); }
                 if (spr == 921) {
-                    kprintf("[PPC] JIT_CONTROL2 written to, need update\n");
                     e.bit(Bit::TEST, Width::LONG, source, uint8_t(31));
                     Fixup no_interrupt = e.jump(ABOVE_EQUAL);
                     e.load64(tmp, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, M68K_FLAG));
@@ -415,14 +505,15 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
         return mftb(tc, opcode);
     }
 
+    if (!isReadableSPR(spr)) {
+        return emitIllegalInstruction(tc);
+    }
+
     unsigned rd = (opcode >> 21) & 31;
     auto& e = tc->native();
     if (spr & 0x10) {
         SupervisorCheck sc(tc);
         int offset = specialOffset(spr);
-        // Unhandled privileged reads leave an unwritten ARM register in the
-        // original. They cannot publish a native unit with an invented value.
-        if (offset < 0 && spr != 22 && spr != 287 && spr != 1009) { e.invalidate(); return -1; }
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
         if (spr == 22) {
             // DEC is the low word of CVAL - counter, including after expiry.
@@ -436,7 +527,7 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
             e.sub32(dest, ticks);
         } else if (spr == 287) {
             e.mov32(dest, 0xee680000u | (EMU68_VERSION_MAJOR << 8) | EMU68_VERSION_MINOR);
-        } else if (spr == 1009) {
+        } else if (offset < 0) {
             // HID1 reflects the read-only PLL_CFG pins. With no external
             // clock straps, retain the 750 reset value (tables 2-6 and 4-9).
             e.mov32(dest, 0u);
@@ -450,7 +541,7 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
             Register source = nativeRegister(tc->mapGPRForRead(guest));
             Register dest = nativeRegister(tc->mapGPRForWrite(rd));
             if (dest != source) { e.mov32(dest, source); }
-        } else if (spr >= 900 && spr <= 904) {
+        } else if (spr >= 900 && spr <= 906) {
             Register dest = nativeRegister(tc->mapGPRForWrite(rd));
             if (spr == 900) {
                 e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INSN_COUNT) + 4);
@@ -468,12 +559,16 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
             } else if (spr == 904) {
                 // HPET frequency is fixed before the PPC CPU starts.
                 e.mov32(dest, pcTimerFrequency());
+            } else if (spr >= 905) {
+                e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, IDLE_TIME) + (spr - 905) * 4);
             } else {
                 // Same native counter exposed by M68k MOVEC: TSC ticks, not
                 // retired instructions or frequency-independent core cycles.
                 readTimestamp(tc, dest, spr == 903);
             }
-        } else { return -1; }
+        } else {
+            e.mov32(nativeRegister(tc->mapGPRForWrite(rd)), 0u);
+        }
     }
     tc->advancePC(4);
     return 1;
@@ -629,8 +724,10 @@ static void invalidateInstructions(PPCTranslatorContext* tc, Register hid0)
 
     e.mov64(base, reinterpret_cast<uintptr_t>(&ppc_last_pc));
     e.storeImmediate(Width::LONG, Address(base), UINT32_MAX);
-    e.mov64(base, reinterpret_cast<uintptr_t>(&ppc_epoch));
-    e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::LONG, Address(base), 1, false);
+    // Advance the unit epoch and discard the previous chain generation.
+    e.storeImmediate(Width::LONG, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, JIT_EPOCH)), 0);
+    e.arithmeticMemoryImmediate(Arithmetic::ADD, Width::LONG,
+        Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, JIT_EPOCH) + 4), 1, false);
     if (hid0 != NO_REGISTER) {
         e.bind(skip, e.size());
     }
@@ -650,6 +747,13 @@ int wait(PPCTranslatorContext* tc, uint32_t opcode)
     if ((opcode & 0x039ff801) || wc > 1) { return -1; }
 
     auto& e = tc->native();
+    GPR counter = GPR::allocate();
+    GPR sample = GPR::allocate();
+    auto timer = nativeRegister(counter);
+    auto start = nativeRegister(sample);
+    e.mov64(timer, pcTimerCounterAddress());
+    e.load64(start, timer);
+
     // WAITRSV must let the other CPU invalidate the reservation without
     // contending with a fresh LWARX on every trip around a guest wait loop.
     Fixup lost{};
@@ -672,6 +776,11 @@ int wait(PPCTranslatorContext* tc, uint32_t opcode)
     if (wc == 1) {
         e.bind(lost, e.size());
     }
+
+    e.load64(timer, timer);
+    e.arithmetic(Arithmetic::SUB, Width::QUAD, timer, start);
+    e.arithmeticMemory(Arithmetic::ADD, Width::QUAD,
+        Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, IDLE_TIME)), timer, false);
 
     tc->advancePC(4);
     tc->flushPC();

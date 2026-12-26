@@ -299,7 +299,7 @@ void EMIT_InjectDebugStringV(struct TranslatorContext* ctx, const char* restrict
     restoreDebugFrame(tc, frame);
     auto continuation = e.jump();
     e.bind(literal, e.size());
-    if (e.good()) { vkprintf_pc(put_to_stream, &e, format, args); }
+    if (e.good()) { vkprintf_raw(put_to_stream, &e, format, args); }
     e.bind(continuation, e.size());
 }
 

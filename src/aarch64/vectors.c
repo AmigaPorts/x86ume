@@ -151,7 +151,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_irq:                       \n" // The exception handler for an IRQ exception from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on MT=1 A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2f                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -176,7 +178,9 @@ void  __attribute__((used)) __stub_vectors()
 "       .balign 0x80                    \n"
 "curr_el_spx_fiq:                       \n" // The exception handler for an FIQ from 
 "       stp x0, x1, [sp, -16]!          \n" // the current EL using the current SP.
-"       mrs x0, MPIDR_EL1               \n" // Check CPU core id
+"       mrs x0, MPIDR_EL1               \n" // Check CPU core id (Aff0 on A53/A72, Aff1 on MT=1 A76)
+"       lsr x1, x0, #8                  \n"
+"       orr x0, x0, x1                  \n"
 "       tst x0, #3                      \n" // if Core ID != 0
 "       b.ne 2b                         \n" // Go to SysHandler
 "       mrs x0, SPSR_EL1                \n" // Get SPSR
@@ -332,6 +336,15 @@ uint64_t z2_ram_base = 0;
 
 static uint32_t spoof_df0_id = 0;
 
+#ifdef BCM2712
+void bcm2712_reset_int_shadow(void)
+{
+    INT_shadow.INTENA = 0;
+    INT_shadow.INTREQ = 0;
+    INT_shadow.ARMPending = 0;
+}
+#endif
+
 // Amiga specific registers
 enum
 {
@@ -344,54 +357,6 @@ enum
     INTREQ  = 0xDFF09C,
     INTREQR = 0xDFF01E,
 };
-
-static inline uint64_t read_cntfrq(void)
-{
-    uint64_t v;
-    asm volatile("mrs %0, CNTFRQ_EL0" : "=r"(v));
-    return v & 0xffffffffULL;   /* only the low 32 bits are defined */
-}
-
-static inline uint64_t read_cntvct(void)
-{
-    uint64_t v;
-    asm volatile("isb; mrs %0, CNTVCT_EL0" : "=r"(v) :: "memory");
-    return v;
-}
-
-struct timestamp {
-    uint32_t sec;
-    uint32_t usec;
-};
-
-static inline void get_timestamp(struct timestamp *ts)
-{
-    uint64_t freq = read_cntfrq();
-    uint64_t cnt  = read_cntvct();
-
-    uint64_t sec = cnt / freq;
-    uint64_t rem = cnt - sec * freq;            /* rem < freq < 2^32 */
-
-    ts->sec  = (uint32_t)sec;
-    ts->usec = (uint32_t)((rem * 1000000ULL) / freq);   /* < 2^52, no overflow */
-}
-
-static inline uint64_t read_mpidr(void)
-{
-    uint64_t v;
-    asm volatile("mrs %0, MPIDR_EL1" : "=r"(v));
-    return v;
-}
-
-static inline uint32_t get_core_id(void)
-{
-    uint64_t mpidr = read_mpidr();
-
-    if (mpidr & (1ULL << 24))               /* MT=1: Aff0 is the thread, the core is in Aff1 */
-        return (mpidr >> 8) & 0xff;
-    else                                    /* MT=0: the core is in Aff0 */
-        return mpidr & 0xff;
-}
 
 static int SYSWriteValToAddr_unlocked(uint64_t value, uint64_t value2, int size, uint64_t far)
 {
@@ -452,9 +417,7 @@ static int SYSWriteValToAddr_unlocked(uint64_t value, uint64_t value2, int size,
 
     if (far == globals.putmsg_port_addr) {
         if (size == 4) {
-            struct timestamp ts;
-            get_timestamp(&ts);
-            kprintf("[%d:%04d.%06d] %s", get_core_id(), ts.sec, ts.usec, (const char *)value);
+            kprintf("%s", (const char *)value);
             return 1;
         }
         else if (size == 1) {
@@ -2203,7 +2166,8 @@ void SYSHandler(uint32_t vector, uint64_t *ctx)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    /* Cortex-A76 (MT=1) encodes core ID in Aff1 (bits 15:8); older cores use Aff0. */
+    cpu_id = (cpu_id & (1ULL << 24)) ? ((cpu_id >> 8) & 3) : (cpu_id & 3);
 
     if ((vector & 0x1ff) == 0x00 && (esr & 0xf8000000) == 0x90000000)
     {
@@ -2388,7 +2352,8 @@ void IRQHandler(uint32_t , uint64_t *)
     __asm__ volatile("mrs %0, FAR_EL1":"=r"(far));
     __asm__ volatile("mrs %0, MPIDR_EL1":"=r"(cpu_id));
    
-    cpu_id &= 3;
+    /* Cortex-A76 (MT=1) encodes core ID in Aff1 (bits 15:8); older cores use Aff0. */
+    cpu_id = (cpu_id & (1ULL << 24)) ? ((cpu_id >> 8) & 3) : (cpu_id & 3);
 
     /* Core 3 received IRQ */
     if (cpu_id == 3) {

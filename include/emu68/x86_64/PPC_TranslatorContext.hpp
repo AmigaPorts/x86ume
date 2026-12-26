@@ -88,17 +88,25 @@ public:
     enum class ProgramCause : uint32_t {
         None = 0,
         Trap = 0x00020000,
-        PrivilegedInstruction = 0x00040000
+        PrivilegedInstruction = 0x00040000,
+        IllegalInstruction = 0x00080000
     };
 
     void emitException(uint16_t type, ProgramCause cause = ProgramCause::None);
-    void emitLocalExit(uint32_t insn_fixup);
+    X86_64::Fixup emitLocalExit(uint32_t insn_fixup, uint32_t* target = nullptr);
+    void emitChainJump(uint32_t* target);
     void emitUnitExit(bool inner_loop);
     // Termination requests are metadata, never bytes in a native instruction stream.
     bool data_relocated = false;
+    bool target_known = false;
     bool stop_translation = false;
     bool soft_break = false;
     void emitStop() { stop_translation = true; }
+    void emitStopAtKnownPC()
+    {
+        target_known = true;
+        emitStop();
+    }
     void emitBreak() { soft_break = true; }
     struct TranslationResult {
         uint32_t* low = nullptr;
@@ -135,6 +143,7 @@ public:
         size_t end = 0;
         size_t instruction_count = 0;
         X86_64::Fixup branches[5]{};
+        size_t loop_displacement = 0;
         unsigned branch_count = 0;
     } pending_exit;
 

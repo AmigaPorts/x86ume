@@ -371,6 +371,10 @@ static void build_fdt(uint64_t excluded_start, uint64_t excluded_end)
 
     fdt.totalsize += strings_len + data_len * sizeof(uint32_t);
 
+    if (fdt_base) {
+        tlsf_free(tlsf, fdt_base);
+        fdt_base = NULL;
+    }
     fdt_base = tlsf_malloc_aligned(tlsf, (fdt.totalsize + 4095) & ~4095, 4096);
     if (!fdt_base || rom_error) {
         if (!rom_error) { rom_error = "Cannot allocate ROM device tree"; }
@@ -410,13 +414,11 @@ static void build_fdt(uint64_t excluded_start, uint64_t excluded_end)
     The board is provided with its own m68k ROM with the driver inside. No ARM-side code is used in this board.
 */
 
+static void *saved_rom_modules = NULL;
+static uint32_t saved_rom_alloc_len = 0;
+
 static void map(struct ExpansionBoard *board)
 {
-#ifdef __x86_64__
-    // The PC board backs the full Resident scan aperture. Keep that backing
-    // for subsequent AutoConfig assignments instead of leaking 8 MiB per reset.
-    static void* rom_storage;
-#endif
     uint32_t total_length = 0;
     void *rom_modules = 0;
     void *virt_base = (void*)((uintptr_t)board->map_base + 0x1000);
@@ -441,6 +443,7 @@ static void map(struct ExpansionBoard *board)
         if (!roms[i].load_size || roms[i].load_size > 0x7ff000 - total_length) {
             rom_error = "Invalid module or full Emu68 ROM board";
             tlsf_free(tlsf, fdt_base);
+            fdt_base = NULL;
             return;
         }
         total_length += roms[i].load_size;
@@ -450,6 +453,7 @@ static void map(struct ExpansionBoard *board)
     if (fdt_size > 0x7ff000 - total_length || ((fdt_size + 255) & ~255u) > 0x7ff000 - total_length) {
         rom_error = "Device tree exceeds Emu68 ROM board";
         tlsf_free(tlsf, fdt_base);
+        fdt_base = NULL;
         return;
     }
     total_length += (fdt_size + 255) & ~255u;
@@ -457,26 +461,26 @@ static void map(struct ExpansionBoard *board)
     total_length = (total_length + 4095) & ~4095;
 
 #ifdef __x86_64__
-    // Back the existing 8-MiB Resident scan, including the header page.
-    // The scan ends before the following page; it needs no extra mapping.
+    // Keep the entire PC Resident scan aperture backed after a reset.
     total_length = 0x7ff000;
 #endif
-#ifdef __x86_64__
-    rom_modules = rom_storage;
-
-    if (!rom_modules) {
+    if (saved_rom_modules && saved_rom_alloc_len >= total_length) {
+        rom_modules = saved_rom_modules;
+    } else {
         rom_modules = tlsf_malloc_aligned(tlsf, total_length, 4096);
     }
-#else
-    rom_modules = tlsf_malloc_aligned(tlsf, total_length, 4096);
-#endif
     if (!rom_modules) {
         rom_error = "Cannot allocate Emu68 ROM modules";
         tlsf_free(tlsf, fdt_base);
+        fdt_base = NULL;
         return;
     }
     void* allocation = rom_modules;
+#ifdef __x86_64__
     memset(allocation, 0xff, total_length);
+#else
+    memset(allocation, 0, total_length);
+#endif
 
     for (int i=0; roms[i].rom_base; i++)
     {
@@ -485,14 +489,11 @@ static void map(struct ExpansionBoard *board)
 
         if (!LoadHunkFile(roms[i].rom_base, rom_modules, virt_base)) {
             rom_error = "Cannot relocate Emu68 ROM module";
-#ifdef __x86_64__
-            if (allocation != rom_storage) {
+            if (allocation != saved_rom_modules) {
                 tlsf_free(tlsf, allocation);
             }
-#else
-            tlsf_free(tlsf, allocation);
-#endif
             tlsf_free(tlsf, fdt_base);
+            fdt_base = NULL;
             return;
         }
         kprintf("[BOARD] Loaded module to %08lx...%08lx\n", virt_base, virt_base + roms[i].load_size - 1);
@@ -518,11 +519,22 @@ static void map(struct ExpansionBoard *board)
         }
     }
     tlsf_free(tlsf, fdt_base);
-#ifdef __x86_64__
-    rom_storage = allocation;
-#endif
+    fdt_base = NULL;
+
+    if (allocation != saved_rom_modules) {
+        if (saved_rom_modules) {
+            tlsf_free(tlsf, saved_rom_modules);
+        }
+        saved_rom_modules = allocation;
+        saved_rom_alloc_len = total_length;
+    }
+
     mmu_map(mmu_virt2phys((uintptr_t)board->rom_file), board->map_base, board->rom_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
     mmu_map(mmu_virt2phys((uintptr_t)allocation), board->map_base + 0x1000, total_length, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
+#ifdef __aarch64__
+    clear_entire_dcache();
+    __asm__ volatile("ic ialluis; dsb sy; isb" ::: "memory");
+#endif
 }
 
 static struct ExpansionBoard board = {

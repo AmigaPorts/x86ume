@@ -664,7 +664,18 @@ void boot(void *dtree)
     tlsf_free(tlsf, initramfs_loc);
 #endif
 
-    if (dt_find_property(dt_find_node("/emu68/diag"), "dump-device-tree")) {
+    of_node_t* diag = dt_find_node("/emu68/diag");
+    if (dt_find_property(diag, "enable-debug")) {
+        globals.debug = true;
+    }
+    if (dt_find_property(diag, "enable-disassemble")) {
+        globals.disasm = true;
+    }
+    if (dt_find_property(diag, "debug-not-implemented")) {
+        globals.debug_not_implemented = true;
+    }
+
+    if (dt_find_property(diag, "dump-device-tree")) {
         dt_dump_tree();
     }
 

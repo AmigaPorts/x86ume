@@ -45,7 +45,6 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* ppccodeptr);
 
 // Native units keep PC in R14D and flush their guest register caches on exit.
 // Host-only cache/context state replaces the resident ARM SIMD lanes.
-uint32_t ppc_epoch;
 uint32_t ppc_last_pc = UINT32_MAX;
 PPCState* ppc_context;
 static void* native_code;
@@ -89,17 +88,17 @@ static __attribute__((noreturn)) void translationFailed(uint32_t pc)
     __builtin_trap();
 }
 
-static __attribute__((always_inline)) inline uint32_t executeCode(void* code, PPCState* ctx, uint32_t pc)
+static __attribute__((always_inline)) inline uint32_t executeCode(void* code, PPCState* ctx, uint32_t pc, uintptr_t& slot)
 {
     register uint32_t native_pc __asm__("r14") = pc;
     register PPCState* native_ctx __asm__("r15") = ctx;
     // As in the M68k loop, save the C caller's registers once at loop entry.
     // The JIT may change every other GPR/XMM register, including SysV callee
     // saves. Build with no red zone and an omitted frame pointer.
-    __asm__ volatile("call *%2"
-        : "+r"(native_pc)
+    __asm__ volatile("call *%3"
+        : "+r"(native_pc), "=a"(slot)
         : "r"(native_ctx), "m"(code)
-        : "rax", "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
+        : "rcx", "rdx", "rbx", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
           "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
           "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "cc", "memory");
     return native_pc;
@@ -110,6 +109,10 @@ void PPCMainLoop()
     PPCState* ctx = GET_HOST_CTX();
     cache.invalidateAll();
     uint32_t pc = BE32(ctx->PC);
+    uintptr_t slot = 0;
+#if EMU68_PPC_CHAINING
+    uint64_t slot_epoch = 0;
+#endif
 
     for (;;) {
         uint32_t last_pc = ppc_last_pc;
@@ -133,6 +136,7 @@ void PPCMainLoop()
             }
             if (vector == 0x500) { ctx->INT.EXT = 0; }
             if (vector) {
+                slot = 0;
                 // A task entered through the interrupt must not inherit LWARX.
                 mmuClearReservation();
                 ctx->SRR0 = BE32(pc);
@@ -146,6 +150,7 @@ void PPCMainLoop()
 
         uint32_t physical = pc;
         if (ctx->MSR & BE32(MSR_IR)) {
+            slot = 0;
             auto fetch = PowerPCMMU::translate(*ctx, PowerPCMMU::Access::Fetch, pc);
             if (unlikely(fetch.fault != PowerPCMMU::Fault::None)) {
                 pc = PowerPCMMU::storageException(*ctx, PowerPCMMU::Access::Fetch, fetch.fault, pc, pc);
@@ -186,7 +191,24 @@ void PPCMainLoop()
             }
         }
         if (pc != physical || (ctx->MSR & BE32(MSR_DR))) { ppc_last_pc = UINT32_MAX; }
-        pc = executeCode(native_code, ctx, pc);
+#if EMU68_PPC_CHAINING
+        // Translation may have evicted the originating unit. Check its
+        // generation before dereferencing even the guest address in the slot.
+        if (slot && slot_epoch == ctx->JIT_EPOCH && !(ctx->MSR & BE32(MSR_DR))) {
+            auto* writable = reinterpret_cast<uint8_t*>(slot & ~UINT64_C(0x0000001000000000));
+            // x86 instructions are variable-length, so the slot can be unaligned.
+            uint32_t target;
+            __builtin_memcpy(&target, writable + offsetof(ChainSlot, cs_PPCAddress), sizeof(target));
+            if (target == pc) {
+                ChainSlot link = {uintptr_t(native_code), slot_epoch, target};
+                __builtin_memcpy(writable, &link, offsetof(ChainSlot, cs_PPCAddress));
+            }
+        }
+#endif
+        pc = executeCode(native_code, ctx, pc, slot);
+#if EMU68_PPC_CHAINING
+        slot_epoch = ctx->JIT_EPOCH;
+#endif
     }
 }
 
@@ -210,11 +232,10 @@ extern "C" void InitPPC()
     kprintf("[PPC] InitPPC()\n");
     kprintf("[PPC] Setting up LRU\n");
     kprintf("[PPC] LRU Cache @ %p\n", &Emu68::PPC::cache);
-    Emu68::PPC::ppc_epoch = 0;
     kprintf("[PPC] Setting up ICache\n");
 
     constexpr size_t code_size = (JCCB_INSN_DEPTH_MASK + 1) * 16 * 64;
-    auto* code = (uint8_t*)Emu68::PPC::jit_ppc.malloc_aligned(code_size, 64);
+    auto* code = (uint8_t*)tlsf_malloc_aligned(tlsf, code_size, 64);
     if (!code) { startupFailure("Unable to allocate translation buffer"); }
     Emu68::PPC::local_translator.reset(code, code_size);
     kprintf("[PPC] Temporary code at %p\n", code);

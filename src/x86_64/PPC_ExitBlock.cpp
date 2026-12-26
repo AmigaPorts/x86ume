@@ -17,6 +17,7 @@ namespace Emu68::PPC {
 struct ExitBlockList::Block : public Node {
     size_t size;
     size_t instruction_count;
+    size_t loop_displacement;
     X86_64::Fixup branches[5];
     unsigned branch_count;
     uint8_t code[];
@@ -55,6 +56,7 @@ bool ExitBlockList::collect()
     block->size = size;
     block->instruction_count = pending.instruction_count;
     block->branch_count = pending.branch_count;
+    block->loop_displacement = pending.loop_displacement;
     for (unsigned i = 0; i < pending.branch_count; ++i) { block->branches[i] = pending.branches[i]; }
     for (size_t i = 0; i < size; ++i) { block->code[i] = context.tc_CodeStart[pending.start + i]; }
     blocks.addTail(block);
@@ -71,6 +73,9 @@ bool ExitBlockList::emit(Observer observer, void* data)
         size_t target = e.size();
         if (context.good()) {
             e.append(block->code, block->size, block->instruction_count);
+            if (block->loop_displacement) {
+                e.bind({target + block->loop_displacement}, 0);
+            }
             for (unsigned i = 0; i < block->branch_count; ++i) { e.bind(block->branches[i], target); }
         }
         if (context.good() && observer) { observer(data, target, block->size); }

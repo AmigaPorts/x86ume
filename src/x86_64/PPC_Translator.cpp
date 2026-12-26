@@ -57,8 +57,13 @@ public:
         if (tc->pending_exit.branch_count) { tc->native().invalidate(); }
     }
 
-    void finish()
+    void finish(Fixup loop)
     {
+        // Only the jump back to the unit start leaves the relocated exit.
+        if (loop.displacement) {
+            pending.loop_displacement = loop.displacement - (start - tc->tc_CodeStart);
+        }
+
         size = tc->tc_CodePtr - start;
         pending.instruction_count = tc->native().instructionCount() - before;
         if (tc->good()) {
@@ -85,7 +90,9 @@ static void checkInlineDistance(PPCTranslatorContext* tc, uint32_t* old_pc)
 {
     uint32_t limit = (BE32(GET_HOST_CTX()->JIT_CONTROL) >> JCCB_INLINE_RANGE) & JCCB_INLINE_RANGE_MASK;
     intptr_t distance = intptr_t(tc->getPC()) - intptr_t(old_pc);
-    if (distance > intptr_t(limit) || distance < -intptr_t(limit)) { tc->emitStop(); }
+    if (distance > intptr_t(limit) || distance < -intptr_t(limit)) {
+        tc->emitStopAtKnownPC();
+    }
 }
 
 static void directTarget(PPCTranslatorContext* tc, bool absolute, int32_t offset, int8_t pc_offset)
@@ -184,8 +191,8 @@ int bcx(PPCTranslatorContext* tc, uint32_t opcode)
         BranchExit exit(tc, branches);
         if (predicted) { tc->emitAddImmediate(PC, pc_offset); }
         else { directTarget(tc, absolute, offset, pc_offset); }
-        tc->emitLocalExit(1);
-        exit.finish();
+        auto* other_pc = predicted ? old_pc + 1 : reinterpret_cast<uint32_t*>(uintptr_t(target));
+        exit.finish(tc->emitLocalExit(1, other_pc));
         if (predicted) { directTarget(tc, absolute, offset, pc_offset); }
         else { tc->emitAddImmediate(PC, pc_offset); }
         tc->setPC(predicted ? reinterpret_cast<uint32_t*>(uintptr_t(target)) : old_pc + 1);
@@ -222,8 +229,7 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
             tc->emitAddImmediate(PC, pc_offset);
         }
         else { registerTarget(tc, target, link, pc_offset); }
-        tc->emitLocalExit(1);
-        exit.finish();
+        exit.finish(tc->emitLocalExit(1, predicted ? old_pc + 1 : nullptr));
         if (predicted) {
             registerTarget(tc, target, link, pc_offset);
             if (success) { tc->setPC(last_pc); }
@@ -328,7 +334,8 @@ static int conditionLogic(PPCTranslatorContext* tc, uint32_t opcode, ConditionLo
         bool conjunction = operation == ConditionLogic::AND;
         bool equivalence = operation == ConditionLogic::EQV;
         bool complement_right = operation == ConditionLogic::ORC;
-        Arithmetic combine = conjunction ? Arithmetic::AND : equivalence ? Arithmetic::XOR : Arithmetic::OR;
+        bool exclusive = equivalence || operation == ConditionLogic::XOR;
+        Arithmetic combine = conjunction ? Arithmetic::AND : exclusive ? Arithmetic::XOR : Arithmetic::OR;
         GPR temporary = GPR::allocate();
         Register value = nativeRegister(temporary);
         e.mov32(value, cr);
@@ -662,6 +669,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
                 if (debug_level) {
                     kprintf("[PPC] Run out of cache. Removing least recently used cache line node @ %p\n", old);
                 }
+                ++ctx->JIT_EPOCH;
                 jit_ppc.free(old);
                 ctx->JIT_UNIT_COUNT = BE32(BE32(ctx->JIT_UNIT_COUNT) - 1);
             }
@@ -729,6 +737,7 @@ PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
             auto* ctx = GET_HOST_CTX();
             unit->remove();
             unit->ptu_LRU.remove();
+            ++ctx->JIT_EPOCH;
             jit_ppc.free(unit);
             ctx->JIT_UNIT_COUNT = BE32(BE32(ctx->JIT_UNIT_COUNT) - 1);
             ctx->JIT_CACHE_FREE = BE32(jit_ppc.free_size());

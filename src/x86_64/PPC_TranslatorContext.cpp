@@ -53,7 +53,7 @@ void PPCTranslatorContext::reset(uint8_t* start, size_t capacity)
     }
     setCodeBuffer(start, capacity);
     tc_InsnCount = 0;
-    stop_translation = soft_break = false;
+    stop_translation = soft_break = target_known = false;
     result = {};
     tc_SupervisorChecked = false;
     tc_FPUChecked = false;
@@ -177,13 +177,59 @@ void PPCTranslatorContext::emitInsnCount(uint32_t count)
 #endif
 }
 
-void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
+void PPCTranslatorContext::emitChainJump(uint32_t* target)
+{
+    auto& e = native();
+#if EMU68_PPC_CHAINING
+    if (target && !data_relocated) {
+        // The RIP-relative slot travels with its side exit. RAX returns the
+        // slot on a miss, once all guest register mappings have been flushed.
+        auto address = e.addressRelative(RAX);
+        e.load64(RCX, NATIVE_CTX, offsetof(PPCState, JIT_EPOCH));
+        e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(ChainSlot, cs_Epoch)), RCX, false);
+        auto stale = e.jump(NOT_EQUAL);
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto interrupt = e.jump(NOT_EQUAL);
+
+        // A unit can also be found through an identity-mapped instruction page.
+        // In that case the next fetch must still go through the PPC MMU.
+        e.testImmediate(Width::BYTE, Address(NATIVE_CTX, offsetof(PPCState, MSR) + 3), MSR_IR | MSR_DR);
+        auto mapped = e.jump(NOT_EQUAL);
+        e.jump(Address(RAX, offsetof(ChainSlot, cs_HostEntry)));
+        e.bind(stale, e.size());
+        e.bind(interrupt, e.size());
+        e.bind(mapped, e.size());
+        e.ret();
+
+        e.bind(address, e.size());
+        ChainSlot slot = {0, CHAIN_EPOCH_NONE, uint32_t(uintptr_t(target))};
+        e.append(reinterpret_cast<const uint8_t*>(&slot), sizeof(slot), 0);
+        return;
+    }
+    e.mov32(RAX, 0u);
+#else
+    (void)target;
+#endif
+    e.ret();
+}
+
+Fixup PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup, uint32_t* target)
 {
     flushAllGPRs();
     flushAllFPRs();
     flushPC();
     emitInsnCount(tc_InsnCount + insn_fixup);
-    native().ret();
+    if (target && target == tc_PPCCodeStart) {
+        native().arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto loop = native().jump(EQUAL);
+        emitChainJump(nullptr);
+        return loop;
+    }
+
+    emitChainJump(target);
+    return {};
 }
 
 void PPCTranslatorContext::emitUnitExit(bool inner_loop)
@@ -198,7 +244,7 @@ void PPCTranslatorContext::emitUnitExit(bool inner_loop)
         auto repeat = native().jump(EQUAL);
         native().bind(repeat, 0);
     }
-    native().ret();
+    emitChainJump(!inner_loop && (!stop_translation || target_known) ? getPC() : nullptr);
     flushCTX();
 }
 
@@ -239,7 +285,7 @@ void PPCTranslatorContext::emitException(uint16_t type, ProgramCause cause)
     e.conditionalMove(Width::LONG, NATIVE_PC, tmp, NOT_EQUAL);
     gpr.freeGPR(tmp);
     emitInsnCount(tc_InsnCount);
-    native().ret();
+    emitChainJump(nullptr);
 }
 
 void PPCTranslatorContext::putToLocalState(PPCLocalState* state)

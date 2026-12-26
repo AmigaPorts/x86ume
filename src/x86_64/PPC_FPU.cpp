@@ -52,11 +52,61 @@ static void propagateNaN(Emitter& e, VectorRegister result, VectorRegister a, Ve
 }
 #endif
 
-static int arithmetic(PPCTranslatorContext* tc, uint32_t opcode, Scalar operation, const char* diagnostic, bool single = false)
+static void copyFPSCRField(PPCTranslatorContext* tc, unsigned src, unsigned dst, uint32_t clear)
+{
+    auto fpscr = static_cast<Register>((clear ? tc->mapGPRForReadAndWrite(FPSCRn) : tc->mapGPRForRead(FPSCRn)).get());
+    auto cr = static_cast<Register>(tc->mapGPRForReadAndWrite(CRn).get());
+    GPR temporary = GPR::allocate();
+    auto bits = static_cast<Register>(temporary.get());
+    auto& e = tc->native();
+
+    e.mov32(bits, fpscr);
+    if (src != 7) {
+        e.shift(Shift::SHR, Width::LONG, bits, 4 * (7 - src));
+    }
+    if (src) {
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, bits, 15);
+    }
+    if (dst != 7) {
+        e.shiftLeft32(bits, 4 * (7 - dst));
+    }
+
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~(15u << (4 * (7 - dst))));
+    e.arithmetic(Arithmetic::OR, Width::LONG, cr, bits);
+    if (clear) {
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, fpscr, ~clear);
+    }
+}
+
+static void finishFP(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 1) {
+        copyFPSCRField(tc, 0, 1, 0);
+    }
+    tc->advancePC(4);
+}
+
+int mcrfs(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    if (opcode & 0x0063f801) {
+        return -1;
+    }
+
+    static constexpr uint32_t exceptions[] = {
+        0x90000000, 0x0f000000, 0x00f00000, 0x00080000, 0, 0x00000700, 0, 0
+    };
+    unsigned src = (opcode >> 18) & 7;
+    unsigned dst = (opcode >> 23) & 7;
+
+    copyFPSCRField(tc, src, dst, exceptions[src]);
+    tc->advancePC(4);
+    return 1;
+}
+
+static int arithmetic(PPCTranslatorContext* tc, uint32_t opcode, Scalar operation, bool single = false)
 {
     bool multiply = operation == Scalar::MULTIPLY;
     if (opcode & (multiply ? 0x0000f800u : 0x000007c0u)) { return -1; }
-    if (opcode & 1) { kprintf("%s", diagnostic); return -1; }
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> (multiply ? 6 : 11)) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
@@ -72,28 +122,28 @@ static int arithmetic(PPCTranslatorContext* tc, uint32_t opcode, Scalar operatio
     e.scalar(operation, Precision::DOUBLE, dest, left, right);
 #endif
     if (single) { roundToSingle(e, dest, dest); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int faddx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::ADD, "fadd. not supported yet!");
+    return arithmetic(tc, opcode, Scalar::ADD);
 }
 
 int fsubx(PPCTranslatorContext* tc, Opcode opcode)
 {
-    return arithmetic(tc, opcode.u32(), Scalar::SUBTRACT, "fsub. not supported yet!");
+    return arithmetic(tc, opcode.u32(), Scalar::SUBTRACT);
 }
 
 int fmulx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::MULTIPLY, "fmul. not supported yet!");
+    return arithmetic(tc, opcode, Scalar::MULTIPLY);
 }
 
 int fdivx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::DIVIDE, "fdiv. not supported yet!");
+    return arithmetic(tc, opcode, Scalar::DIVIDE);
 }
 
 int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
@@ -127,7 +177,6 @@ int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
 static int convertToInt(PPCTranslatorContext* tc, uint32_t opcode, bool truncate)
 {
     if (opcode & 0x001f0000) { return -1; }
-    if (opcode & 1) { kprintf("fctiwzx. not supported yet!"); return -1; }
     VectorRegister source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     GPR value_reg = GPR::allocate();
@@ -153,24 +202,22 @@ static int convertToInt(PPCTranslatorContext* tc, uint32_t opcode, bool truncate
     // NaN returns the unsigned word 0x80000000 as in the upstream conversion.
     e.bind(nan, e.size());
     e.integerToVector(Width::QUAD, dest, value);
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int fmrx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001f0000) { return -1; }
-    if (opcode & 1) { kprintf("fmr. not supported yet!"); return -1; }
     VectorRegister source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     if (dest != source) { tc->native().moveScalarZero(Precision::DOUBLE, dest, source); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 static int multiplyAdd(PPCTranslatorContext* tc, uint32_t opcode, bool subtract, bool negate, bool single)
 {
-    if (opcode & 1) { kprintf("fmadd. not supported yet!"); return -1; }
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     VectorRegister addend = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> 6) & 31));
@@ -204,28 +251,28 @@ static int multiplyAdd(PPCTranslatorContext* tc, uint32_t opcode, bool subtract,
 #endif
     if (single) { roundToSingle(e, dest, result); }
     else if (result != dest) { e.moveScalarZero(Precision::DOUBLE, dest, result); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int faddsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::ADD, "fadds. not supported yet!", true);
+    return arithmetic(tc, opcode, Scalar::ADD, true);
 }
 
 int fsubsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::SUBTRACT, "fsubs. not supported yet!", true);
+    return arithmetic(tc, opcode, Scalar::SUBTRACT, true);
 }
 
 int fmulsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::MULTIPLY, "fmuls. not supported yet!", true);
+    return arithmetic(tc, opcode, Scalar::MULTIPLY, true);
 }
 
 int fdivsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    return arithmetic(tc, opcode, Scalar::DIVIDE, "fdivs. not supported yet!", true);
+    return arithmetic(tc, opcode, Scalar::DIVIDE, true);
 }
 
 int fmadd(PPCTranslatorContext* tc, uint32_t opcode)
@@ -278,15 +325,55 @@ int fctiwzx(PPCTranslatorContext* tc, uint32_t opcode)
     return convertToInt(tc, opcode, true);
 }
 
+static int reciprocal(PPCTranslatorContext* tc, uint32_t opcode, bool root)
+{
+    if (opcode & 0x001f07c0) {
+        return -1;
+    }
+
+    auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
+    auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
+    FPR numerator = FPR::allocate();
+    GPR constant = GPR::allocate();
+    auto one = nativeRegister(numerator);
+    auto bits = static_cast<Register>(constant.get());
+    auto& e = tc->native();
+
+    // Double precision keeps the exponent range for subnormal inputs.
+    e.mov64(bits, UINT64_C(0x3ff0000000000000));
+    e.integerToVector(Width::QUAD, one, bits);
+    if (root) {
+        e.scalar(Scalar::SQRT, Precision::DOUBLE, dest, source, source);
+        source = dest;
+    }
+    e.scalar(Scalar::DIVIDE, Precision::DOUBLE, dest, one, source);
+    if (!root) {
+        roundToSingle(e, dest, dest);
+    }
+
+    finishFP(tc, opcode);
+    return 1;
+}
+
+int fresx(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return reciprocal(tc, opcode, false);
+}
+
+int frsqrtex(PPCTranslatorContext* tc, uint32_t opcode)
+{
+    return reciprocal(tc, opcode, true);
+}
+
 static int squareRoot(PPCTranslatorContext* tc, uint32_t opcode, bool single)
 {
-    if (opcode & 0x001f07c1) { return -1; }
+    if (opcode & 0x001f07c0) { return -1; }
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     auto& e = tc->native();
     e.scalar(Scalar::SQRT, Precision::DOUBLE, dest, source, source);
     if (single) { roundToSingle(e, dest, dest); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
@@ -302,7 +389,7 @@ int fsqrtsx(PPCTranslatorContext* tc, uint32_t opcode)
 
 static int signOperation(PPCTranslatorContext* tc, uint32_t opcode, Bit operation)
 {
-    if (opcode & 0x001f0001) { return -1; }
+    if (opcode & 0x001f0000) { return -1; }
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     GPR bits_reg = GPR::allocate();
@@ -311,7 +398,7 @@ static int signOperation(PPCTranslatorContext* tc, uint32_t opcode, Bit operatio
     e.vectorToInteger(Width::QUAD, bits, source);
     e.bit(operation, Width::QUAD, bits, uint8_t(63));
     e.integerToVector(Width::QUAD, dest, bits);
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
@@ -332,17 +419,16 @@ int fnabsx(PPCTranslatorContext* tc, uint32_t opcode)
 
 int frspx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if (opcode & 0x001f0001) { return -1; }
+    if (opcode & 0x001f0000) { return -1; }
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     roundToSingle(tc->native(), dest, source);
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int fselx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if (opcode & 1) { return -1; }
     auto a = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     auto b = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto c = nativeRegister(tc->mapFPRForRead((opcode >> 6) & 31));
@@ -358,7 +444,7 @@ int fselx(PPCTranslatorContext* tc, uint32_t opcode)
     e.bind(less_or_unordered, e.size());
     if (dest != b) { e.moveScalarZero(Precision::DOUBLE, dest, b); }
     e.bind(done, e.size());
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
@@ -386,17 +472,16 @@ static void updateRounding(PPCTranslatorContext* tc, Register fpscr)
 
 int mffsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if (opcode & 0x001ff801) { return -1; }
+    if (opcode & 0x001ff800) { return -1; }
     auto fpscr = static_cast<Register>(tc->mapGPRForRead(FPSCRn).get());
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     tc->native().integerToVector(Width::LONG, dest, fpscr);
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int mtfsfx(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if (opcode & 1) { return -1; }
     unsigned fields = (opcode >> 17) & 255;
     uint32_t mask = 0;
     for (unsigned i = 0; i < 8; ++i) {
@@ -412,13 +497,13 @@ int mtfsfx(PPCTranslatorContext* tc, uint32_t opcode)
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, fpscr, ~mask);
     e.arithmetic(Arithmetic::OR, Width::LONG, fpscr, bits);
     if (fields & 1) { updateRounding(tc, fpscr); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 int mtfsfix(PPCTranslatorContext* tc, uint32_t opcode)
 {
-    if (opcode & 0x007f0801) { return -1; }
+    if (opcode & 0x007f0800) { return -1; }
     unsigned shift = 4 * (7 - ((opcode >> 23) & 7));
     uint32_t value = (opcode >> 12) & 15;
     auto fpscr = static_cast<Register>(tc->mapGPRForReadAndWrite(FPSCRn).get());
@@ -426,18 +511,18 @@ int mtfsfix(PPCTranslatorContext* tc, uint32_t opcode)
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, fpscr, ~(15u << shift));
     e.arithmeticImmediate(Arithmetic::OR, Width::LONG, fpscr, value << shift);
     if (!shift) { updateRounding(tc, fpscr); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 
 static int setFPSCRBit(PPCTranslatorContext* tc, uint32_t opcode, Bit operation)
 {
-    if (opcode & 0x001ff801) { return -1; }
+    if (opcode & 0x001ff800) { return -1; }
     uint8_t index = 31 - ((opcode >> 21) & 31);
     auto fpscr = static_cast<Register>(tc->mapGPRForReadAndWrite(FPSCRn).get());
     tc->native().bit(operation, Width::LONG, fpscr, index);
     if (index < 2) { updateRounding(tc, fpscr); }
-    tc->advancePC(4);
+    finishFP(tc, opcode);
     return 1;
 }
 

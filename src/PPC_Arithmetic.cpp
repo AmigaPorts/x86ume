@@ -1305,6 +1305,7 @@ int divwux(PPCTranslatorContext* tc, uint32_t opcode)
     if (oe) {
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
+        /* Overflow on division by zero */
         tc->emit(cmp_immed(reg_rb, 0));
         setOV(tc, reg_xer, A64_CC_EQ);
     }
@@ -1337,12 +1338,11 @@ int divwx(PPCTranslatorContext* tc, uint32_t opcode)
     if (oe) {
         GPR reg_xer = tc->mapGPRForReadAndWrite(XERn);
 
-        // Only INT_MIN overflows when negated for division by -1.
-        // Set Z for that case or a zero divisor before overwriting either input.
+        /* Overflow on division by zero and 0x80000000 / -1 */
         tc->emit({
             cmn_immed(reg_rb, 1),
-            ccmp_reg(31, reg_ra, 0, A64_CC_EQ),
-            ccmp_reg(reg_rb, 31, 4, A64_CC_VC)
+            ccmp_immed(reg_ra, 1, 0, A64_CC_EQ),        // V set only if rA - 1 overflows, i.e. rA = 0x80000000
+            ccmp_immed(reg_rb, 0, 4, A64_CC_VC)         // Z set if V was set above, or rB = 0
         });
         setOV(tc, reg_xer, A64_CC_EQ);
     }

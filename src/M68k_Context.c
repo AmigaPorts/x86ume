@@ -209,4 +209,7 @@ void M68K_PrintContext(struct M68KState *m68k)
     kprintf("\n[JIT] ");
 
     kprintf("    FPSR=0x%08x    FPIAR=0x%08x   FPCR=0x%04x\n", BE32(m68k->FPSR), BE32(m68k->FPIAR), BE16(m68k->FPCR));
+
+    kprintf("[JIT]     INSN_COUNT = 0x%016lx\n", m68k->INSN_COUNT);
+    kprintf("[JIT]     JITCTRL = %08x   JITCTRL2 = %08x\n", BE32(m68k->JIT_CONTROL), BE32(m68k->JIT_CONTROL2));
 }
