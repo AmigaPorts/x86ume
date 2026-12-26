@@ -22,10 +22,22 @@ struct BridgeWindow {
     uint64_t first, last;
 };
 
+struct PendingProbe {
+    struct PendingProbe* next;
+    const struct PcPciRoot* root;
+    struct PcPciProbeState state;
+};
+
+struct ProbeList {
+    struct PendingProbe* first;
+    struct PendingProbe* last;
+};
+
 struct AssignedCollection {
     const struct PcAcpi* acpi;
     const struct PcPciRoot* root;
     int* needs_sizing;
+    struct ProbeList* probes;
     struct AssignedSpan* spans;
     uint32_t count;
     const char* error;
@@ -344,6 +356,68 @@ static int checkSpan(void* context, uint64_t address, uint32_t flags)
     return selected;
 }
 
+static int sameProbe(const struct PcPciProbeState* saved, const struct PcPciProbeState* current)
+{
+    if (saved->slot != current->slot || saved->identity != current->identity ||
+        saved->header != current->header || saved->command != current->command ||
+        saved->rom != current->rom || saved->selected != current->selected ||
+        saved->device_status != current->device_status || saved->power_control != current->power_control ||
+        saved->power_state != current->power_state) {
+        return 0;
+    }
+
+    for (unsigned i = 0; i < 6; ++i) {
+        if (saved->bars[i] != current->bars[i] || saved->sizes[i] != current->sizes[i]) {
+            return 0;
+        }
+    }
+    for (unsigned i = 0; i < 7; ++i) {
+        if (saved->forwarding[i] != current->forwarding[i]) {
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+// Both scans walk the same roots and slots in order. A fresh, internally
+// consistent snapshot alone cannot establish that we checked this device.
+static const char* prepareProbe(void* context, const struct PcPciProbeState* state)
+{
+    const struct AssignedCollection* collection = ((const struct ConfigAccess*)context)->collection;
+    struct ProbeList* probes = collection->probes;
+
+    if (collection->needs_sizing) {
+        struct PendingProbe* entry = tlsf_malloc(tlsf, sizeof(*entry));
+        if (!entry) {
+            return "Cannot allocate PCI sizing state";
+        }
+
+        entry->root = collection->root;
+        entry->state = *state;
+        entry->next = NULL;
+        if (probes->last) {
+            probes->last->next = entry;
+        } else {
+            probes->first = entry;
+        }
+        probes->last = entry;
+        return NULL;
+    }
+
+    struct PendingProbe* entry = probes->first;
+    if (!entry || entry->root != collection->root || !sameProbe(&entry->state, state)) {
+        return "PCI configuration changed since sizing preflight";
+    }
+
+    probes->first = entry->next;
+    if (!probes->first) {
+        probes->last = NULL;
+    }
+    tlsf_free(tlsf, entry);
+    return NULL;
+}
+
 static const char* scanRoot(struct AssignedCollection* collection, uintptr_t address)
 {
     const struct PcAcpiConfig* host = &collection->root->config;
@@ -351,7 +425,7 @@ static const char* scanRoot(struct AssignedCollection* collection, uintptr_t add
         ((uint32_t)host->end_bus - host->start_bus + 1) << 20, collection};
     struct PcPciBarAccess access = {
         .context = &config, .read = readConfig, .select = selectSpan,
-        .function = selectFunction, .check = checkKnownSpan
+        .function = selectFunction, .check = checkKnownSpan, .prepare = prepareProbe
     };
 
     if (collection->needs_sizing) {
@@ -360,11 +434,17 @@ static const char* scanRoot(struct AssignedCollection* collection, uintptr_t add
     }
 
     access.write = writeConfig;
-    return pcVisitPciMemoryBars(host, &access, collectSpan, collection);
+    const char* error = pcVisitPciMemoryBars(host, &access, collectSpan, collection);
+    const struct PendingProbe* pending = collection->probes->first;
+    if (!error && pending && pending->root == collection->root) {
+        return "Missing PCI function or BAR since sizing preflight";
+    }
+    return error;
 }
 
 static const char* collectRoots(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing);
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing,
+    struct ProbeList* probes);
 
 const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi)
@@ -398,23 +478,30 @@ const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     // from this pass are the complete plan. Otherwise start again with
     // fresh assignments on every host before collecting exact spans.
     int needs_sizing = 0;
-    const char* error = collectRoots(roots, configs, acpi, &needs_sizing);
-    if (error || !needs_sizing) {
-        return error;
+    struct ProbeList probes = {0};
+    const char* error = collectRoots(roots, configs, acpi, &needs_sizing, &probes);
+    if (!error && needs_sizing) {
+        error = collectRoots(roots, configs, acpi, NULL, &probes);
     }
 
-    return collectRoots(roots, configs, acpi, NULL);
+    while (probes.first) {
+        struct PendingProbe* entry = probes.first;
+        probes.first = entry->next;
+        tlsf_free(tlsf, entry);
+    }
+    return error;
 }
 
 static const char* collectRoots(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing)
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing,
+    struct ProbeList* probes)
 {
     const char* error = NULL;
 
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
         struct AssignedCollection collection = {
-            .acpi = acpi, .root = root, .needs_sizing = needs_sizing
+            .acpi = acpi, .root = root, .needs_sizing = needs_sizing, .probes = probes
         };
         error = scanRoot(&collection, configs[i].address);
         if (collection.error) {

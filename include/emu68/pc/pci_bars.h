@@ -9,6 +9,15 @@ extern "C" {
 struct PcPciConfigMapping;
 struct PcDisplayMemory;
 
+// Stable configuration of a function that requires sizing writes. Exclude
+// volatile status bits and retain only the power state from PMCSR.
+struct PcPciProbeState {
+    uint32_t slot, identity, header, command, rom;
+    uint32_t bars[6], forwarding[7];
+    uint64_t sizes[6];
+    unsigned device_status, power_control, power_state, selected;
+};
+
 struct PcPciBarAccess {
     void* context;
     int (*read)(void* context, uint32_t offset, unsigned width, uint32_t* value);
@@ -22,6 +31,8 @@ struct PcPciBarAccess {
     // probing another BAR or ROM. Memory decoding may be disabled here.
     // Do not access the device or publish the provisional span.
     const char* (*check)(void* context, uint64_t address, uint64_t size, uint32_t flags);
+    // Record during read-only preflight and compare before sizing writes.
+    const char* (*prepare)(void* context, const struct PcPciProbeState* state);
 };
 
 // Check the selected functions without sizing writes or publishing spans.

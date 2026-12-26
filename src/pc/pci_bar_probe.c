@@ -583,6 +583,29 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (count == 2 && (command & 3) && !bridgeIdle(config, &snapshot)) {
             return "Cannot disable PCI bridge forwarding for BAR sizing";
         }
+
+        if (access->prepare) {
+            struct PcPciProbeState state = {
+                .slot = slot, .identity = snapshot.identity, .header = snapshot.header,
+                .command = command, .rom = rom, .device_status = snapshot.device_status,
+                .power_control = power_control, .power_state = snapshot.power_state,
+                .selected = (rom_selected != 0) << count
+            };
+
+            for (unsigned i = 0; i < count; ++i) {
+                state.bars[i] = saved[i];
+                state.sizes[i] = sizes[i];
+                state.selected |= selected[i] << i;
+            }
+            for (unsigned i = 0; i < snapshot.forwarding_count; ++i) {
+                state.forwarding[i] = snapshot.forwarding[i];
+            }
+
+            error = access->prepare(access->context, &state);
+            if (error) {
+                return error;
+            }
+        }
     }
 
     // A fully described function needs a second sample even in the
