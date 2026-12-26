@@ -49,6 +49,56 @@ static int overlap(uint64_t first, uint64_t size, uint64_t second, uint64_t leng
     return first < second + length && second < first + size;
 }
 
+struct SpareWindows {
+    uint64_t low_size;
+    uint64_t high_start, high_size;
+};
+
+// These parts of a producer are always relocated. Identity windows can
+// have holes and individual BARs may extend past the high spare window.
+static struct SpareWindows spareWindows(const struct PcPciRoot* root, const struct PcPciRange* range)
+{
+    struct SpareWindows windows = {0};
+    uint64_t start = range->cpu_address;
+    uint64_t end = start + range->size;
+
+    if (start < 0x1000000) {
+        windows.low_size = minimum(end, 0x1000000) - start;
+    }
+
+    if (end > UINT64_C(0x100000000)) {
+        uint64_t high = start > UINT64_C(0x100000000) ? start : UINT64_C(0x100000000);
+        windows.high_start = high;
+        windows.high_size = minimum(end - high, pcPciWindowSize(root->window_size) - (high & 4095));
+    }
+
+    return windows;
+}
+
+const char* pcCheckPciSpareReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcPciRoots* roots = context;
+    uint64_t size = last - first + 1;
+
+    // ACPI supplies whole pages. Check physical bytes before any BAR
+    // sizing, even when the conflicting producer belongs to a later root.
+    for (uint32_t i = 0; i < roots->count; ++i) {
+        const struct PcPciRoot* root = &roots->entries[i];
+
+        for (uint32_t j = 0; j < root->ranges.count; ++j) {
+            const struct PcPciRange* range = &root->ranges.entries[j];
+            struct SpareWindows windows = spareWindows(root, range);
+
+            if ((windows.low_size && overlap(first, size, range->cpu_address, windows.low_size)) ||
+                (windows.high_size && overlap(first, size, windows.high_start, windows.high_size))) {
+                return "PCI MMIO overlaps DMA reserved memory";
+            }
+        }
+    }
+
+    return NULL;
+}
+
 const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last)
 {
     const struct PcPciMemoryLayout* layout = context;
@@ -487,9 +537,9 @@ const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct
             if (range->cpu_address < UINT64_C(0x100000000)) {
                 error = checkPhysical(range->cpu_address, minimum(end, UINT64_C(0x100000000)) - range->cpu_address);
             }
-            if (!error && end > UINT64_C(0x100000000)) {
-                uint64_t start = range->cpu_address > UINT64_C(0x100000000) ? range->cpu_address : UINT64_C(0x100000000);
-                error = checkPhysical(start, minimum(end - start, pcPciWindowSize(roots->entries[i].window_size) - (start & 4095)));
+            struct SpareWindows windows = spareWindows(root, range);
+            if (!error && windows.high_size) {
+                error = checkPhysical(windows.high_start, windows.high_size);
             }
             if (error) { return error; }
             for (uint32_t k = 0; k < roots->count; ++k) {
@@ -549,14 +599,13 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
         const struct PcPciRanges* ranges = &roots->entries[i].ranges;
         for (uint32_t j = 0; j < ranges->count && !error; ++j) {
             const struct PcPciRange* range = &ranges->entries[j];
-            uint64_t end = range->cpu_address + range->size;
-            if (range->cpu_address < 0x1000000) {
-                error = relocateSpare(&layout, i, range, range->cpu_address, minimum(end, 0x1000000) - range->cpu_address);
+            struct SpareWindows windows = spareWindows(&roots->entries[i], range);
+
+            if (windows.low_size) {
+                error = relocateSpare(&layout, i, range, range->cpu_address, windows.low_size);
             }
-            if (!error && end > UINT64_C(0x100000000)) {
-                uint64_t start = range->cpu_address > UINT64_C(0x100000000) ? range->cpu_address : UINT64_C(0x100000000);
-                error = relocateSpare(&layout, i, range, start,
-                    minimum(end - start, pcPciWindowSize(roots->entries[i].window_size) - (start & 4095)));
+            if (!error && windows.high_size) {
+                error = relocateSpare(&layout, i, range, windows.high_start, windows.high_size);
             }
         }
     }
