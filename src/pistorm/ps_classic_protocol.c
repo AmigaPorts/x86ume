@@ -9,7 +9,7 @@
 #define PS_PROTOCOL_IMPL
 
 #include <stdint.h>
-
+#include <emu68/stats.h>
 #include "config.h"
 #include "support.h"
 #include "tlsf.h"
@@ -797,8 +797,13 @@ extern int board_idx;
 extern uint32_t overlay;
 volatile int ignore_reset = 0;
 
+extern void PPC_PauseForReset(void);
+extern void PPC_ResumeAfterReset(void);
+
 void ps_pulse_reset()
 {
+    PPC_PauseForReset();
+
     /* Wait until RESET line is free */
     while ((LE32(*(gpio + 13)) & (1 << PIN_RESET)) == 0) {
         asm volatile("yield");
@@ -816,6 +821,8 @@ void ps_pulse_reset()
 
     usleep(10000);
     ignore_reset = 0;
+
+    PPC_ResumeAfterReset();
 }
 
 void ps_send_reset()
@@ -876,6 +883,9 @@ void ps_housekeeper()
     for(;;) {
         if (housekeeper_enabled)
         {
+#if EMU68_HOUSEKEEPER_STATS
+            CheckStats();
+#endif
             uint32_t pin = LE32(*(gpio + 13));
             __m68k_state->INTF.IPL = (pin & (1 << PIN_IPL_ZERO)) ? 0 : 1;
 

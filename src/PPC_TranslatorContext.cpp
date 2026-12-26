@@ -44,8 +44,12 @@ void PPCTranslatorContext::emitException(uint16_t type)
         str_offset(ctx, tmp, __builtin_offsetof(PPCState, SRR1)),
         str_offset(ctx, REG_PC, __builtin_offsetof(PPCState, SRR0)),
         
-        /* Set supervisor mode in MSR */
-        bic_immed(tmp, tmp, 1, 18),
+        /*
+            Set supervisor mode and clear EE, as every PowerPC exception does. With EE
+            left on, an external or decrementer interrupt could be taken inside the
+            handler before it has saved SRR0/SRR1, and overwrite them.
+        */
+        bic_immed(tmp, tmp, 2, 18),
         str_offset(ctx, tmp, __builtin_offsetof(PPCState, MSR)),
 
         /* Load new program counter */
@@ -68,9 +72,24 @@ void PPCTranslatorContext::emitException(uint16_t type)
     emit(bx_lr());
 }
 
-void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
+/*
+    Leave the unit with the PPC context in sync. If target, the PPC address this exit leads to, is
+    known and equal to the start of the unit, the code loops back there as long as no interrupt is
+    pending. Returns true in that case, the caller has to add FIXUP_LOOP to the exit block. Exits to
+    any other known target are chained.
+
+    Allocates CTX, therefore it shall be used between save() and restore() only.
+*/
+bool PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup, uint32_t *target)
 {
+    const bool inner_loop = target != nullptr && target == tc_PPCCodeStart;
+    uint8_t int_reg = 0xff;
+
     flushAllGPRs();
+
+    /* Get context here, flushAllFPRs can use it too */
+    if (inner_loop)
+        getCTX();
 
 #if EMU68_INSN_COUNTER
     uint8_t icnt_reg = allocARMRegister();
@@ -80,6 +99,12 @@ void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
     flushAllFPRs();
 
     flushPC();
+
+    if (inner_loop)
+    {
+        int_reg = allocARMRegister();
+        emit(ldr64_offset(getCTX(), int_reg, __builtin_offsetof(PPCState, INT64)));
+    }
 
 #if EMU68_INSN_COUNTER
     emit({
@@ -91,7 +116,70 @@ void PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup)
     (void)insn_fixup;
 #endif
 
+    if (inner_loop)
+    {
+        /* Offset will be set when the exit block is appended to the unit */
+        emit(cbz_64(int_reg, 0));
+        freeARMRegister(int_reg);
+    }
+
+    if (target != nullptr && !inner_loop)
+        emitChainJump(target);
+    else
+        emit(bx_lr());
+
+    return inner_loop;
+}
+
+/*
+    Leave the unit with the PPC context in sync, all registers flushed and PC set to target, an
+    address known at the translation time. Instead of going back to the main loop, the code branches
+    directly to the unit linked in the chain slot. This is done only if the link was made in current
+    epoch and no interrupt is pending. Otherwise the code returns to the main loop with address of
+    the slot in x12, so that the main loop can link the slot with the unit it executes next.
+*/
+void PPCTranslatorContext::emitChainJump(uint32_t *target)
+{
+#if EMU68_PPC_CHAINING
+    static_assert(__builtin_offsetof(PPCState, JIT_EPOCH) == __builtin_offsetof(PPCState, INT64) + 8,
+        "INT64 and JIT_EPOCH are loaded with single ldp");
+    static_assert(__builtin_offsetof(PPCState, INT64) <= 504, "INT64 out of ldp range");
+
+    uint8_t ctx = getCTX();
+    uint8_t entry = allocARMRegister();
+    uint8_t link_epoch = allocARMRegister();
+    uint8_t interrupts = allocARMRegister();
+    uint8_t epoch = allocARMRegister();
+
+    emit({
+        ldr64_pcrel(entry, 9),
+        ldr64_pcrel(link_epoch, 10),
+        ldp64(ctx, interrupts, epoch, __builtin_offsetof(PPCState, INT64)),
+        cmp64_reg(link_epoch, epoch, LSL, 0),
+        ccmp64_reg(interrupts, 31, 0, A64_CC_EQ),
+        b_cc(A64_CC_NE, 2),
+        br(entry),
+        adr(12, 8),
+        bx_lr()
+    });
+
+    ChainSlot *slot = reinterpret_cast<ChainSlot *>(tc_CodePtr);
+
+    emit({ 0, 0, 0, 0, 0 });
+
+    slot->cs_HostEntry = 0;
+    slot->cs_Epoch = CHAIN_EPOCH_NONE;
+    slot->cs_PPCAddress = (uint32_t)(uintptr_t)target;
+
+    freeARMRegister(epoch);
+    freeARMRegister(interrupts);
+    freeARMRegister(link_epoch);
+    freeARMRegister(entry);
+#else
+    (void)target;
+
     emit(bx_lr());
+#endif
 }
 
 void PPCTranslatorContext::storeDirtyFPRs()

@@ -49,4 +49,15 @@
 #define MARKER_STOP         0xffffffff
 #define MARKER_BREAK        0xfffffff1
 
+/*
+    JIT_EPOCH is one 64-bit counter. Its upper half is the epoch of the translation units:
+    it advances when guest code may have changed and every unit has to be verified again.
+    The lower half advances when units are removed. Links between units need the whole
+    value to be unchanged.
+*/
+#define JIT_EPOCH_UNITS(epoch)      ((uint32_t)((epoch) >> 32))
+#define JIT_EPOCH_NEXT_UNITS(epoch) (((epoch) | 0xffffffffULL) + 1)
+
+#define CHAIN_EPOCH_NONE    0x8000000000000000ULL   /* never reached by JIT_EPOCH */
+
 #endif /* EMU68_JIT_CONTROL_H */

@@ -3,6 +3,7 @@ project(Emu68 VERSION 1.1.0)
 set(PROJECT_VERSION 1.1.0-beta.2)
 
 option(ENABLE_DISASM "Enable disassembler" OFF)
+option(ENABLE_SWD_68K "Enable optional 68k SWD debug/automation agent (BCM2712)" OFF)
 
 include(cmake/verstring.cmake)
 include(cmake/firmware_download.cmake)
@@ -45,7 +46,7 @@ set(M68K_SAVED_TEMPS
          -fcall-saved-x8 -fcall-saved-x9 -fcall-saved-x10 -fcall-saved-x11"
 )
 
-set(SUPPORTED_TARGETS "raspi64" "pbpro" "rockpro64" "virt")
+set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt")
 set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
 set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
 
@@ -168,6 +169,7 @@ set(OVERLAY_FILES
     src/overlays/logger.dts
     src/overlays/cma.dts
     src/overlays/pcie.dts
+    src/overlays/vc5-hdmi.dts
 )
 
 build_devicetree(OVERLAY_FILES)
@@ -212,13 +214,13 @@ set_source_files_properties(src/PPC_Translator.cpp PROPERTIES COMPILE_FLAGS
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
 set_source_files_properties(src/PPC_ExecutionLoop.cpp PROPERTIES COMPILE_FLAGS 
-    "-ffixed-x12 -ffixed-x18  \
+    "-ffixed-x12 -ffixed-x13 -ffixed-x14 -ffixed-x15 -ffixed-x16 -ffixed-x17 -ffixed-x18 \
      -ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
 
 set_source_files_properties(src/LRUCache.cpp PROPERTIES COMPILE_FLAGS 
-    "-ffixed-x12 -ffixed-x18  \
+    "-ffixed-x12 -ffixed-x13 -ffixed-x14 -ffixed-x15 -ffixed-x16 -ffixed-x17 -ffixed-x18 \
      -ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
      -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
 
@@ -245,6 +247,7 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             if(${VARIANT} STREQUAL "pistorm")
                 bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps16.bin.gz)
                 bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32.bin.gz)
+                bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32_stealth.bin.gz)
                 install(DIRECTORY ${CMAKE_SOURCE_DIR}/firmware/pistorm DESTINATION firmware/)
             else()
                 install(DIRECTORY ${CMAKE_SOURCE_DIR}/firmware/pistorm-classic DESTINATION firmware/)
@@ -258,6 +261,32 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             install(FILES ${CMAKE_SOURCE_DIR}/scripts/config.txt DESTINATION .)
         endif()
         add_compile_definitions(RASPI)
+    elseif(${TARGET} STREQUAL "bcm2712")
+        list(APPEND TARGET_FILES
+            src/bcm2712/start_bcm2712.c
+            src/bcm2712/support_bcm2712.c
+            src/bcm2712/bcm2712_hdmi.c
+            src/raspi/topaz.c
+        )
+        include_directories(src/bcm2712)
+        if(${VARIANT} STREQUAL "pistorm")
+            list(APPEND TARGET_FILES
+                src/pistorm/ps_bcm2712_efinix.c
+            )
+            file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/include)
+            bin_to_header(${CMAKE_SOURCE_DIR}/firmware/pistorm/firmware_ps32_bcm2712.bin.gz)
+            configure_file(scripts/config_pistorm.txt scripts/config.txt @ONLY)
+            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION . RENAME Emu68-${TARGET}-${VARIANT}.gz)
+            install(FILES ${CMAKE_BINARY_DIR}/scripts/config.txt DESTINATION .)
+        else()
+            install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
+            install(FILES ${CMAKE_SOURCE_DIR}/scripts/config.txt DESTINATION .)
+        endif()
+        add_compile_definitions(RASPI BCM2712)
+        if(ENABLE_SWD_68K)
+            message("-- Enabling optional SWD_68K debug agent")
+            add_compile_definitions(SWD_68K)
+        endif()
     elseif(${TARGET} STREQUAL "pbpro")
         list(APPEND TARGET_FILES
             src/pine64/start_pbpro.c
@@ -282,14 +311,23 @@ endif()
 if (${VARIANT} IN_LIST SUPPORTED_VARIANTS)
     message("-- Selected variant: ${VARIANT}")
     if(${VARIANT} STREQUAL "pistorm" OR ${VARIANT} STREQUAL "pistorm-classic")
-        if(${TARGET} STREQUAL "raspi64")
+        if(${TARGET} STREQUAL "raspi64" OR ${TARGET} STREQUAL "bcm2712")
             add_compile_definitions(PISTORM_ANY_MODEL)
             if(${VARIANT} STREQUAL "pistorm")
                 add_compile_definitions(PISTORM)
-                list(APPEND BASE_FILES
-                    src/pistorm/ps_protocol.c
-                )
+                if(${TARGET} STREQUAL "bcm2712")
+                    list(APPEND BASE_FILES
+                        src/pistorm/ps_bcm2712_protocol.c
+                    )
+                else()
+                    list(APPEND BASE_FILES
+                        src/pistorm/ps_protocol.c
+                    )
+                endif()
             else()
+                if(${TARGET} STREQUAL "bcm2712")
+                    message(FATAL_ERROR "PiStorm Classic variant is only supported on raspi64 target.")
+                endif()
                 add_compile_definitions(PISTORM_CLASSIC)
                 list(APPEND BASE_FILES
                     src/pistorm/ps_classic_protocol.c
@@ -369,6 +407,10 @@ add_executable(Emu68.elf
     ${BASE_FILES}
     ${EMU68_FILES}
 )
+
+if(${TARGET} STREQUAL "bcm2712" AND ${VARIANT} STREQUAL "pistorm")
+    add_dependencies(Emu68.elf firmware_ps32_bcm2712.bin.gz_header)
+endif()
 
 # Disable exceptions and RTTI for all C++ files
 target_compile_options(Emu68.elf
