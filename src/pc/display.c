@@ -129,6 +129,13 @@ static const char* checkDisplayMemory(struct PcDisplayMemory memory)
     return pcVisitAcpiDmaReservations(&acpi, checkDisplayReservation, &memory);
 }
 
+static const char* checkVgaBar(void* context, uint64_t address, uint64_t size, uint32_t flags)
+{
+    (void)context;
+    (void)flags;
+    return checkDisplayMemory((struct PcDisplayMemory){.framebuffer = address, .framebuffer_size = size});
+}
+
 const char* pcInitDisplay(void)
 {
     uintptr_t flags;
@@ -181,7 +188,9 @@ const char* pcInitDisplay(void)
 
     struct PcDisplayMemory bars;
     uint16_t command;
-    const struct PcPciBarAccess access = {.context = &device, .read = readVga, .write = writeVga};
+    const struct PcPciBarAccess access = {
+        .context = &device, .read = readVga, .write = writeVga, .check = checkVgaBar
+    };
     pci_error = pcReadVgaBars(&access, STANDARD_VGA_ID, &command, &bars);
     if (pci_error) {
         return pci_error;

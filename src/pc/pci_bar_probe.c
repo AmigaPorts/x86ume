@@ -825,6 +825,22 @@ const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity
         return invalid;
     }
 
+    // Both first pages are required even before the masks are known.
+    // sizeBars checks the measured framebuffer before probing BAR2.
+    if (access->check) {
+        for (unsigned i = 0; i <= 2; i += 2) {
+            struct BarSpan page;
+            if (!describeBar(bars[i], 0, 4096, &page)) {
+                return invalid;
+            }
+
+            error = access->check(access->context, page.address, page.size, page.flags);
+            if (error) {
+                return error;
+            }
+        }
+    }
+
     unsigned selected[7] = {1, 0, 1};
     struct BarSpan spans[7];
     error = sizeBars(NULL, snapshot, selected, 0, spans);

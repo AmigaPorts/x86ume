@@ -228,6 +228,14 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
         uint64_t physical = range->cpu_address + delta;
         uint64_t bound = address & -address;
         if (physical <= UINT32_MAX) {
+            // Low windows can have holes, so the spare-window check does
+            // not cover them. The assigned base is known even if the extent
+            // is not. Never use the alignment bound as the decoded size.
+            collection->error = pcCheckPciBarMemory(collection->acpi, physical, 1);
+            if (collection->error) {
+                return -1;
+            }
+
             uint64_t available = range->size - delta;
             if (bound > available) {
                 bound = available;
