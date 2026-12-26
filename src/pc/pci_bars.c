@@ -2,6 +2,7 @@
 #include "emu68/pc/pci_bars.h"
 
 #include "emu68/pc/pci_mapping.h"
+#include "emu68/x86_64/mmu.h"
 #include "address_space.h"
 #include "support.h"
 #include "tlsf.h"
@@ -9,7 +10,7 @@
 struct ConfigAccess {
     uintptr_t address;
     uint32_t size;
-    const struct PcPciRoot* root;
+    struct AssignedCollection* collection;
 };
 
 struct AssignedSpan {
@@ -17,10 +18,19 @@ struct AssignedSpan {
     struct PcPciRange range;
 };
 
+struct BridgeWindow {
+    uint64_t first, last;
+};
+
 struct AssignedCollection {
     const struct PcPciRoot* root;
+    int* needs_sizing;
     struct AssignedSpan* spans;
     uint32_t count;
+    const char* error;
+    uint32_t parents[256];
+    unsigned bus;
+    struct BridgeWindow windows[2];
 };
 
 static int validAccess(const struct ConfigAccess* config, uint32_t offset, unsigned width)
@@ -50,22 +60,188 @@ static int writeConfig(void* context, uint32_t offset, unsigned width, uint32_t 
     return 1;
 }
 
-// Keep low BARs at their firmware addresses. High BARs only need separate
-// mappings if their producer extends beyond the configured aperture.
+// Only use ordinary positive-decode bridges. Enhanced Allocation and other
+// unfamiliar capabilities may supply additional forwarding windows.
+static int standardBridge(struct ConfigAccess* config, uint32_t slot)
+{
+    uint32_t class_revision, status, next;
+    if (!readConfig(config, slot + 8, 4, &class_revision) || (class_revision >> 8) != 0x060400 ||
+        !readConfig(config, slot + 4, 4, &status) || !(status & 2)) {
+        return 0;
+    }
+
+    if (!(status & 0x100000)) {
+        return 1;
+    }
+    if (!readConfig(config, slot + 0x34, 1, &next) || !next) {
+        return 0;
+    }
+
+    uint64_t seen = 0;
+    while (next) {
+        uint32_t capability;
+        if (next < 0x40 || (next & 3) || (seen & (UINT64_C(1) << (next >> 2))) ||
+            !readConfig(config, slot + next, 2, &capability)) {
+            return 0;
+        }
+
+        seen |= UINT64_C(1) << (next >> 2);
+        switch (capability & 255) {
+            case 0x01: // Power management
+            case 0x05: // MSI
+            case 0x0d: // Subsystem IDs
+            case 0x10: // PCI Express
+            case 0x11: // MSI-X
+                break;
+            default:
+                return 0;
+        }
+        next = capability >> 8;
+    }
+    return 1;
+}
+
+static void selectFunction(void* context, uint32_t slot, uint32_t header)
+{
+    struct ConfigAccess* config = context;
+    struct AssignedCollection* collection = config->collection;
+    unsigned bus = collection->root->config.start_bus + (slot >> 20);
+
+    // The scan visits each primary bus before its secondary buses. Keep
+    // the bridge's own BARs on its upstream bus, just like any endpoint.
+    if ((header & 127) == 1) {
+        uint32_t numbers;
+        if (readConfig(config, slot + 0x18, 4, &numbers)) {
+            unsigned secondary = (numbers >> 8) & 255;
+            unsigned end = (numbers >> 16) & 255;
+            if (secondary > bus) {
+                uint32_t* parent = &collection->parents[secondary];
+                if (*parent || (numbers & 255) != bus || end < secondary || end > collection->root->config.end_bus) {
+                    *parent = UINT32_MAX;
+                } else {
+                    *parent = slot + 1;
+                }
+            }
+        }
+    }
+
+    if (collection->bus == bus) {
+        return;
+    }
+
+    collection->bus = bus;
+    struct BridgeWindow* windows = collection->windows;
+    windows[0] = windows[1] = (struct BridgeWindow){1, 0};
+    uint32_t parent = collection->parents[bus];
+    if (!parent || parent == UINT32_MAX || !standardBridge(config, parent - 1)) {
+        return;
+    }
+
+    uint32_t memory, pref, first = 0, last = 0;
+    uint32_t bridge = parent - 1;
+    if (!readConfig(config, bridge + 0x20, 4, &memory) || (memory & 0x000f000f) ||
+        !readConfig(config, bridge + 0x24, 4, &pref) || (pref & 15) > 1 ||
+        (pref & 15) != ((pref >> 16) & 15)) {
+        return;
+    }
+    if ((pref & 1) && (!readConfig(config, bridge + 0x28, 4, &first) ||
+        !readConfig(config, bridge + 0x2c, 4, &last))) {
+        return;
+    }
+
+    windows[0].first = (memory & 0xfff0) << 16;
+    windows[0].last = (memory & 0xfff00000) | 0xfffff;
+    windows[1].first = ((uint64_t)first << 32) | ((pref & 0xfff0) << 16);
+    windows[1].last = ((uint64_t)last << 32) | (pref & 0xfff00000) | 0xfffff;
+}
+
+// A reservation need only protect the contiguous bytes forwarded by the
+// parent. Neither window describes an individual BAR's size or attributes.
+static uint64_t limitReservation(const struct BridgeWindow* windows, uint64_t address, uint64_t bound)
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        if (address < windows[i].first || address > windows[i].last) {
+            continue;
+        }
+
+        uint64_t last = windows[i].last;
+        const struct BridgeWindow* other = &windows[1 - i];
+        if (other->last > last && other->first <= last + 1) {
+            last = other->last;
+        }
+        if (last - address < bound - 1) {
+            return last - address + 1;
+        }
+    }
+    return bound;
+}
+
+static const char* collectSpan(void* context, uint64_t address, uint64_t size, uint32_t flags);
+
+// The alignment of a nonzero PCI base bounds its naturally aligned size.
+// Low BARs only exclude space from the relocation allocator. For high BARs
+// the complete device must fit in one guest translation.
 static int selectSpan(void* context, uint64_t address, uint32_t flags)
 {
-    const struct PcPciRoot* root = ((const struct ConfigAccess*)context)->root;
+    struct AssignedCollection* collection = ((const struct ConfigAccess*)context)->collection;
+    const struct PcPciRoot* root = collection->root;
+
     for (uint32_t i = 0; i < root->ranges.count; ++i) {
         const struct PcPciRange* range = &root->ranges.entries[i];
         if (((flags ^ range->flags) & UINT32_C(0x03000000)) ||
             address < range->pci_address || address - range->pci_address >= range->size) { continue; }
-        uint64_t physical = range->cpu_address + address - range->pci_address;
-        if (physical < UINT64_C(0x100000000)) {
-            return physical >= AS_BASE;
+        // Firmware may describe more space than the native window covers.
+        // Reject an unreachable base before sizing any root. The planner
+        // still checks the full span once the BAR length is known.
+        uint64_t delta = address - range->pci_address;
+        if (range->cpu_address >= X86_PHYS_WINDOW_SIZE ||
+            delta >= X86_PHYS_WINDOW_SIZE - range->cpu_address) {
+            collection->error = "PCI memory exceeds the native physical window";
+            return -1;
         }
+
+        uint64_t physical = range->cpu_address + delta;
+        if (physical < AS_BASE) {
+            return 0;
+        }
+
+        uint64_t bound = address & -address;
+        if (physical <= UINT32_MAX) {
+            uint64_t available = range->size - delta;
+            if (bound > available) {
+                bound = available;
+            }
+
+            bound = limitReservation(collection->windows, address, bound);
+            if (bound > UINT64_C(0x100000000) - physical) {
+                return 1;
+            }
+
+            if (collection->needs_sizing && *collection->needs_sizing) {
+                return 0;
+            }
+
+            collection->error = collectSpan(collection, address, bound, flags);
+            return collection->error ? -1 : 0;
+        }
+
         uint64_t start = range->cpu_address > UINT64_C(0x100000000) ?
             range->cpu_address : UINT64_C(0x100000000);
-        return range->cpu_address + range->size - start > pcPciWindowSize(root->window_size) - (start & 4095);
+        uint64_t spare = pcPciWindowSize(root->window_size) - (start & 4095);
+        if (range->size - (start - range->cpu_address) <= spare) {
+            return 0;
+        }
+
+        // The spare window already maps this part of a larger producer.
+        // Keep exact mappings for narrower prefetch permissions and where
+        // translation changes page offsets. Do not truncate a high BAR's
+        // bound at a bridge limit or export the bound as a resource size.
+        if ((range->flags & ~flags & UINT32_C(0x40000000)) || ((physical ^ address) & 4095)) {
+            return 1;
+        }
+
+        uint64_t offset = physical - start;
+        return offset >= spare || bound > spare - offset;
     }
     // Leave unrelated low firmware assignments under the existing policy.
     return address < UINT64_C(0x100000000) ? 0 : -1;
@@ -103,6 +279,37 @@ static const char* collectSpan(void* context, uint64_t address, uint64_t size, u
     return NULL;
 }
 
+static int checkSpan(void* context, uint64_t address, uint32_t flags)
+{
+    const struct ConfigAccess* config = context;
+    int selected = selectSpan(context, address, flags);
+
+    if (selected > 0) {
+        *config->collection->needs_sizing = 1;
+    }
+
+    return selected;
+}
+
+static const char* scanRoot(struct AssignedCollection* collection, uintptr_t address)
+{
+    const struct PcAcpiConfig* host = &collection->root->config;
+    struct ConfigAccess config = {address,
+        ((uint32_t)host->end_bus - host->start_bus + 1) << 20, collection};
+    struct PcPciBarAccess access = {&config, readConfig, NULL, selectSpan, selectFunction};
+
+    if (collection->needs_sizing) {
+        access.select = checkSpan;
+        return pcCheckPciMemoryBars(host, &access);
+    }
+
+    access.write = writeConfig;
+    return pcVisitPciMemoryBars(host, &access, collectSpan, collection);
+}
+
+static const char* collectRoots(struct PcPciRoots* roots,
+    const struct PcPciConfigMapping* configs, int* needs_sizing);
+
 const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     const struct PcPciConfigMapping* configs)
 {
@@ -130,29 +337,56 @@ const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
         return NULL;
     }
 
+    // Check every root before touching the first device's decode bits.
+    // When all high assignments are already covered, the low reservations
+    // from this pass are the complete plan. Otherwise start again with
+    // fresh assignments on every host before collecting exact spans.
+    int needs_sizing = 0;
+    const char* error = collectRoots(roots, configs, &needs_sizing);
+    if (error || !needs_sizing) {
+        return error;
+    }
+
+    return collectRoots(roots, configs, NULL);
+}
+
+static const char* collectRoots(struct PcPciRoots* roots,
+    const struct PcPciConfigMapping* configs, int* needs_sizing)
+{
+    const char* error = NULL;
+
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
-        struct ConfigAccess config = {configs[i].address,
-            ((uint32_t)root->config.end_bus - root->config.start_bus + 1) << 20, root};
-        struct PcPciBarAccess access = {&config, readConfig, writeConfig, selectSpan};
-        struct AssignedCollection collection = {.root = root};
-        const char* error = pcVisitPciMemoryBars(&root->config, &access, collectSpan, &collection);
+        struct AssignedCollection collection = {.root = root, .needs_sizing = needs_sizing};
+        error = scanRoot(&collection, configs[i].address);
+        if (collection.error) {
+            error = collection.error;
+        }
+
         struct PcPciRanges pending = {0};
-        if (!error && collection.count) {
+        int discard = needs_sizing && *needs_sizing;
+        if (!error && !discard && collection.count) {
             pending.entries = tlsf_malloc(tlsf, collection.count * sizeof(*pending.entries));
             if (!pending.entries) { error = "Cannot allocate assigned PCI memory spans"; }
         }
         while (collection.spans) {
             struct AssignedSpan* entry = collection.spans;
             collection.spans = entry->next;
-            if (!error) { pending.entries[pending.count++] = entry->range; }
+            if (!error && !discard) {
+                pending.entries[pending.count++] = entry->range;
+            }
             tlsf_free(tlsf, entry);
         }
         if (error) {
-            pcFreePciRanges(&pending);
-            return error;
+            break;
         }
         root->assigned = pending;
     }
-    return NULL;
+
+    if (error || (needs_sizing && *needs_sizing)) {
+        for (uint32_t i = 0; i < roots->count; ++i) {
+            pcFreePciRanges(&roots->entries[i].assigned);
+        }
+    }
+    return error;
 }

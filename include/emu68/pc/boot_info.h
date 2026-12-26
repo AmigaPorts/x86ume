@@ -34,6 +34,12 @@ struct PcBootInfo {
 const char* pcReadBootInfo(uint32_t magic, uint32_t address, uintptr_t physical_window,
     uint64_t window_size, struct PcBootInfo* result);
 
+// Before choosing boot storage, verify all ACPI DMA reservations against
+// the original Multiboot map, kernel heap and loader modules. Requires a
+// successful pcReadBootInfo and a physical window covering BIOS ACPI tables.
+// No allocations or writes. DMAR and IVRS are optional.
+const char* pcCheckBootDmaReservations(const struct PcBootInfo* info, uint64_t kernel_start, uint64_t kernel_size);
+
 // Produce the platform's initial tree for the existing boot(void *dtree).
 // info must come from a successful pcReadBootInfo call, with its input intact.
 // Output must be 8-byte aligned and separate from the input data. On failure

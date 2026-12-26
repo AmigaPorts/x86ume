@@ -39,6 +39,11 @@ struct PcPciMemoryLayout {
     uint32_t mapping_count;
 };
 
+// Check firmware windows and selected ECAM placements before mapping ECAM
+// or sizing BARs. No allocations or device access. Assigned spans are
+// checked separately by the planner once their sizes are known.
+const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs);
+
 // Plan the memory views of validated firmware roots, with one selected ECAM
 // placement per root. Keep usable low identity windows; relocate low Amiga-memory
 // conflicts and high windows into the original peripheral area. A relocated
@@ -55,6 +60,9 @@ struct PcPciMemoryLayout {
 const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
     struct PcPciMemoryLayout* result);
 void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout);
+
+// DMA reservation check for a completed PcPciMemoryLayout.
+const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last);
 // Map immutable supplied CPU windows back to their firmware PCI bus windows.
 // Fill one ECAM placement per enabled supplied host. No address relocation or
 // tree edits: an unsupported supplied description is an error, never a fallback.

@@ -536,6 +536,154 @@ const char* pcReadAcpiHpet(const struct PcAcpi* acpi, struct PcAcpiHpet* result)
     return "ACPI HPET is missing";
 }
 
+static const char* visitDmarReservations(const struct PcAcpi* acpi,
+    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context)
+{
+    const uint8_t* table;
+    uint32_t size;
+    const char* error = pcFindAcpiTable(acpi, "DMAR", &table, &size);
+
+    if (error || !table) {
+        return error;
+    }
+
+    // Intel VT-d, sections 8.1 and 8.4. Only RMRRs describe reserved RAM.
+    if (size < 48) {
+        return "Truncated ACPI DMAR header";
+    }
+
+    for (uint32_t offset = 48; offset < size;) {
+        const uint8_t* entry = table + offset;
+        uint32_t remaining = size - offset;
+
+        if (remaining < 4) {
+            return "Truncated ACPI DMAR structure";
+        }
+
+        uint16_t length = read16(entry + 2);
+
+        if (length < 4 || length > remaining) {
+            return "Invalid ACPI DMAR structure length";
+        }
+
+        offset += length;
+        if (read16(entry) != 1) {
+            continue;
+        }
+
+        if (length < 32) {
+            return "Truncated ACPI DMAR reserved region";
+        }
+
+        uint64_t first = read64(entry + 8);
+        uint64_t last = read64(entry + 16);
+
+        if (first >= last || (first & 4095) || (last & 4095) != 4095 || last == UINT64_MAX) {
+            return "Invalid ACPI DMAR reserved memory range";
+        }
+
+        // Check the scope boundaries without using requester identity to
+        // narrow the exclusion. No PCI window may alias these pages.
+        for (uint32_t pos = 24; pos < length;) {
+            if (length - pos < 8 || entry[pos + 1] < 8 || (entry[pos + 1] & 1) ||
+                entry[pos + 1] > length - pos) {
+                return "Invalid ACPI DMAR reserved memory scope";
+            }
+            pos += entry[pos + 1];
+        }
+
+        error = check(context, first, last);
+        if (error) {
+            return error;
+        }
+    }
+
+    return NULL;
+}
+
+const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
+    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context)
+{
+    const char* error = visitDmarReservations(acpi, check, context);
+    if (error) {
+        return error;
+    }
+
+    const uint8_t* table;
+    uint32_t size;
+    error = pcFindAcpiTable(acpi, "IVRS", &table, &size);
+    if (error || !table) {
+        return error;
+    }
+
+    // AMD IOMMU specification 48882, sections 5.2.1 and 5.2.2. IVMDs
+    // describe physical byte ranges for the preceding hardware definition.
+    if (size < 48) {
+        return "Truncated ACPI IVRS header";
+    }
+
+    int hardware = 0;
+    for (uint32_t offset = 48; offset < size;) {
+        const uint8_t* entry = table + offset;
+        uint32_t remaining = size - offset;
+
+        if (remaining < 4) {
+            return "Truncated ACPI IVRS block";
+        }
+
+        uint16_t length = read16(entry + 2);
+        if (length < 4 || length > remaining) {
+            return "Invalid ACPI IVRS block length";
+        }
+
+        offset += length;
+        uint8_t type = entry[0];
+        if (type == 0x10 || type == 0x11 || type == 0x40) {
+            if (length < (type == 0x10 ? 24 : 40)) {
+                return "Truncated ACPI IVHD block";
+            }
+            hardware = 1;
+            continue;
+        }
+
+        if (type < 0x20 || type > 0x22) {
+            return "Unknown ACPI IVRS block";
+        }
+        if (!hardware || length != 32 || (type == 0x22 && read16(entry + 4) > read16(entry + 6))) {
+            return "Invalid ACPI IVMD block";
+        }
+
+        enum { UNITY = 1, READ = 2, WRITE = 4, EXCLUSION = 8 };
+        uint8_t flags = entry[1];
+        uint64_t first = read64(entry + 16);
+        uint64_t bytes = read64(entry + 24);
+        if ((flags & ~(UNITY | READ | WRITE | EXCLUSION)) || flags == UNITY ||
+            !bytes || bytes - 1 > UINT64_MAX - first) {
+            return "Invalid ACPI IVMD memory definition";
+        }
+
+        // A deny-only record restricts device mappings without claiming
+        // CPU storage. Exclusion ranges ignore the other permission bits.
+        if (!flags) {
+            continue;
+        }
+
+        // Protect every touched page regardless of requester or segment.
+        // All consumers must be able to form the exclusive upper bound.
+        uint64_t last = (first + (bytes - 1)) | UINT64_C(4095);
+        if (last == UINT64_MAX) {
+            return "Invalid ACPI IVMD memory range";
+        }
+
+        error = check(context, first & ~UINT64_C(4095), last);
+        if (error) {
+            return error;
+        }
+    }
+
+    return hardware ? NULL : "ACPI IVRS has no hardware definition";
+}
+
 int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiConfig* result)
 {
     if (index >= mcfg->count) { return 0; }
@@ -545,6 +693,23 @@ int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiCon
         .start_bus = entry[10], .end_bus = entry[11]
     };
     return 1;
+}
+
+static const char* checkConfigReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcAcpiMcfg* mcfg = context;
+    struct PcAcpiConfig config;
+
+    for (uint32_t i = 0; pcAcpiConfig(mcfg, i, &config); ++i) {
+        uint64_t start = config.address + ((uint64_t)config.start_bus << 20);
+        uint64_t end = config.address + (((uint64_t)config.end_bus + 1) << 20);
+
+        if (start <= last && first < end) {
+            return "PCI ECAM overlaps DMA reserved memory";
+        }
+    }
+
+    return NULL;
 }
 
 const char* pcReadAcpiMcfg(const struct PcAcpi* acpi, struct PcAcpiMcfg* result)
@@ -581,6 +746,12 @@ const char* pcReadAcpiMcfg(const struct PcAcpi* acpi, struct PcAcpiMcfg* result)
             }
         }
     }
+    // pcInitPci uses the physical windows before PCI resource planning.
+    error = pcVisitAcpiDmaReservations(acpi, checkConfigReservation, &mcfg);
+    if (error) {
+        return error;
+    }
+
     *result = mcfg;
     return NULL;
 }

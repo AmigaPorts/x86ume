@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "emu68/pc/boot_info.h"
+#include "emu68/pc/acpi.h"
 
 #include "devicetree.h"
 #include "support.h"
@@ -491,21 +492,87 @@ static int rangeBoundary(uint64_t position, uint64_t start, uint64_t end, uint64
     return start <= position && position < end;
 }
 
-static int memoryBoundary(const struct PcBootInfo* info, const struct BootTree* tree,
+// pcReadBootInfo validated the complete variable-length map. Require explicit
+// coverage by the requested type, including every overlapping descriptor.
+static int firmwareBoundary(const struct PcBootInfo* info, uint32_t required,
     uint64_t position, uint64_t* next)
 {
     const uint8_t* map = physicalData(info, info->memory_map, info->memory_map_size);
-    int available = 0, reserved = 0;
+    int covered = 0, conflict = 0;
+
     for (uint32_t offset = 0; offset < info->memory_map_size;) {
         uint64_t base = read64(map + offset + 4);
         uint64_t end = base + read64(map + offset + 12);
         uint32_t type = read32(map + offset + 20);
         if (rangeBoundary(position, base, end, next)) {
-            available |= type == 1;
-            reserved |= type != 1;
+            covered |= type == required;
+            conflict |= type != required;
         }
         offset += read32(map + offset) + 4;
     }
+    return covered && !conflict;
+}
+
+struct BootReservation {
+    const struct PcBootInfo* info;
+    uint64_t kernel_start, kernel_end;
+};
+
+static const char* checkBootReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct BootReservation* boot = context;
+    const struct PcBootInfo* info = boot->info;
+
+    // The bootstrap heap and loader modules have fixed locations independent
+    // of the RAM sweep. The device tree and secondary pages use type 1 only.
+    if (boot->kernel_start <= last && first < boot->kernel_end) {
+        return "Initial kernel reservation overlaps DMA reserved memory";
+    }
+
+    const uint8_t* modules = physicalData(info, info->modules, (uint64_t)info->module_count * 16);
+    for (uint32_t i = 0; i < info->module_count; ++i) {
+        const uint8_t* entry = modules + (uint64_t)i * 16;
+
+        if (read32(entry) <= last && first < read32(entry + 4)) {
+            return "Boot module overlaps DMA reserved memory";
+        }
+    }
+
+    // The ACPI visitor validates the inclusive limit and excludes UINT64_MAX.
+    while (first <= last) {
+        uint64_t next = last + 1;
+
+        if (!firmwareBoundary(info, 2, first, &next)) {
+            return "DMA memory is not reserved by firmware";
+        }
+        first = next;
+    }
+
+    return NULL;
+}
+
+const char* pcCheckBootDmaReservations(const struct PcBootInfo* info, uint64_t kernel_start, uint64_t kernel_size)
+{
+    if (!kernel_size || kernel_size > UINT64_MAX - kernel_start) {
+        return "Invalid initial kernel reservation";
+    }
+
+    struct PcAcpi acpi;
+    const char* error = pcReadAcpi(info->physical_window, info->window_size, 0, &acpi);
+    if (error) {
+        return error;
+    }
+
+    const struct BootReservation boot = {info, kernel_start, kernel_start + kernel_size};
+    return pcVisitAcpiDmaReservations(&acpi, checkBootReservation, &boot);
+}
+
+static int memoryBoundary(const struct PcBootInfo* info, const struct BootTree* tree,
+    uint64_t position, uint64_t* next)
+{
+    int available = firmwareBoundary(info, 1, position, next);
+    int reserved = 0;
+
     // A supplied tree can reserve platform data not listed separately by
     // firmware. Keep it out of RAM before the original allocator runs.
     for (uint32_t offset = 0; offset < tree->reservations_size; offset += 16) {

@@ -1,12 +1,17 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 #include "emu68/pc/display.h"
+#include "emu68/pc/acpi.h"
 #include "emu68/pc/pci.h"
+#include "emu68/pc/pci_bars.h"
+#include "emu68/x86_64/mmu.h"
 
 #include "mmu.h"
 #include "support.h"
 
 // QEMU Standard VGA PCI/MMIO protocol and Bochs display interface. These
 // register accesses are written for this port; no BIOS/driver code is reused.
+#define STANDARD_VGA_ID UINT32_C(0x11111234)
+
 static uintptr_t display_registers;
 static uintptr_t display_buffer;
 static uint32_t display_memory;
@@ -28,31 +33,31 @@ static uint32_t readConfig(uint32_t device, unsigned offset)
     return value;
 }
 
-static void writeConfig(uint32_t device, unsigned offset, uint32_t value)
+static int readVga(void* context, uint32_t offset, unsigned width, uint32_t* value)
 {
-    pcPciWriteConfig(device, offset, 4, value);
+    return pcPciReadConfig(*(const uint32_t*)context, offset, width, value);
 }
 
-static void writeCommand(uint32_t device, uint16_t value)
+static int writeVga(void* context, uint32_t offset, unsigned width, uint32_t value)
 {
-    // A word transaction leaves the adjacent write-one-to-clear status intact.
-    pcPciWriteConfig(device, 4, 2, value);
+    return pcPciWriteConfig(*(const uint32_t*)context, offset, width, value);
 }
 
-static int readBar(uint32_t device, unsigned offset, uint32_t* base, uint32_t* size)
+static int setMemoryDecode(uint32_t device, const struct PcDisplayMemory* bars,
+    uint16_t expected, uint16_t command)
 {
-    uint32_t original = readConfig(device, offset);
-    // This device's framebuffer and MMIO BARs are 32-bit memory resources.
-    if ((original & 7) || !(original & 0xfffffff0)) {
+    uint32_t current;
+
+    if ((readConfig(device, 16) & ~UINT32_C(8)) != bars->framebuffer ||
+        (readConfig(device, 24) & ~UINT32_C(8)) != bars->registers ||
+        readConfig(device, 0) != STANDARD_VGA_ID ||
+        !pcPciReadConfig(device, 4, 2, &current) || current != expected) {
         return 0;
     }
-    writeConfig(device, offset, UINT32_MAX);
-    uint32_t mask = readConfig(device, offset) & 0xfffffff0;
-    writeConfig(device, offset, original);
-    *base = original & 0xfffffff0;
-    *size = ~mask + 1;
-    return *size >= 4096 && !(*size & (*size - 1)) && !(*base & (*size - 1)) &&
-        (uint64_t)*base + *size <= UINT64_C(0x100000000);
+
+    // Word transactions leave the adjacent write-one-to-clear status intact.
+    return current == command || (pcPciWriteConfig(device, 4, 2, command) &&
+        pcPciReadConfig(device, 4, 2, &current) && current == command);
 }
 
 static uint16_t readDisplay(unsigned index)
@@ -98,6 +103,32 @@ int pcGetDisplayInfo(struct PcDisplayInfo* info)
     return 1;
 }
 
+// Display mappings precede the general PCI memory layout. Reservations cover whole
+// pages, so checking the byte extents also protects the rounded mappings.
+static const char* checkDisplayReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcDisplayMemory* memory = context;
+
+    if ((memory->framebuffer <= last && first < memory->framebuffer + memory->framebuffer_size) ||
+        (memory->register_size && memory->registers <= last && first < memory->registers + memory->register_size)) {
+        return "Display overlaps DMA reserved memory";
+    }
+
+    return NULL;
+}
+
+static const char* checkDisplayMemory(struct PcDisplayMemory memory)
+{
+    struct PcAcpi acpi;
+    const char* error = pcReadAcpi(X86_PHYS_VIRT_OFFSET, UINT64_C(0x100000000), 0, &acpi);
+
+    if (error) {
+        return error;
+    }
+
+    return pcVisitAcpiDmaReservations(&acpi, checkDisplayReservation, &memory);
+}
+
 const char* pcInitDisplay(void)
 {
     uintptr_t flags;
@@ -114,6 +145,11 @@ const char* pcInitDisplay(void)
         uint64_t base = boot_display.address & ~UINT64_C(4095);
         uint64_t size = (uint64_t)boot_display.pitch * boot_display.dimensions.height;
         uint64_t mapped_size = (boot_display.address - base + size + 4095) & ~UINT64_C(4095);
+        pci_error = checkDisplayMemory((struct PcDisplayMemory){boot_display.address, size, 0, 0});
+        if (pci_error) {
+            return pci_error;
+        }
+
         mmu_map(base, base, mapped_size,
             MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_WRITETHROUGH, 0);
         display_buffer = boot_display.address;
@@ -129,7 +165,7 @@ const char* pcInitDisplay(void)
         }
         unsigned functions = readConfig(slot, 12) & 0x800000 ? 8 : 1;
         for (unsigned function = 0; function < functions; ++function) {
-            if (readConfig(slot + function, 0) == 0x11111234 &&
+            if (readConfig(slot + function, 0) == STANDARD_VGA_ID &&
                 (readConfig(slot + function, 8) >> 8) == 0x030000) {
                 device = slot + function;
                 break;
@@ -142,30 +178,39 @@ const char* pcInitDisplay(void)
     if (device == UINT32_MAX) {
         return "QEMU Standard VGA device is missing";
     }
-    uint16_t command = readConfig(device, 4);
-    writeCommand(device, command & ~2u);
-    uint32_t framebuffer, memory, registers, register_size;
-    int valid = readBar(device, 16, &framebuffer, &memory) &&
-        readBar(device, 24, &registers, &register_size);
-    writeCommand(device, command);
-    if (!valid) {
-        return "Display requires firmware-assigned 32-bit memory BARs";
+
+    struct PcDisplayMemory bars;
+    uint16_t command;
+    const struct PcPciBarAccess access = {.context = &device, .read = readVga, .write = writeVga};
+    pci_error = pcReadVgaBars(&access, STANDARD_VGA_ID, &command, &bars);
+    if (pci_error) {
+        return pci_error;
     }
-    if ((uint64_t)framebuffer < (uint64_t)registers + register_size &&
-        (uint64_t)registers < (uint64_t)framebuffer + memory) {
-        return "Display PCI resources overlap";
+    pci_error = checkDisplayMemory(bars);
+    if (pci_error) {
+        return pci_error;
     }
+
+    uint32_t framebuffer = bars.framebuffer, memory = bars.framebuffer_size;
+    uint32_t registers = bars.registers, register_size = bars.register_size;
     mmu_map(registers, registers, register_size, MMU_ACCESS | MMU_ATTR_DEVICE, 0);
-    writeCommand(device, command | 2);
+    if (!setMemoryDecode(device, &bars, command, command | 2)) {
+        return "Cannot enable VGA memory decoding";
+    }
+
     uint16_t id = rd16le((uintptr_t)registers + 0x500);
     struct PcDisplayTiming timing;
     if (id < 0xb0c2 || id > 0xb0c5 || !preferredTiming(registers, &timing)) {
-        writeCommand(device, command);
+        if (!setMemoryDecode(device, &bars, command | 2, command)) {
+            return "Cannot restore VGA memory decoding";
+        }
         return "Display requires a supported Bochs interface and preferred EDID timing";
     }
     struct Size size = {timing.width, timing.height};
     if ((uint64_t)size.width * size.height * 2 > memory) {
-        writeCommand(device, command);
+        if (!setMemoryDecode(device, &bars, command | 2, command)) {
+            return "Cannot restore VGA memory decoding";
+        }
         return "Display memory cannot hold the preferred 16-bit mode";
     }
     mmu_map(framebuffer, framebuffer, memory,

@@ -109,6 +109,11 @@ static __attribute__((used, noreturn)) void bootNative(uint32_t magic, uint32_t 
     if (error) { startupFailure(error); }
     pcSetBootDisplay(&info.framebuffer);
     uintptr_t kernel_start = mmu_virt2phys((uintptr_t)_boot) & ~UINT64_C(0x1fffff);
+    error = pcCheckBootDmaReservations(&info, kernel_start, KERNEL_SYS_PAGES << 21);
+    if (error) {
+        startupFailure(error);
+    }
+
     error = pcFindSecondaryMemory(&info, kernel_start, KERNEL_SYS_PAGES << 21, &secondary_memory);
     if (error) { startupFailure(error); }
     void* tree;

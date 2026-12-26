@@ -49,6 +49,41 @@ static int overlap(uint64_t first, uint64_t size, uint64_t second, uint64_t leng
     return first < second + length && second < first + size;
 }
 
+const char* pcCheckPciDmaReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcPciMemoryLayout* layout = context;
+    uint64_t size = last - first + 1;
+
+    // Both firmware and the PCI planner can use type 2 ranges. Compare the
+    // physical pages actually selected, including relocated and assigned BARs.
+    for (uint32_t i = 0; i < layout->mapping_count; ++i) {
+        const struct PcPciMemoryMapping* mapping = &layout->mappings[i];
+
+        if (overlap(first, size, mapping->physical, mapping->size)) {
+            return "PCI MMIO overlaps DMA reserved memory";
+        }
+    }
+
+    // Unlike ordinary MMIO, reserved DMA buffers require explicit coverage
+    // in the firmware map. A hole cannot establish that the pages are reserved.
+    while (size) {
+        struct PcFirmwareMemoryRange range;
+        const char* error = pcReadFirmwareMemory(first, size, &range);
+
+        if (error) {
+            return error;
+        }
+        if (!range.described || range.type != 2) {
+            return "DMA memory is not reserved by firmware";
+        }
+
+        first += range.size;
+        size -= range.size;
+    }
+
+    return NULL;
+}
+
 // Classify a whole exposed page span, not merely the bytes in a descriptor.
 static const char* checkPhysical(uint64_t address, uint64_t size)
 {
@@ -397,15 +432,15 @@ static const char* reserveOccupied(const struct PciLayout* layout, const struct 
     return NULL;
 }
 
-const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
-    struct PcPciMemoryLayout* result)
+const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs)
 {
-    if (!roots || !result || (roots->count && (!roots->entries || !configs)) || result->ranges ||
-        result->host_count || result->mappings || result->mapping_count ||
-        roots->count > UINT32_MAX / sizeof(struct PcPciRanges)) { return "Invalid PCI memory layout request"; }
-    struct PciLayout layout = {.configs = configs, .host_count = roots->count};
-    layout.tail = &layout.first;
+    if (!roots || (roots->count && (!roots->entries || !configs)) ||
+        roots->count > UINT32_MAX / sizeof(struct PcPciRanges)) {
+        return "Invalid PCI memory layout request";
+    }
+
     const char* error = NULL;
+
     for (uint32_t i = 0; i < roots->count; ++i) {
         const struct PcPciRoot* root = &roots->entries[i];
         const struct PcAcpiConfig* config = &root->config;
@@ -466,6 +501,25 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
             }
         }
     }
+
+    return NULL;
+}
+
+const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
+    struct PcPciMemoryLayout* result)
+{
+    if (!result || result->ranges || result->host_count || result->mappings || result->mapping_count) {
+        return "Invalid PCI memory layout request";
+    }
+
+    const char* error = pcCheckPciMemoryWindows(roots, configs);
+    if (error) {
+        return error;
+    }
+
+    struct PciLayout layout = {.configs = configs, .host_count = roots->count};
+    layout.tail = &layout.first;
+
     for (uint32_t i = 0; i < roots->count; ++i) {
         error = checkAssigned(&roots->entries[i]);
         if (error) { return error; }

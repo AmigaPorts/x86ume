@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 struct PcPciConfigMapping;
+struct PcDisplayMemory;
 
 struct PcPciBarAccess {
     void* context;
@@ -15,12 +16,33 @@ struct PcPciBarAccess {
     // Optional native layout selection: positive probes, zero preserves the
     // existing mapping, negative rejects an invalid firmware assignment.
     int (*select)(void* context, uint64_t address, uint32_t flags);
+    // Optional notification before examining any BARs on this function.
+    void (*function)(void* context, uint32_t slot, uint32_t header);
 };
 
+// Check the selected functions without sizing writes or publishing spans.
+// Run across all roots before the first sizing pass. The actual probe must
+// still recheck the device because firmware can change the configuration.
+const char* pcCheckPciMemoryBars(const struct PcAcpiConfig* config, const struct PcPciBarAccess* access);
+
+// The early Standard VGA fallback supplies access relative to one function.
+// Check both 32-bit assignments before probing BAR0 and BAR2. Preserve I/O
+// decoding and return the original command and sizes only after restoration.
+const char* pcReadVgaBars(const struct PcPciBarAccess* access, uint32_t identity,
+    uint16_t* command, struct PcDisplayMemory* memory);
+
 // Size assigned memory BARs without changing their assignments. The caller
-// owns the entire host during this bootstrap operation. Decoding is excluded
-// while sizing; bus mastering is preserved. Restore and verify configuration
-// before visiting any resource. A failed restoration is fatal to bootstrap.
+// owns the entire host during this bootstrap operation. Use stable PCIe
+// Resizable BAR sizes where available. Bus masters require read-only sizes
+// for every selected BAR. Disable only memory decoding for sizing writes.
+// Preserve I/O decoding and forwarding. Check PCIe Transactions Pending before
+// disabling decoding and before sizing writes. Check PMCSR PowerState
+// across the probe and command restoration. Leave bridge forwarding
+// intact if a downstream function can master the bus or reports outstanding
+// requests. Verify bus numbers and forwarding windows before restoring
+// bridge decode. These checks cannot establish exclusive ownership.
+// Restore and verify configuration before visiting any resource.
+// A failed restoration is fatal to bootstrap.
 // Config offsets are relative to the root's first bus, as in its ECAM mapping.
 const char* pcVisitPciMemoryBars(const struct PcAcpiConfig* config,
     const struct PcPciBarAccess* access,

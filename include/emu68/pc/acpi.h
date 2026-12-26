@@ -100,6 +100,13 @@ struct PcAcpiConfig {
 const char* pcReadAcpiMcfg(const struct PcAcpi* acpi, struct PcAcpiMcfg* result);
 int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiConfig* result);
 
+// Check DMAR reserved regions and pages covered by IVRS device access
+// or exclusion ranges, independent of the requesting device.
+// Bounds are inclusive physical addresses. Checks must have no side effects
+// since a later record may still invalidate the table. Both tables are optional.
+const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi,
+    const char* (*check)(const void* context, uint64_t first, uint64_t last), const void* context);
+
 // No allocation or hardware writes. The caller maps firmware memory and keeps
 // it intact while these views are in use. All reads are bounded by that window.
 // A zero RSDP address requests the IA-PC EBDA/BIOS search. A nonzero address is
