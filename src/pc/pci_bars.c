@@ -366,9 +366,8 @@ static const char* coverWindow(void* context, uint64_t address)
             continue;
         }
 
-        if (producer || (range->flags & UINT32_C(0x40000000)) ||
-            address < range->pci_address || address + bound > range->pci_address + range->size) {
-            return "PCI bus master window requires a single non-prefetchable aperture";
+        if (producer || address < range->pci_address || address + bound > range->pci_address + range->size) {
+            return "PCI bus master window requires a single firmware aperture";
         }
         producer = range;
     }
@@ -382,10 +381,13 @@ static const char* coverWindow(void* context, uint64_t address)
         return "Invalid PCI bus master window placement";
     }
 
+    // The host may allow prefetching, but the register BAR does not.
+    // Keep the entire bound non-prefetchable since the BAR end is unknown.
+    uint32_t flags = producer->flags & ~UINT32_C(0x40000000);
     if (collection->needs_sizing) {
-        return checkKnownSpan(context, address, bound, producer->flags);
+        return checkKnownSpan(context, address, bound, flags);
     }
-    return collectSpan(collection, address, bound, producer->flags);
+    return collectSpan(collection, address, bound, flags);
 }
 
 static int checkSpan(void* context, uint64_t address, uint32_t flags)
