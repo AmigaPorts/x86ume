@@ -588,27 +588,75 @@ const char* pcReadAcpiHpet(const struct PcAcpi* acpi, struct PcAcpiHpet* result)
     return "ACPI HPET is missing";
 }
 
-static const char* checkRegisterRange(uint64_t base, uint64_t bytes, PcDmaRangeCheck check,
-    const void* context)
+static int isIvhd(uint8_t type)
 {
+    return type == 0x10 || type == 0x11 || type == 0x40;
+}
+
+static uint64_t registerBytes(const uint8_t* unit)
+{
+    if (!unit[0]) {
+        // DRHD Size is the log2 page count. Older tables have zero
+        // in the reserved byte and describe one 4 KiB register page.
+        return UINT64_C(4096) << (unit[5] & 15);
+    }
+
+    // AMD 48882, IOMMU Base Address Low and IVHD feature reporting.
+    // Type 10h reports PNBanks and PNCounters. Later formats give
+    // PCSup directly in the Extended Feature Register image.
+    uint32_t counters = unit[0] == 0x10 ? (read32(unit + 20) >> 13) & 0x3ff :
+        read32(unit + 24) & (1u << 9);
+    return counters ? 512 * 1024 : 16 * 1024;
+}
+
+// Only walk the already validated prefix. IVRS can describe one IOMMU
+// in multiple formats. Match its segment, DeviceID and capability offset
+// and retain every reported extent for checks against other units.
+static int overlapsRegisters(const uint8_t* table, const uint8_t* end, const uint8_t* unit,
+    uint64_t base, uint64_t bytes)
+{
+    int intel = matches(table, "DMAR", 4);
+
+    for (const uint8_t* other = table + 48; other < end; other += read16(other + 2)) {
+        if (intel ? read16(other) != 0 : !isIvhd(other[0])) {
+            continue;
+        }
+
+        uint64_t start = read64(other + 8);
+        if (start >= base + bytes || base >= start + registerBytes(other)) {
+            continue;
+        }
+
+        if (intel || start != base || read32(unit + 4) != read32(other + 4) ||
+            read16(unit + 16) != read16(other + 16)) {
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
+    const uint8_t* dmar, uint32_t dmar_size, PcDmaRangeCheck check, const void* context)
+{
+    uint64_t base = read64(unit + 8);
+    uint64_t bytes = registerBytes(unit);
+
     if (!base || (base & (bytes - 1)) || base > UINT64_MAX - bytes) {
         return "Invalid ACPI IOMMU register range";
+    }
+
+    if (overlapsRegisters(table, unit, unit, base, bytes) ||
+        (dmar && overlapsRegisters(dmar, dmar + dmar_size, unit, base, bytes))) {
+        return "Overlapping ACPI IOMMU register windows";
     }
 
     return check(context, base, base + bytes - 1);
 }
 
-static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+static const char* visitDmarReservations(const uint8_t* table, uint32_t size, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context)
 {
-    const uint8_t* table;
-    uint32_t size;
-    const char* error = pcFindAcpiTable(acpi, "DMAR", &table, &size);
-
-    if (error || !table) {
-        return error;
-    }
-
     // Intel VT-d, sections 8.1, 8.3 and 8.4.
     if (size < 48) {
         return "Truncated ACPI DMAR header";
@@ -634,10 +682,7 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCh
                 return "Truncated ACPI DMAR hardware unit";
             }
 
-            // DRHD Size is the log2 page count. Older tables have zero
-            // in the reserved byte and describe one 4 KiB register page.
-            uint64_t bytes = UINT64_C(4096) << (entry[5] & 15);
-            error = checkRegisterRange(read64(entry + 8), bytes, registers, context);
+            const char* error = checkRegisterRange(table, entry, NULL, 0, registers, context);
             if (error) {
                 return error;
             }
@@ -670,7 +715,7 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCh
         }
 
         if (memory) {
-            error = memory(context, first, last);
+            const char* error = memory(context, first, last);
             if (error) {
                 return error;
             }
@@ -683,7 +728,14 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCh
 const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context)
 {
-    const char* error = visitDmarReservations(acpi, memory, registers, context);
+    const uint8_t* dmar;
+    uint32_t dmar_size;
+    const char* error = pcFindAcpiTable(acpi, "DMAR", &dmar, &dmar_size);
+
+    if (!error && dmar) {
+        error = visitDmarReservations(dmar, dmar_size, memory, registers, context);
+    }
+
     if (error) {
         return error;
     }
@@ -717,18 +769,12 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
 
         offset += length;
         uint8_t type = entry[0];
-        if (type == 0x10 || type == 0x11 || type == 0x40) {
+        if (isIvhd(type)) {
             if (length < (type == 0x10 ? 24 : 40)) {
                 return "Truncated ACPI IVHD block";
             }
 
-            // AMD 48882, IOMMU Base Address Low and IVHD feature reporting.
-            // Type 10h reports PNBanks and PNCounters. Later formats give
-            // PCSup directly in the Extended Feature Register image.
-            uint32_t counters = type == 0x10 ? (read32(entry + 20) >> 13) & 0x3ff :
-                read32(entry + 24) & (1u << 9);
-            uint64_t bytes = counters ? 512 * 1024 : 16 * 1024;
-            error = checkRegisterRange(read64(entry + 8), bytes, registers, context);
+            error = checkRegisterRange(table, entry, dmar, dmar_size, registers, context);
             if (error) {
                 return error;
             }
