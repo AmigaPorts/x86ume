@@ -422,7 +422,7 @@ static void map(struct ExpansionBoard *board)
     uint32_t total_length = 0;
     void *rom_modules = 0;
     void *virt_base = (void*)((uintptr_t)board->map_base + 0x1000);
-    
+
     rom_error = NULL;
 #ifdef __x86_64__
     build_fdt(board->map_base, (uint64_t)board->map_base + 0x800000);
@@ -459,9 +459,10 @@ static void map(struct ExpansionBoard *board)
     total_length += (fdt_size + 255) & ~255u;
 
     total_length = (total_length + 4095) & ~4095;
+    const uint32_t module_length = total_length;
 
 #ifdef __x86_64__
-    // Keep the entire PC Resident scan aperture backed after a reset.
+    // Keep the entire PC board backed across resets, independent of the scan length.
     total_length = 0x7ff000;
 #endif
     if (saved_rom_modules && saved_rom_alloc_len >= total_length) {
@@ -481,6 +482,11 @@ static void map(struct ExpansionBoard *board)
 #else
     memset(allocation, 0, total_length);
 #endif
+
+    // The 68k scanner reads the page-rounded length at board offset 0x1000.
+    *(uint32_t*)rom_modules = BE32(module_length);
+    rom_modules = (void*)((uintptr_t)rom_modules + 4);
+    virt_base = (void*)((uintptr_t)virt_base + 4);
 
     for (int i=0; roms[i].rom_base; i++)
     {
