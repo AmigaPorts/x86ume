@@ -152,6 +152,29 @@ static const char* checkPhysical(uint64_t address, uint64_t size)
     return NULL;
 }
 
+static const char* checkBarReservation(const void* context, uint64_t first, uint64_t last)
+{
+    const struct PcPciMemoryMapping* bar = context;
+
+    if (overlap(first, last - first + 1, bar->physical, bar->size)) {
+        return "PCI MMIO overlaps DMA reserved memory";
+    }
+
+    return NULL;
+}
+
+const char* pcCheckPciBarMemory(const struct PcAcpi* acpi, uint64_t address, uint64_t size)
+{
+    const char* error = checkPhysical(address, size);
+    if (error) {
+        return error;
+    }
+
+    // Both RMRRs and IVMDs arrive as whole physical pages.
+    struct PcPciMemoryMapping bar = {.physical = address, .size = size};
+    return pcVisitAcpiDmaReservations(acpi, checkBarReservation, &bar);
+}
+
 static void clipReservation(uint64_t address, uint64_t base, uint64_t size, uint64_t* end, int* blocked)
 {
     if (address >= base && address - base < size) {

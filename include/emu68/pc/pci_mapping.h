@@ -44,6 +44,9 @@ struct PcPciMemoryLayout {
 // checked separately by the planner once their sizes are known.
 const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs);
 
+// Check the physical pages needed for an assigned BAR outside the spare window.
+const char* pcCheckPciBarMemory(const struct PcAcpi* acpi, uint64_t address, uint64_t size);
+
 // Plan the memory views of validated firmware roots, with one selected ECAM
 // placement per root. Keep usable low identity windows; relocate low Amiga-memory
 // conflicts and high windows into the original peripheral area. A relocated

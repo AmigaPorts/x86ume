@@ -55,9 +55,11 @@ const char* pcVisitPciMemoryBars(const struct PcAcpiConfig* config,
 
 // Collect the assigned spans used solely by the PC MMU layout. ECAM mappings
 // must already be installed UC, and guests/secondary CPUs must not be running.
+// Check high assignments against the boot memory map and DMA reservations
+// before sizing. The mandatory spare windows must already be validated.
 // No BAR assignment, driver ownership, device-tree inventory or guest service.
 const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs);
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi);
 
 #ifdef __cplusplus
 }

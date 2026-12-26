@@ -23,6 +23,7 @@ struct BridgeWindow {
 };
 
 struct AssignedCollection {
+    const struct PcAcpi* acpi;
     const struct PcPciRoot* root;
     int* needs_sizing;
     struct AssignedSpan* spans;
@@ -184,6 +185,14 @@ static int fitsPhysicalWindow(uint64_t base, uint64_t offset, uint64_t size)
         size <= X86_PHYS_WINDOW_SIZE - base - offset;
 }
 
+static uint64_t spareEnd(const struct PcPciRoot* root, const struct PcPciRange* range)
+{
+    uint64_t start = range->cpu_address > UINT64_C(0x100000000) ?
+        range->cpu_address : UINT64_C(0x100000000);
+
+    return (start & ~UINT64_C(4095)) + pcPciWindowSize(root->window_size);
+}
+
 // The alignment of a nonzero PCI base bounds its naturally aligned size.
 // Low BARs only exclude space from the relocation allocator. For high BARs
 // the complete device must fit in one guest translation.
@@ -230,10 +239,14 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
             return collection->error ? -1 : 0;
         }
 
-        uint64_t start = range->cpu_address > UINT64_C(0x100000000) ?
-            range->cpu_address : UINT64_C(0x100000000);
-        uint64_t spare = pcPciWindowSize(root->window_size) - (start & 4095);
-        if (range->size - (start - range->cpu_address) <= spare) {
+        uint64_t end = spareEnd(root, range);
+        if (physical >= end) {
+            // Even before sizing, the first page must be usable as MMIO.
+            collection->error = pcCheckPciBarMemory(collection->acpi, physical, 1);
+            return collection->error ? -1 : 1;
+        }
+
+        if (range->size <= end - range->cpu_address) {
             return 0;
         }
 
@@ -245,16 +258,16 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
             return 1;
         }
 
-        uint64_t offset = physical - start;
-        return offset >= spare || bound > spare - offset;
+        return bound > end - physical;
     }
     // Leave unrelated low firmware assignments under the existing policy.
     return address < UINT64_C(0x100000000) ? 0 : -1;
 }
 
-static const char* translateSpan(const struct PcPciRoot* root, uint64_t address, uint64_t size,
-    uint32_t flags, struct PcPciRange* result)
+static const char* translateSpan(const struct AssignedCollection* collection, uint64_t address,
+    uint64_t size, uint32_t flags, struct PcPciRange* result)
 {
+    const struct PcPciRoot* root = collection->root;
     const struct PcPciRange* selected = NULL;
     uint64_t physical = 0;
 
@@ -275,6 +288,13 @@ static const char* translateSpan(const struct PcPciRoot* root, uint64_t address,
     }
     if (!selected) { return "Assigned PCI BAR is outside firmware apertures"; }
 
+    if (physical > UINT32_MAX && physical + size > spareEnd(root, selected)) {
+        const char* error = pcCheckPciBarMemory(collection->acpi, physical, size);
+        if (error) {
+            return error;
+        }
+    }
+
     // Firmware can place register BARs in a prefetchable host aperture.
     // Report prefetch only when both the aperture and the BAR allow it.
     uint32_t attributes = selected->flags & (flags | ~UINT32_C(0x40000000));
@@ -287,14 +307,14 @@ static const char* checkKnownSpan(void* context, uint64_t address, uint64_t size
     const struct ConfigAccess* config = context;
     struct PcPciRange range;
 
-    return translateSpan(config->collection->root, address, size, flags, &range);
+    return translateSpan(config->collection, address, size, flags, &range);
 }
 
 static const char* collectSpan(void* context, uint64_t address, uint64_t size, uint32_t flags)
 {
     struct AssignedCollection* collection = context;
     struct PcPciRange range;
-    const char* error = translateSpan(collection->root, address, size, flags, &range);
+    const char* error = translateSpan(collection, address, size, flags, &range);
     if (error) {
         return error;
     }
@@ -344,12 +364,12 @@ static const char* scanRoot(struct AssignedCollection* collection, uintptr_t add
 }
 
 static const char* collectRoots(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs, int* needs_sizing);
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing);
 
 const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs)
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi)
 {
-    if (!roots || (roots->count && (!roots->entries || !configs))) { return "Invalid assigned PCI memory request"; }
+    if (!acpi || !roots || (roots->count && (!roots->entries || !configs))) { return "Invalid assigned PCI memory request"; }
     int relocate = 0;
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
@@ -378,22 +398,24 @@ const char* pcReadPciAssignedMemory(struct PcPciRoots* roots,
     // from this pass are the complete plan. Otherwise start again with
     // fresh assignments on every host before collecting exact spans.
     int needs_sizing = 0;
-    const char* error = collectRoots(roots, configs, &needs_sizing);
+    const char* error = collectRoots(roots, configs, acpi, &needs_sizing);
     if (error || !needs_sizing) {
         return error;
     }
 
-    return collectRoots(roots, configs, NULL);
+    return collectRoots(roots, configs, acpi, NULL);
 }
 
 static const char* collectRoots(struct PcPciRoots* roots,
-    const struct PcPciConfigMapping* configs, int* needs_sizing)
+    const struct PcPciConfigMapping* configs, const struct PcAcpi* acpi, int* needs_sizing)
 {
     const char* error = NULL;
 
     for (uint32_t i = 0; i < roots->count; ++i) {
         struct PcPciRoot* root = &roots->entries[i];
-        struct AssignedCollection collection = {.root = root, .needs_sizing = needs_sizing};
+        struct AssignedCollection collection = {
+            .acpi = acpi, .root = root, .needs_sizing = needs_sizing
+        };
         error = scanRoot(&collection, configs[i].address);
         if (collection.error) {
             error = collection.error;

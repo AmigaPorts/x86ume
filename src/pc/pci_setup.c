@@ -143,7 +143,7 @@ const char* pcSetupPci(void)
             error = pcVisitAcpiDmaReservations(&acpi, pcCheckPciSpareReservation, &roots);
         }
         if (!error) { error = pcMapPciConfig(configs, count); }
-        if (!error) { error = pcReadPciAssignedMemory(&roots, configs); }
+        if (!error) { error = pcReadPciAssignedMemory(&roots, configs, &acpi); }
         if (!error) { error = pcPlanPciMemory(&roots, configs, &memory); }
         if (!error && count) {
             hosts = tlsf_malloc(tlsf, count * sizeof(*hosts));
