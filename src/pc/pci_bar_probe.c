@@ -81,10 +81,16 @@ static int sameBridgeRouting(const struct BarSnapshot* saved, int retry)
         (readBridgeRouting(saved->access, saved->slot, &routing, retry) && routing == saved->bridge_routing);
 }
 
-static int sameAssignments(const struct BarSnapshot* saved, uint32_t command)
+// Between the two writes to a 64-bit BAR, the low dword must still
+// return the first mask. Every other assignment must remain unchanged.
+static int checkAssignments(const struct BarSnapshot* saved, uint32_t command,
+    unsigned mask_offset, uint32_t mask)
 {
     for (unsigned i = 0; i < saved->count; ++i) {
-        if (!matches(saved->access, saved->slot, 0x10 + 4 * i, 4, saved->bars[i])) {
+        unsigned offset = 0x10 + 4 * i;
+        uint32_t expected = offset == mask_offset ? mask : saved->bars[i];
+
+        if (!matches(saved->access, saved->slot, offset, 4, expected)) {
             return 0;
         }
     }
@@ -97,9 +103,12 @@ static int sameAssignments(const struct BarSnapshot* saved, uint32_t command)
         }
     }
 
-    return sameBridgeRouting(saved, 1) &&
-        matches(saved->access, saved->slot, saved->rom_offset, 4, saved->rom) &&
-        sameFunction(saved, command);
+    return matches(saved->access, saved->slot, saved->rom_offset, 4, saved->rom) && sameFunction(saved, command);
+}
+
+static int sameAssignments(const struct BarSnapshot* saved, uint32_t command)
+{
+    return sameBridgeRouting(saved, 1) && checkAssignments(saved, command, 0, 0);
 }
 
 static int restoreBar(const struct BarSnapshot* saved, unsigned offset, uint32_t value,
@@ -173,15 +182,14 @@ static int sameCapabilities(const struct BarSnapshot* saved, int restoring);
 
 // Firmware can resize another BAR while decoding is off, including
 // between the two mask writes for a 64-bit BAR.
-static int canProbe(const struct BarSnapshot* saved, unsigned offset, uint32_t low, uint32_t high, int wide)
+static int canProbe(const struct BarSnapshot* saved, unsigned mask_offset, uint32_t mask)
 {
     const struct PcPciBarAccess* access = saved->access;
     uint32_t slot = saved->slot;
 
     return requestsIdle(access, slot, saved->registers.device_status) && samePower(saved) &&
         sameCapabilities(saved, 0) && !messageState(access, slot, &saved->registers) &&
-        sameBridgeRouting(saved, 0) && (!wide || matches(access, slot, offset + 4, 4, high)) &&
-        matches(access, slot, offset, 4, low) && sameFunction(saved, saved->disabled);
+        sameBridgeRouting(saved, 0) && checkAssignments(saved, saved->disabled, mask_offset, mask);
 }
 
 static int probe(const struct BarSnapshot* saved, unsigned offset,
@@ -192,11 +200,15 @@ static int probe(const struct BarSnapshot* saved, unsigned offset,
     uint32_t slot = saved->slot;
     uint32_t disabled = saved->disabled;
 
-    if (!sameAssignments(saved, disabled) || !canProbe(saved, offset, low, high, wide)) {
+    if (!sameAssignments(saved, disabled) || !canProbe(saved, 0, 0)) {
         return 0;
     }
 
-    int good = writeRegister(access, slot, offset, 4, probe_value);
+    // Keep the first response as the condition for restoring the low
+    // dword, even if the upper write or a later status check fails.
+    int have_low = writeRegister(access, slot, offset, 4, probe_value) &&
+        readRegister(access, slot, offset, 4, mask_low);
+    int good = have_low;
     int high_attempted = 0;
 
     if (good && wide) {
@@ -207,16 +219,15 @@ static int probe(const struct BarSnapshot* saved, unsigned offset,
         if (!readRegister(access, slot, offset + 4, 4, &observed) || !sameFunction(saved, disabled)) {
             good = 0;
         } else if (observed == high) {
-            high_attempted = canProbe(saved, offset + 4, high, 0, 0);
+            high_attempted = canProbe(saved, offset, *mask_low);
             good = high_attempted && writeRegister(access, slot, offset + 4, 4, UINT32_MAX);
         } else if (observed != UINT32_MAX) {
             good = 0;
         }
     }
 
-    int have_low = good && readRegister(access, slot, offset, 4, mask_low);
-    int have_high = have_low && wide && readRegister(access, slot, offset + 4, 4, mask_high);
-    good = have_low && (!wide || have_high);
+    int have_high = good && wide && readRegister(access, slot, offset + 4, 4, mask_high);
+    good = good && (!wide || have_high);
 
     // Recover only registers touched by this probe. Never rewrite a different
     // assignment just because it no longer agrees with the snapshot.
