@@ -104,6 +104,7 @@ int pcAcpiConfig(const struct PcAcpiMcfg* mcfg, uint32_t index, struct PcAcpiCon
 // MMIO may occupy a firmware map hole. Reserved RAM requires explicit coverage.
 // Bounds are inclusive physical addresses. Checks must have no side effects
 // since a later record may still invalidate the table. Both tables are optional.
+// A NULL memory callback visits only registers and still validates all records.
 typedef const char* (*PcDmaRangeCheck)(const void* context, uint64_t first, uint64_t last);
 const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context);

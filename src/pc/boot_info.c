@@ -515,6 +515,7 @@ static int firmwareBoundary(const struct PcBootInfo* info, uint32_t required,
 
 struct BootReservation {
     const struct PcBootInfo* info;
+    const struct PcAcpi* acpi;
     uint64_t kernel_start, kernel_end;
 };
 
@@ -552,9 +553,34 @@ static const char* checkBootRange(const struct BootReservation* boot, uint64_t f
     return NULL;
 }
 
+struct DmaReservation {
+    uint64_t first, last;
+};
+
+static const char* checkReservedRegisters(const void* context, uint64_t first, uint64_t last)
+{
+    const struct DmaReservation* memory = context;
+
+    if (first <= memory->last && memory->first <= last) {
+        return "IOMMU registers overlap DMA reserved memory";
+    }
+
+    return NULL;
+}
+
 static const char* checkBootReservation(const void* context, uint64_t first, uint64_t last)
 {
-    return checkBootRange(context, first, last, 0);
+    const struct BootReservation* boot = context;
+    const char* error = checkBootRange(boot, first, last, 0);
+
+    if (error) {
+        return error;
+    }
+
+    // Firmware type 2 can describe either RAM or MMIO. Check each reserved
+    // memory range against all register windows, regardless of record order.
+    const struct DmaReservation memory = {first, last};
+    return pcVisitAcpiDmaRanges(boot->acpi, NULL, checkReservedRegisters, &memory);
 }
 
 static const char* checkBootRegisters(const void* context, uint64_t first, uint64_t last)
@@ -574,7 +600,7 @@ const char* pcCheckBootDmaReservations(const struct PcBootInfo* info, uint64_t k
         return error;
     }
 
-    const struct BootReservation boot = {info, kernel_start, kernel_start + kernel_size};
+    const struct BootReservation boot = {info, &acpi, kernel_start, kernel_start + kernel_size};
     return pcVisitAcpiDmaRanges(&acpi, checkBootReservation, checkBootRegisters, &boot);
 }
 

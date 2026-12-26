@@ -669,9 +669,11 @@ static const char* visitDmarReservations(const struct PcAcpi* acpi, PcDmaRangeCh
             pos += entry[pos + 1];
         }
 
-        error = memory(context, first, last);
-        if (error) {
-            return error;
+        if (memory) {
+            error = memory(context, first, last);
+            if (error) {
+                return error;
+            }
         }
     }
 
@@ -764,9 +766,11 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
             return "Invalid ACPI IVMD memory range";
         }
 
-        error = memory(context, first & ~UINT64_C(4095), last);
-        if (error) {
-            return error;
+        if (memory) {
+            error = memory(context, first & ~UINT64_C(4095), last);
+            if (error) {
+                return error;
+            }
         }
     }
 
