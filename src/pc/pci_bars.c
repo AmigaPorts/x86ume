@@ -178,6 +178,12 @@ static uint64_t limitReservation(const struct BridgeWindow* windows, uint64_t ad
 
 static const char* collectSpan(void* context, uint64_t address, uint64_t size, uint32_t flags);
 
+static int fitsPhysicalWindow(uint64_t base, uint64_t offset, uint64_t size)
+{
+    return base < X86_PHYS_WINDOW_SIZE && offset < X86_PHYS_WINDOW_SIZE - base &&
+        size <= X86_PHYS_WINDOW_SIZE - base - offset;
+}
+
 // The alignment of a nonzero PCI base bounds its naturally aligned size.
 // Low BARs only exclude space from the relocation allocator. For high BARs
 // the complete device must fit in one guest translation.
@@ -191,11 +197,9 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
         if (((flags ^ range->flags) & UINT32_C(0x03000000)) ||
             address < range->pci_address || address - range->pci_address >= range->size) { continue; }
         // Firmware may describe more space than the native window covers.
-        // Reject an unreachable base before sizing any root. The planner
-        // still checks the full span once the BAR length is known.
+        // Check the base even when we have no size yet.
         uint64_t delta = address - range->pci_address;
-        if (range->cpu_address >= X86_PHYS_WINDOW_SIZE ||
-            delta >= X86_PHYS_WINDOW_SIZE - range->cpu_address) {
+        if (!fitsPhysicalWindow(range->cpu_address, delta, 1)) {
             collection->error = "PCI memory exceeds the native physical window";
             return -1;
         }
@@ -248,29 +252,57 @@ static int selectSpan(void* context, uint64_t address, uint32_t flags)
     return address < UINT64_C(0x100000000) ? 0 : -1;
 }
 
-static const char* collectSpan(void* context, uint64_t address, uint64_t size, uint32_t flags)
+static const char* translateSpan(const struct PcPciRoot* root, uint64_t address, uint64_t size,
+    uint32_t flags, struct PcPciRange* result)
 {
-    struct AssignedCollection* collection = context;
     const struct PcPciRange* selected = NULL;
     uint64_t physical = 0;
-    for (uint32_t i = 0; i < collection->root->ranges.count; ++i) {
-        const struct PcPciRange* range = &collection->root->ranges.entries[i];
+
+    for (uint32_t i = 0; i < root->ranges.count; ++i) {
+        const struct PcPciRange* range = &root->ranges.entries[i];
         if (((flags ^ range->flags) & UINT32_C(0x03000000)) ||
             address < range->pci_address || address - range->pci_address >= range->size ||
             size > range->size - (address - range->pci_address)) { continue; }
-        uint64_t candidate = range->cpu_address + address - range->pci_address;
+        uint64_t delta = address - range->pci_address;
+        if (!fitsPhysicalWindow(range->cpu_address, delta, size)) {
+            return "PCI memory exceeds the native physical window";
+        }
+
+        uint64_t candidate = range->cpu_address + delta;
         if (selected && physical != candidate) { return "Ambiguous assigned PCI BAR translation"; }
         selected = range;
         physical = candidate;
     }
     if (!selected) { return "Assigned PCI BAR is outside firmware apertures"; }
-    if (collection->count == UINT32_MAX / sizeof(struct PcPciRange)) { return "Too many assigned PCI BARs"; }
-    struct AssignedSpan* entry = tlsf_malloc(tlsf, sizeof(*entry));
-    if (!entry) { return "Cannot allocate assigned PCI BAR span"; }
+
     // Firmware can place register BARs in a prefetchable host aperture.
     // Report prefetch only when both the aperture and the BAR allow it.
     uint32_t attributes = selected->flags & (flags | ~UINT32_C(0x40000000));
-    entry->range = (struct PcPciRange){address, physical, size, attributes};
+    *result = (struct PcPciRange){address, physical, size, attributes};
+    return NULL;
+}
+
+static const char* checkKnownSpan(void* context, uint64_t address, uint64_t size, uint32_t flags)
+{
+    const struct ConfigAccess* config = context;
+    struct PcPciRange range;
+
+    return translateSpan(config->collection->root, address, size, flags, &range);
+}
+
+static const char* collectSpan(void* context, uint64_t address, uint64_t size, uint32_t flags)
+{
+    struct AssignedCollection* collection = context;
+    struct PcPciRange range;
+    const char* error = translateSpan(collection->root, address, size, flags, &range);
+    if (error) {
+        return error;
+    }
+
+    if (collection->count == UINT32_MAX / sizeof(struct PcPciRange)) { return "Too many assigned PCI BARs"; }
+    struct AssignedSpan* entry = tlsf_malloc(tlsf, sizeof(*entry));
+    if (!entry) { return "Cannot allocate assigned PCI BAR span"; }
+    entry->range = range;
     // Large BARs go first, before small register blocks can fragment guest space.
     struct AssignedSpan** position = &collection->spans;
     while (*position && (*position)->range.size >= size) { position = &(*position)->next; }
@@ -297,7 +329,10 @@ static const char* scanRoot(struct AssignedCollection* collection, uintptr_t add
     const struct PcAcpiConfig* host = &collection->root->config;
     struct ConfigAccess config = {address,
         ((uint32_t)host->end_bus - host->start_bus + 1) << 20, collection};
-    struct PcPciBarAccess access = {&config, readConfig, NULL, selectSpan, selectFunction};
+    struct PcPciBarAccess access = {
+        .context = &config, .read = readConfig, .select = selectSpan,
+        .function = selectFunction, .check = checkKnownSpan
+    };
 
     if (collection->needs_sizing) {
         access.select = checkSpan;

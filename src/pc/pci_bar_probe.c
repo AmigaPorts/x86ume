@@ -556,6 +556,12 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         if (!describeBar(saved[i], high, sizes[i], &spans[i])) {
             return "Invalid PCIe Resizable BAR size";
         }
+        if (access->check) {
+            error = access->check(access->context, spans[i].address, spans[i].size, spans[i].flags);
+            if (error) {
+                return error;
+            }
+        }
     }
 
     if (need_probe) {
