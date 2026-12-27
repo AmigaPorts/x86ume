@@ -612,7 +612,7 @@ static uint64_t registerBytes(const uint8_t* unit)
 // Only walk the already validated prefix. IVRS can describe one IOMMU
 // in multiple formats. Match its segment, DeviceID and capability offset
 // and retain every reported extent for checks against other units.
-static int overlapsRegisters(const uint8_t* table, const uint8_t* end, const uint8_t* unit,
+static const char* checkUnitConflicts(const uint8_t* table, const uint8_t* end, const uint8_t* unit,
     uint64_t base, uint64_t bytes)
 {
     int intel = matches(table, "DMAR", 4);
@@ -622,6 +622,12 @@ static int overlapsRegisters(const uint8_t* table, const uint8_t* end, const uin
             continue;
         }
 
+        // VT-d 8.3 requires INCLUDE_PCI_ALL to be the last DRHD for
+        // its segment. An IVHD can also be checked against this table.
+        if (unit[0] == 0 && (other[4] & 1) && read16(other + 6) == read16(unit + 6)) {
+            return "Invalid ACPI DMAR hardware unit order";
+        }
+
         uint64_t start = read64(other + 8);
         if (start >= base + bytes || base >= start + registerBytes(other)) {
             continue;
@@ -629,11 +635,11 @@ static int overlapsRegisters(const uint8_t* table, const uint8_t* end, const uin
 
         if (intel || start != base || read32(unit + 4) != read32(other + 4) ||
             read16(unit + 16) != read16(other + 16)) {
-            return 1;
+            return "Overlapping ACPI IOMMU register windows";
         }
     }
 
-    return 0;
+    return NULL;
 }
 
 static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
@@ -646,12 +652,12 @@ static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
         return "Invalid ACPI IOMMU register range";
     }
 
-    if (overlapsRegisters(table, unit, unit, base, bytes) ||
-        (dmar && overlapsRegisters(dmar, dmar + dmar_size, unit, base, bytes))) {
-        return "Overlapping ACPI IOMMU register windows";
+    const char* error = checkUnitConflicts(table, unit, unit, base, bytes);
+    if (!error && dmar) {
+        error = checkUnitConflicts(dmar, dmar + dmar_size, unit, base, bytes);
     }
 
-    return check(context, base, base + bytes - 1);
+    return error ? error : check(context, base, base + bytes - 1);
 }
 
 // VT-d 8.3.1. Each scope has a six-byte header and one or more
