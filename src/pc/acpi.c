@@ -654,6 +654,28 @@ static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
     return check(context, base, base + bytes - 1);
 }
 
+// VT-d 8.3.1. Each scope has a six-byte header and one or more
+// device/function pairs. Keep the whole range reserved regardless
+// of the requester IDs in the path.
+static int validDmarScopes(const uint8_t* scope, uint32_t remaining)
+{
+    while (remaining) {
+        if (remaining < 8) {
+            return 0;
+        }
+
+        uint8_t length = scope[1];
+        if (length < 8 || (length & 1) || length > remaining) {
+            return 0;
+        }
+
+        scope += length;
+        remaining -= length;
+    }
+
+    return 1;
+}
+
 static const char* visitDmarReservations(const uint8_t* table, uint32_t size, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context)
 {
@@ -682,6 +704,10 @@ static const char* visitDmarReservations(const uint8_t* table, uint32_t size, Pc
                 return "Truncated ACPI DMAR hardware unit";
             }
 
+            if (!validDmarScopes(entry + 16, length - 16)) {
+                return "Invalid ACPI DMAR hardware unit scope";
+            }
+
             const char* error = checkRegisterRange(table, entry, NULL, 0, registers, context);
             if (error) {
                 return error;
@@ -704,14 +730,8 @@ static const char* visitDmarReservations(const uint8_t* table, uint32_t size, Pc
             return "Invalid ACPI DMAR reserved memory range";
         }
 
-        // Check the scope boundaries without using requester identity to
-        // narrow the exclusion. No PCI window may alias these pages.
-        for (uint32_t pos = 24; pos < length;) {
-            if (length - pos < 8 || entry[pos + 1] < 8 || (entry[pos + 1] & 1) ||
-                entry[pos + 1] > length - pos) {
-                return "Invalid ACPI DMAR reserved memory scope";
-            }
-            pos += entry[pos + 1];
+        if (!validDmarScopes(entry + 24, length - 24)) {
+            return "Invalid ACPI DMAR reserved memory scope";
         }
 
         if (memory) {
