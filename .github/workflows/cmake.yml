@@ -124,7 +124,7 @@ jobs:
     - uses: actions/checkout@v7
       with:
         repository: AmigaPorts/x86ume-tools
-        ref: e5db99e3a9805ccbc030750c6411d5fc8676fd53
+        ref: 7240936ab73a14c77f92f44755d3426c4ff740ae
         path: tools
         persist-credentials: false
 
