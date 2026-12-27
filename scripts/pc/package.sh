@@ -17,10 +17,11 @@ cp external/libdeflate/COPYING "$notices/libdeflate"
 cp /usr/share/common-licenses/GPL-3 "$notices/GRUB-GPL-3"
 cp /usr/share/doc/grub-pc-bin/copyright "$notices/GRUB-copyright"
 cp -R "$out/usb/licenses/." "$notices/"
-for module in tools/{AROSBootstrap,battclock.resource,cia.resource,dracomouse.resource,draco.resource,Emu68rom,graphics.library,interrupt.library,pcie.library,powerpc.library,sata.device,timer.device}; do
+for module in tools/{AROSBootstrap,apic.intc,battclock.resource,cia.resource,dracomouse.resource,draco.resource,Emu68rom,graphics.library,interrupt.library,pcie.library,powerpc.library,sata.device,timer.device}; do
     mkdir -p "$notices/${module##*/}"
     cp "$module"/LICENSE* "$notices/${module##*/}/"
 done
+cp tools/interrupt.library/cmake/CMakeAmigaCommon/LICENSE "$notices/interrupt.library/CMakeAmigaCommon-MPL-2.0"
 cp tools/AROSBootstrap/README.md "$notices/AROSBootstrap/"
 
 # The standalone kernel embeds upstream's ROM. The AmigaOS kernel uses
@@ -39,6 +40,7 @@ fi
     echo "https://github.com/AmigaPorts/x86ume-tools/tree/$(git -C tools rev-parse HEAD)"
     git submodule status
     git -C tools submodule status | grep '^ '
+    git -C tools/interrupt.library submodule status
     git -C tools/rondoval/poseidon submodule status
     echo "https://github.com/rondoval/emu68-driver-stack/tree/$(git -C "$stack" rev-parse HEAD)"
     dpkg-query -W grub-pc-bin

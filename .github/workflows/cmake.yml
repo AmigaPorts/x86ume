@@ -124,7 +124,7 @@ jobs:
     - uses: actions/checkout@v7
       with:
         repository: AmigaPorts/x86ume-tools
-        ref: 661d3aac364504e61778503596398e3438038573
+        ref: 77917e33f6f3a8409fb796816f2d304ad68a10bd
         path: tools
         persist-credentials: false
 
@@ -133,9 +133,10 @@ jobs:
         echo "PC_BUILD=$RUNNER_TEMP/pc-build" >> "$GITHUB_ENV"
         echo "/tools/" >> "$(git rev-parse --git-path info/exclude)"
         git -C tools submodule update --init --jobs 4 -- \
-          devicetree.resource interrupt.library pcie.library draco.resource dracomouse.resource \
+          devicetree.resource interrupt.library apic.intc pcie.library draco.resource dracomouse.resource \
           cia.resource timer.device battclock.resource graphics.library sata.device powerpc.library \
           AROSBootstrap mailbox.resource rondoval/xhci rondoval/poseidon
+        git -C tools/interrupt.library submodule update --init cmake/CMakeAmigaCommon
         git -C tools/rondoval/poseidon submodule update --init
 
     - name: Install firmware and BIOS media tools

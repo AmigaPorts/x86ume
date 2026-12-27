@@ -8,7 +8,8 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(EMU68_BOARD_RESIDENTS ON CACHE BOOL "Publish the PC board Residents")
 set(tools "${CMAKE_CURRENT_SOURCE_DIR}/../../tools")
 
-set(modules devicetree.resource interrupt.library pcie.library draco.resource
+set(PC_INTERRUPT_SOURCE "${tools}/interrupt.library")
+set(modules devicetree.resource apic.intc pcie.library draco.resource
     dracomouse.resource cia.resource timer.device battclock.resource
     graphics.library vesa-graphics.card sata.device powerpc.library)
 foreach(module IN LISTS modules)
@@ -19,12 +20,13 @@ foreach(module IN LISTS modules)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${module}/${module}.h" DESTINATION include COMPONENT pc_headers)
 endforeach()
 
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/apic.intc/interrupt.library.h" DESTINATION include COMPONENT pc_headers)
 add_subdirectory("${tools}/Emu68rom" Emu68rom)
 add_subdirectory("${tools}/AROSBootstrap" AROSBootstrap)
 # The USB driver stack needs the mailbox SDK headers, even on PC.
 add_subdirectory("${tools}/mailbox.resource" mailbox.resource EXCLUDE_FROM_ALL)
 list(TRANSFORM modules APPEND "_header")
-add_custom_target(pc_modules DEPENDS ${modules} AROSBootstrap
+add_custom_target(pc_modules DEPENDS ${modules} interrupt.library_header AROSBootstrap
     bootstrap_modules_rom_header pc_emu68rom_header mailbox)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/AROSBootstrap/bootstrap_modules_rom.h"
     "${CMAKE_CURRENT_BINARY_DIR}/Emu68rom/pc_emu68rom.h" DESTINATION include COMPONENT pc_headers)

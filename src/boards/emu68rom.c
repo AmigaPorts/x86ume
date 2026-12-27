@@ -48,6 +48,7 @@ __attribute__((aligned(4096)))
 #elif defined(__x86_64__)
 #include "emu68/pc/rom.h"
 #include <interrupt.library.h>
+#include <apic.intc.h>
 #include <pcie.library.h>
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
 #include <draco.resource.h>
@@ -105,6 +106,7 @@ static struct {
     { cma_resource, sizeof(cma_resource), 0 },
 #elif defined(__x86_64__)
     { interrupt_library, sizeof(interrupt_library), 0 },
+    { apic_intc, sizeof(apic_intc), 0 },
     { pcie_library, sizeof(pcie_library), 0 },
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
     { draco_resource, sizeof(draco_resource), 0 },
