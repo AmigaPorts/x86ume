@@ -745,6 +745,37 @@ static const char* visitDmarReservations(const uint8_t* table, uint32_t size, Pc
     return NULL;
 }
 
+// AMD 48882, tables 103 and 110. Only mixed IVHDs can end with
+// ACPI HID entries. Each UID follows its own 22-byte header.
+static int validIvhdEntries(uint8_t type, const uint8_t* device, uint32_t remaining)
+{
+    while (remaining && device[0] < 0x80) {
+        unsigned length = device[0] < 0x40 ? 4 : 8;
+        if (length > remaining) {
+            return 0;
+        }
+
+        device += length;
+        remaining -= length;
+    }
+
+    while (remaining) {
+        if (type != 0x40 || device[0] != 0xf0 || remaining < 22) {
+            return 0;
+        }
+
+        unsigned length = 22 + device[21];
+        if (length > remaining) {
+            return 0;
+        }
+
+        device += length;
+        remaining -= length;
+    }
+
+    return 1;
+}
+
 const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context)
 {
@@ -790,8 +821,13 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
         offset += length;
         uint8_t type = entry[0];
         if (isIvhd(type)) {
-            if (length < (type == 0x10 ? 24 : 40)) {
+            unsigned fixed = type == 0x10 ? 24 : 40;
+            if (length < fixed) {
                 return "Truncated ACPI IVHD block";
+            }
+
+            if (!validIvhdEntries(type, entry + fixed, length - fixed)) {
+                return "Invalid ACPI IVHD device entry";
             }
 
             error = checkRegisterRange(table, entry, dmar, dmar_size, registers, context);
