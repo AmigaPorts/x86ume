@@ -28,3 +28,18 @@ add_custom_target(pc_modules DEPENDS ${modules} AROSBootstrap
     bootstrap_modules_rom_header pc_emu68rom_header mailbox)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/AROSBootstrap/bootstrap_modules_rom.h"
     "${CMAKE_CURRENT_BINARY_DIR}/Emu68rom/pc_emu68rom.h" DESTINATION include COMPONENT pc_headers)
+
+# Run the driver's register models as standalone 68k programs. Keep them
+# outside the extension ROM and the installed PC files.
+set(pci "${tools}/pcie.library")
+foreach(test IN ITEMS bridge_probe readonly_bars)
+    add_executable(${test} pci_test.c "${pci}/tests/${test}.c"
+        "${pci}/src/probe.c" "${pci}/src/capability.c" "${pci}/src/resource.c")
+    target_include_directories(${test} PRIVATE "${pci}/include" "${pci}/include/private")
+    target_compile_options(${test} PRIVATE -O2 -m68040 -ffreestanding -fno-builtin -Wall -Wextra -Werror)
+    target_link_options(${test} PRIVATE -m68040 -nostdlib -nostartfiles)
+    target_link_libraries(${test} PRIVATE gcc)
+    add_dependencies(pc_modules ${test})
+endforeach()
+target_sources(readonly_bars PRIVATE "${pci}/src/device.c" "${pci}/src/prepare.c"
+    "${pci}/src/msi.c" "${pci}/src/board.c" "${pci}/src/mapping.c" "${pci}/src/find.c")

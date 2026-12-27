@@ -152,8 +152,8 @@ jobs:
     - name: Build standalone and AmigaOS kernels
       run: bash scripts/pc/build.sh "$PC_BUILD"
 
-    - name: Boot SysInfo and test USB loading with DMAR, IVRS and a hot-plug bridge
-      run: python3 scripts/pc/smoke.py "$PC_BUILD/pc/x86ume-usb.img"
+    - name: Boot SysInfo, run 68k PCI tests and check USB loading with IOMMUs and bridges
+      run: python3 scripts/pc/smoke.py "$PC_BUILD/pc/x86ume-usb.img" --pci-tests "$PC_BUILD/modules"
 
     - name: Package PC files and corresponding sources
       run: bash scripts/pc/package.sh "$PC_BUILD"
