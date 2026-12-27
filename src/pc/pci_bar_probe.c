@@ -526,6 +526,12 @@ static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
         case 0xa1028086:
             expected_class = 0x010601;
             break;
+        case 0xa1218086:
+            expected_class = 0x058000;
+            break;
+        case 0xa1238086:
+            expected_class = 0x0c0500;
+            break;
         case 0xa12f8086:
             expected_class = 0x0c0330;
             break;
@@ -549,7 +555,21 @@ static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
         return 1;
     }
 
-    if (snapshot->identity != 0xa1028086) {
+    if (snapshot->identity == 0xa1218086) {
+        // PM_DATA_BAR is a 32-bit memory BAR with bits 13:4 fixed at zero.
+        if (!bars[0] || (bars[0] & 15) || bars[1] || bars[2] || bars[3] || bars[4] || bars[5]) {
+            return 1;
+        }
+
+        sizes[0] = 16384;
+    } else if (snapshot->identity == 0xa1238086) {
+        // SMBMBAR implements bits 63:8. SBA at 0x20 is a separate I/O BAR.
+        if ((bars[0] & 15) != 4 || bars[2] || bars[3] || (bars[4] & 0xffff001f) != 1 || bars[5]) {
+            return 1;
+        }
+
+        sizes[0] = 256;
+    } else if (snapshot->identity != 0xa1028086) {
         if ((bars[0] & 15) != 4 || bars[2] || bars[3] || bars[4] || bars[5]) {
             return 1;
         }
