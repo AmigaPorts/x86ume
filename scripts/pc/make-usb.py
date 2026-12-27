@@ -6,6 +6,25 @@ import struct
 from pathlib import Path
 
 
+def has_rdb(source, sectors):
+    # Match the 512-byte RDB header checks in sata.device's findRdb().
+    for _ in range(min(16, sectors)):
+        block = source.read(512)
+        if len(block) != 512 or block[:4] != b'RDSK':
+            continue
+
+        words = struct.unpack('>128I', block)
+        length = words[1]
+        if not 38 <= length <= len(words) or sum(words[:length]) & 0xffffffff:
+            continue
+
+        low, high = words[32:34]
+        if words[4] == 512 and low <= high < sectors:
+            return True
+
+    return False
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('disk', type=Path, help='raw, 512-byte-sector RDB disk image')
@@ -27,8 +46,9 @@ def main():
         if (mbr[510:] != b'\x55\xaa' or mbr[450] != 0x0c or any(mbr[462:510]) or
                 sum(struct.unpack_from('<II', mbr, 454)) != start):
             parser.error('Expected the original x86ume boot image with one FAT32 partition.')
-        if not any(source.read(512)[:4] == b'RDSK' for _ in range(16)):
-            parser.error('No RDB in the first 16 sectors. Use a whole Amiga hard disk image.')
+        if not has_rdb(source, count):
+            parser.error('No valid RDB in the first 16 sectors. Check the header checksum, '
+                         '512-byte sector size and reserved block range of the whole disk image.')
         source.seek(0)
         struct.pack_into('<B3sB3sII', mbr, 462, 0, b'\xfe\xff\xff', 0x76,
                          b'\xfe\xff\xff', start, count)

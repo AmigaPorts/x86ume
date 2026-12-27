@@ -165,9 +165,28 @@ jobs:
         if-no-files-found: error
         retention-days: 5
 
+  pc-usb:
+    needs: pc
+    strategy:
+      matrix:
+        os: [ubuntu-26.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        sparse-checkout: scripts/pc
+        persist-credentials: false
+
+    - uses: actions/download-artifact@v7
+      with:
+        name: emu68-archive-pc
+
+    - name: Test the packaged USB helper
+      run: ${{ runner.os == 'Windows' && 'py -3' || 'python3' }} scripts/pc/test-usb.py x86ume-pc.zip
+
   deploy:
     runs-on: ubuntu-24.04
-    needs: [build, pc]
+    needs: [build, pc-usb]
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
