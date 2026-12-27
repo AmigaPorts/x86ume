@@ -755,6 +755,19 @@ static int validIvhdEntries(uint8_t type, const uint8_t* device, uint32_t remain
             return 0;
         }
 
+        // AMD 48882, tables 105 and 107. Ordinary, alias and extended
+        // ranges end with an immediately following, inclusive type 4.
+        if (device[0] == 3 || device[0] == 0x43 || device[0] == 0x47) {
+            const uint8_t* end = device + length;
+            if (remaining - length < 4 || end[0] != 4 || read16(end + 1) < read16(device + 1)) {
+                return 0;
+            }
+
+            length += 4;
+        } else if (device[0] == 4) {
+            return 0;
+        }
+
         device += length;
         remaining -= length;
     }
