@@ -31,6 +31,7 @@ container=(docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -v "$out:/b
 
 # The firmware is a 32-bit big-endian ELF converted to a raw ROM.
 cmake -S tools/powerpc.library/ppc -B "$out/ppc" -G Ninja \
+    -DPPC_REQUIRE_MAPPINGS=ON \
     -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchains/ppc-linux-gnu.cmake" \
     -DCMAKE_C_FLAGS="-I$out/ndk"
 cmake --build "$out/ppc" --parallel 4

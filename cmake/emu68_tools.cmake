@@ -52,7 +52,7 @@ function(target_pc_rom_modules target)
     ExternalProject_Add(
         pc-ppc-rom
         SOURCE_DIR "${CMAKE_SOURCE_DIR}/tools/powerpc.library/ppc"
-        CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE=${PC_PPC_TOOLCHAIN_FILE}"
+        CMAKE_ARGS "-DCMAKE_TOOLCHAIN_FILE=${PC_PPC_TOOLCHAIN_FILE}" -DPPC_REQUIRE_MAPPINGS=ON
         BUILD_ALWAYS TRUE
         BUILD_BYPRODUCTS <BINARY_DIR>/ppc_rom.h
         INSTALL_COMMAND ""
