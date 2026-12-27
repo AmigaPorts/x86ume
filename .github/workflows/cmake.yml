@@ -113,9 +113,61 @@ jobs:
         path: ${{runner.workspace}}/install/Emu68-${{matrix.targ}}.zip
         retention-days: 5
 
+  pc:
+    runs-on: ubuntu-26.04
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        submodules: true
+        persist-credentials: false
+
+    - uses: actions/checkout@v7
+      with:
+        repository: AmigaPorts/x86ume-tools
+        ref: a7dd7116d82cb47b03ae1c0450206809881fb0fd
+        path: tools
+        persist-credentials: false
+
+    - name: Fetch PC guest sources
+      run: |
+        echo "PC_BUILD=$RUNNER_TEMP/pc-build" >> "$GITHUB_ENV"
+        echo "/tools/" >> "$(git rev-parse --git-path info/exclude)"
+        git -C tools submodule update --init --jobs 4 -- \
+          devicetree.resource interrupt.library pcie.library draco.resource dracomouse.resource \
+          cia.resource timer.device battclock.resource graphics.library sata.device powerpc.library \
+          AROSBootstrap mailbox.resource rondoval/xhci rondoval/poseidon
+        git -C tools/rondoval/poseidon submodule update --init
+
+    - name: Install firmware and BIOS media tools
+      run: |
+        sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          ninja-build xxd zip gcc-15-powerpc-linux-gnu libc6-dev-powerpc-cross \
+          grub-pc-bin mtools qemu-system-x86 seabios
+        mkdir -p "$PC_BUILD/sources/grub"
+        cd "$PC_BUILD/sources/grub"
+        apt-get source --download-only "$(dpkg-query -W -f='${source:Package}=${source:Version}' grub-pc-bin)"
+
+    - name: Build standalone and AmigaOS kernels
+      run: bash scripts/pc/build.sh "$PC_BUILD"
+
+    - name: Boot the GRUB image in QEMU
+      run: python3 scripts/pc/smoke.py "$PC_BUILD/pc/x86ume-usb.img"
+
+    - name: Package PC files and corresponding sources
+      run: bash scripts/pc/package.sh "$PC_BUILD"
+
+    - uses: actions/upload-artifact@v7
+      with:
+        name: emu68-archive-pc
+        path: ${{ runner.temp }}/pc-build/x86ume-pc*.zip
+        if-no-files-found: error
+        retention-days: 5
+
   deploy:
     runs-on: ubuntu-24.04
-    needs: build
+    needs: [build, pc]
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
       contents: write
@@ -124,7 +176,7 @@ jobs:
     - name: Download Artifacts
       uses: actions/download-artifact@v7
       with:
-        pattern: emu68-archive-*
+        pattern: emu68-archive-pc
         merge-multiple: true
         path: ${{runner.workspace}}/uploads
 
