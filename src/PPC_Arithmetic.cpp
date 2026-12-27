@@ -392,7 +392,7 @@ int rlwimix(PPCTranslatorContext* tc, uint32_t opcode)
     uint8_t me = (opcode >> 1) & 31;
 
     GPR reg_rs = tc->mapGPRForRead(rs);
-    GPR reg_ra = tc->mapGPRForWrite(ra);
+    GPR reg_ra = tc->mapGPRForReadAndWrite(ra);     // Bits outside of the mask are kept
     GPR tmp = GPR::allocate();
     
     /* TODO: add obvious shortcuts! */
@@ -529,11 +529,14 @@ int rlwnmx(PPCTranslatorContext* tc, uint32_t opcode)
     GPR reg_rb = tc->mapGPRForRead(rb);
     GPR reg_ra = tc->mapGPRForWrite(ra);
 
+    GPR tmp = GPR::allocate();
+
     /* TODO: add obvious shortcuts! */
 
+    /* Rotate left. The shift goes to temporary register, rA can be the same register as rS */
     tc->emit({
-        neg_reg(reg_ra, reg_rb, LSL, 0),
-        rorv(reg_ra, reg_rs, reg_ra)
+        neg_reg(tmp, reg_rb, LSL, 0),
+        rorv(reg_ra, reg_rs, tmp)
     });
 
     /* Mask result if me - mb is not 31 */

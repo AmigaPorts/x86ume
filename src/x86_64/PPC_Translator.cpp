@@ -27,6 +27,9 @@
 
 namespace Emu68::PPC {
 extern LRUCache cache;
+#if EMU68_PPC_CHAINING
+extern JumpCache jump_cache;
+#endif
 extern ReturnStack return_stack;
 }
 
@@ -666,6 +669,9 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
                 auto* old = tail->unit;
                 old->remove();
                 cache.invalidateByAddress(old->ptu_PPCAddress);
+#if EMU68_PPC_CHAINING
+                jump_cache.invalidate(old->ptu_PPCAddress);
+#endif
                 if (debug_level) {
                     kprintf("[PPC] Run out of cache. Removing least recently used cache line node @ %p\n", old);
                 }
@@ -735,6 +741,9 @@ PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
         }
         if (fingerprint != unit->ptu_Fingerprint || crc != unit->ptu_CRC32) {
             auto* ctx = GET_HOST_CTX();
+#if EMU68_PPC_CHAINING
+            jump_cache.invalidate(unit->ptu_PPCAddress);
+#endif
             unit->remove();
             unit->ptu_LRU.remove();
             ++ctx->JIT_EPOCH;

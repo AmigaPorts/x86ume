@@ -26,6 +26,9 @@
 namespace Emu68::PPC {
 
 LRUCache __used__ cache __attribute__((aligned(64)));
+#if EMU68_PPC_CHAINING
+JumpCache jump_cache;
+#endif
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
 __attribute__((aligned(4096)))
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
@@ -108,6 +111,9 @@ void PPCMainLoop()
 {
     PPCState* ctx = GET_HOST_CTX();
     cache.invalidateAll();
+#if EMU68_PPC_CHAINING
+    jump_cache.invalidateAll();
+#endif
     uint32_t pc = BE32(ctx->PC);
     uintptr_t slot = 0;
 #if EMU68_PPC_CHAINING
@@ -203,6 +209,9 @@ void PPCMainLoop()
                 ChainSlot link = {uintptr_t(native_code), slot_epoch, target};
                 __builtin_memcpy(writable, &link, offsetof(ChainSlot, cs_PPCAddress));
             }
+        } else if (!slot && !(ctx->MSR & BE32(MSR_IR | MSR_DR))) {
+            // The key has no physical page or data relocation mode.
+            jump_cache.insert(ctx->JIT_EPOCH, pc, static_cast<uint32_t*>(native_code));
         }
 #endif
         pc = executeCode(native_code, ctx, pc, slot);
@@ -256,6 +265,9 @@ extern "C" void StartupPPC()
 {
     static Emu68::PPC::PPCState ppc;
     Emu68::PPC::InitContext(&ppc);
+#if EMU68_PPC_CHAINING
+    ppc.JUMP_CACHE = Emu68::PPC::jump_cache.getTargets();
+#endif
 
     extern uint16_t* framebuffer;
     extern uint32_t pitch;

@@ -18,7 +18,7 @@ uint32_t* LRUCache::findBlock(uint32_t address)
 {
     const uint32_t set = addressToSet(address);
     struct Entry* e = &cache[set * WAY_COUNT];
-    uint32_t mask = 0x80000000;
+    uint32_t mask = ALLOC_TOP_BIT;
     
     for (uint32_t i = 0; i < WAY_COUNT; i++, mask >>= 1)
     {
@@ -34,7 +34,7 @@ uint32_t* LRUCache::findBlock(uint32_t address)
 #endif
 
             uint32_t current = alloc[set] & ~mask; 
-            if ((current >> WAY_COUNT) == 0) { current = ~mask; }
+            if ((current & ALLOC_MASK) == 0) { current = ~mask; }
             alloc[set] = current;
 
             return e[i].arm;
@@ -68,7 +68,7 @@ void LRUCache::invalidateByAddress(uint32_t addr)
         {
             e[i].arm = nullptr;
             e[i].ppc = 0xffffffff;
-            alloc[set] |= (0x80000000 >> i);
+            alloc[set] |= (ALLOC_TOP_BIT >> i);
             break;
         }
     }
@@ -93,7 +93,7 @@ void LRUCache::insertBlock(uint32_t address, uint32_t* entryPoint)
     const uint32_t set = addressToSet(address);
     struct Entry* e = &cache[set * WAY_COUNT];
     int loc = __builtin_clz(alloc[set]);
-    uint32_t mask = 0x80000000 >> loc;
+    uint32_t mask = ALLOC_TOP_BIT >> loc;
 
     // Insert new entry
     e[loc].ppc = address;
@@ -101,7 +101,7 @@ void LRUCache::insertBlock(uint32_t address, uint32_t* entryPoint)
 
     // Touch the last used
     uint32_t current = alloc[set] & ~mask; 
-    if ((current >> WAY_COUNT) == 0) { current = ~mask; }
+    if ((current & ALLOC_MASK) == 0) { current = ~mask; }
     alloc[set] = current;
 }
 

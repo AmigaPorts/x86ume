@@ -50,6 +50,7 @@ ReturnStack return_stack;
 extern List<PPCTranslationUnit> ICache[EMU68_HASHSIZE];
 extern List<TranslationUnitLRU> LRU;
 extern LRUCache cache;
+extern JumpCache jump_cache;
 
 PPCLocalState *local_state;
 
@@ -1279,8 +1280,11 @@ static __used__ int EMIT_mtcrf(PPCTranslatorContext *tc, uint32_t opcode)
                 orr_reg(reg_cr, reg_cr, tmp, LSL, 0)
             });
         } else {
+            /* The mask can be a repeating pattern, bic_immed does not handle it. Encode inverted mask instead */
+            uint32_t inverted = number_to_mask(~mask32);
+
             tc->emit({
-                bic_immed(reg_cr, reg_cr, (encoded >> 16) & 0x3f, encoded & 0x3f),
+                and_immed(reg_cr, reg_cr, (inverted >> 16) & 0x3f, inverted & 0x3f),
                 and_immed(tmp, reg_rs, (encoded >> 16) & 0x3f, encoded & 0x3f),
                 orr_reg(reg_cr, reg_cr, tmp, LSL, 0)
             });
@@ -1926,8 +1930,10 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
     }
 
     /* If translation has not stopped at a jump to unknown location, the unit ends at known address */
-    if (inner_loop || (break_loop && !local_translator.isTargetKnown()))
+    if (inner_loop)
         local_translator.emit(bx_lr());
+    else if (break_loop && !local_translator.isTargetKnown())
+        local_translator.emitIndirectJump();
     else
         local_translator.emitChainJump(local_translator.getPC());
     
@@ -2103,6 +2109,7 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
 
                 /* Flush the unit from LRU cache in case it was there */
                 cache.invalidateByAddress(n->ptu_PPCAddress);
+                jump_cache.invalidate(n->ptu_PPCAddress);
                 if (debug > 0)
                 {    
                     kprintf("[PPC] Run out of cache. Removing least recently used cache line node @ %p\n", n);
@@ -2252,6 +2259,7 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
         if (fp != unit->ptu_Fingerprint || crc != unit->ptu_CRC32)
         {
             auto ctx = GET_HOST_CTX();
+            jump_cache.invalidate(unit->ptu_PPCAddress);
             unit->remove();
             unit->ptu_LRU.remove();
             jit_ppc.free(unit);

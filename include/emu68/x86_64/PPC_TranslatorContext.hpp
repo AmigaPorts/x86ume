@@ -95,6 +95,7 @@ public:
     void emitException(uint16_t type, ProgramCause cause = ProgramCause::None);
     X86_64::Fixup emitLocalExit(uint32_t insn_fixup, uint32_t* target = nullptr);
     void emitChainJump(uint32_t* target);
+    void emitIndirectJump();
     void emitUnitExit(bool inner_loop);
     // Termination requests are metadata, never bytes in a native instruction stream.
     bool data_relocated = false;

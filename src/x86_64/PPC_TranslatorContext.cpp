@@ -214,6 +214,51 @@ void PPCTranslatorContext::emitChainJump(uint32_t* target)
     e.ret();
 }
 
+void PPCTranslatorContext::emitIndirectJump()
+{
+#if EMU68_PPC_CHAINING
+    if (!data_relocated) {
+        static_assert(sizeof(JumpTarget) == 16 && offsetof(JumpTarget, jt_HostEntry) == 8);
+        auto& e = native();
+
+        // As with direct links, leave interrupt delivery and translated
+        // instruction fetches to the dispatcher, even on identity mappings.
+        e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
+            Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
+        auto interrupt = e.jump(NOT_EQUAL);
+        e.testImmediate(Width::BYTE, Address(NATIVE_CTX, offsetof(PPCState, MSR) + 3), MSR_IR | MSR_DR);
+        auto mapped = e.jump(NOT_EQUAL);
+
+        e.load64(RAX, NATIVE_CTX, offsetof(PPCState, JUMP_CACHE));
+        e.test(Width::QUAD, RAX, RAX);
+        auto uncached = e.jump(EQUAL);
+
+        // Keep the index shifted by two so SIB scaling by four addresses
+        // a 16-byte JumpTarget without a separate multiply.
+        constexpr unsigned bits = EMU68_PPC_JUMP_CACHE_BITS;
+        e.mov32(RCX, NATIVE_PC);
+        e.shift(Shift::SHR, Width::LONG, RCX, bits);
+        e.arithmetic(Arithmetic::XOR, Width::LONG, RCX, NATIVE_PC);
+        e.arithmeticImmediate(Arithmetic::AND, Width::LONG, RCX, ((1u << bits) - 1) << 2);
+
+        // Only the upper half of JIT_EPOCH identifies the unit generation.
+        e.load32(RDX, NATIVE_CTX, offsetof(PPCState, JIT_EPOCH) + 4);
+        e.shift(Shift::SHL, Width::QUAD, RDX, 32);
+        e.arithmetic(Arithmetic::OR, Width::QUAD, RDX, NATIVE_PC);
+        e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, RCX, 2, offsetof(JumpTarget, jt_Key)), RDX, false);
+        auto miss = e.jump(NOT_EQUAL);
+        e.jump(Address(RAX, RCX, 2, offsetof(JumpTarget, jt_HostEntry)));
+
+        e.bind(interrupt, e.size());
+        e.bind(mapped, e.size());
+        e.bind(uncached, e.size());
+        e.bind(miss, e.size());
+    }
+#endif
+    // No writable chain slot accompanies an indirect exit.
+    emitChainJump(nullptr);
+}
+
 Fixup PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup, uint32_t* target)
 {
     flushAllGPRs();
@@ -228,7 +273,11 @@ Fixup PPCTranslatorContext::emitLocalExit(uint32_t insn_fixup, uint32_t* target)
         return loop;
     }
 
-    emitChainJump(target);
+    if (target) {
+        emitChainJump(target);
+    } else {
+        emitIndirectJump();
+    }
     return {};
 }
 
@@ -243,8 +292,12 @@ void PPCTranslatorContext::emitUnitExit(bool inner_loop)
             Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
         auto repeat = native().jump(EQUAL);
         native().bind(repeat, 0);
+        emitChainJump(nullptr);
+    } else if (stop_translation && !target_known) {
+        emitIndirectJump();
+    } else {
+        emitChainJump(getPC());
     }
-    emitChainJump(!inner_loop && (!stop_translation || target_known) ? getPC() : nullptr);
     flushCTX();
 }
 
