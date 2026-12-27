@@ -69,7 +69,7 @@ uintptr_t mmuReserveMemory(void)
                 size -= m68k_jit_size;
                 globals.m68k_jit_phys_base = (void *)(addr + size);
 
-                if (dt_find_property(e, "ppc-enable"))
+                if (dt_find_property(e, "enable-ppc"))
                 {
                     uint32_t ppc_jit_size = dt_get_property_value_u32(e, "ppc-jit-size", 0, FALSE) << 20;
                     size -= ppc_jit_size;

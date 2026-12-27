@@ -83,7 +83,7 @@ const char* pcCheckMemory(void)
     of_node_t* emu = dt_find_node("/emu68");
     uint64_t m68k_size = (uint64_t)dt_get_property_value_u32(emu, "m68k-jit-size", 0, FALSE) << 20;
     uint64_t ppc_size = 0;
-    if (dt_find_property(emu, "ppc-enable")) {
+    if (dt_find_property(emu, "enable-ppc")) {
         ppc_size = (uint64_t)dt_get_property_value_u32(emu, "ppc-jit-size", 0, FALSE) << 20;
     }
     // The original allocator and JIT mappings use 32-bit byte counts. Reject

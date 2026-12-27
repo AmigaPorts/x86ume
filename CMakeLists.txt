@@ -180,6 +180,7 @@ set(OVERLAY_FILES
     src/overlays/cma.dts
     src/overlays/pcie.dts
     src/overlays/vc5-hdmi.dts
+    src/overlays/ppc.dts
 )
 
 build_devicetree(OVERLAY_FILES)

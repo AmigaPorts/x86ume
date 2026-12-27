@@ -65,12 +65,10 @@ void configureEmu68(void)
         dt_add_property(e, "logo-color", &color, 4);
     }
 
-    if (globals.ppc_enable) {
-        if (!dt_find_property(e, "ppc-enable"))
-        {
-            dt_add_property(e, "ppc-enable", NULL, 0);
-        }
+    if (globals.ppc_enable && !dt_find_property(e, "enable-ppc")) {
+        dt_add_property(e, "enable-ppc", NULL, 0);
     }
+    globals.ppc_enable = !!dt_find_property(e, "enable-ppc");
 
     if ((p = dt_find_property(e, "m68k-jit-size")) == NULL)
     {

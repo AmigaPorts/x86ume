@@ -385,7 +385,7 @@ void display_logo()
     /* Then draw logos according to current settings */
     draw_logo(emu68logo, start_x, start_y);
 
-    if (dt_find_property(dt_find_node("/emu68"), "ppc-enable"))
+    if (dt_find_property(dt_find_node("/emu68"), "enable-ppc"))
     {
         struct EmuLogo *ppclogo = rle_decode(logo_ppc, logo_ppc_len);
         draw_logo(ppclogo, start_x + emu68logo->el_Width, start_y + 49);

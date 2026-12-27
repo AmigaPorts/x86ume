@@ -354,7 +354,7 @@ void boot(void *dtree)
 
     configureEmu68();
 
-    const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "ppc-enable");
+    const bool powerpc_enabled = !!dt_find_property(dt_find_node("/emu68"), "enable-ppc");
 
     if (powerpc_enabled) {
         addressSpaceAllocFixed(0xfff00000 - powerpc_stack_size, powerpc_stack_size, "PowerPC Stack");
