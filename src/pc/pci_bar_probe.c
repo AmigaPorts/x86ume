@@ -511,16 +511,33 @@ static int readResizableBars(const struct BarSnapshot* saved, uint64_t* sizes, i
 }
 
 // Intel 100 Series/C230 PCH-H, 332691-001EN sections 14.1.10-13,
-// 14.1.26 and 18.1.11. Only describe assigned memory for the native
-// mapping pass. Port decoding and controller ownership stay untouched.
+// 14.1.26, 15.1.9-10, 18.1.11 and 20.1.12-13. Only describe assigned
+// memory for the native mapping pass. Leave port decoding and ownership alone.
 static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
 {
     const uint32_t* bars = snapshot->bars;
-    int sata = snapshot->identity == 0xa1028086;
 
-    if ((!sata && snapshot->identity != 0xa12f8086) || (snapshot->slot >> 20) ||
-        snapshot->count != 6 || snapshot->rom) {
+    if ((snapshot->slot >> 20) || snapshot->count != 6 || snapshot->rom) {
         return 1;
+    }
+
+    uint32_t expected_class;
+    switch (snapshot->identity) {
+        case 0xa1028086:
+            expected_class = 0x010601;
+            break;
+        case 0xa12f8086:
+            expected_class = 0x0c0330;
+            break;
+        case 0xa1318086:
+            expected_class = 0x118000;
+            break;
+        case 0xa13a8086:
+        case 0xa13b8086:
+            expected_class = 0x078000;
+            break;
+        default:
+            return 1;
     }
 
     uint32_t revision;
@@ -528,15 +545,19 @@ static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
         return 0;
     }
 
-    if (!sata) {
-        if ((revision >> 8) != 0x0c0330 || (bars[0] & 15) != 4 ||
-            bars[2] || bars[3] || bars[4] || bars[5]) {
+    if ((revision >> 8) != expected_class) {
+        return 1;
+    }
+
+    if (snapshot->identity != 0xa1028086) {
+        if ((bars[0] & 15) != 4 || bars[2] || bars[3] || bars[4] || bars[5]) {
             return 1;
         }
 
-        sizes[0] = 65536;
+        // The xHCI MBAR spans 64 KiB, the thermal and MEI BARs span 4 KiB.
+        sizes[0] = snapshot->identity == 0xa12f8086 ? 65536 : 4096;
     } else {
-        if ((revision >> 8) != 0x010601 || !bars[0] || !bars[1] || !bars[5] ||
+        if (!bars[0] || !bars[1] || !bars[5] ||
             ((bars[0] | bars[1] | bars[5]) & 15) || (bars[2] & 3) != 1 ||
             (bars[3] & 3) != 1 || (bars[4] & 0xffff001f) != 1) {
             return 1;
