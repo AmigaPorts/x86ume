@@ -124,7 +124,7 @@ jobs:
     - uses: actions/checkout@v7
       with:
         repository: AmigaPorts/x86ume-tools
-        ref: a7dd7116d82cb47b03ae1c0450206809881fb0fd
+        ref: 9b24ba61334ff09b280ee2e0cbafe5b39d26d68b
         path: tools
         persist-credentials: false
 
@@ -152,7 +152,7 @@ jobs:
     - name: Build standalone and AmigaOS kernels
       run: bash scripts/pc/build.sh "$PC_BUILD"
 
-    - name: Boot SysInfo and test AROSBootstrap over USB with DMAR and IVRS
+    - name: Boot SysInfo and test USB loading with DMAR, IVRS and a hot-plug bridge
       run: python3 scripts/pc/smoke.py "$PC_BUILD/pc/x86ume-usb.img"
 
     - name: Package PC files and corresponding sources
