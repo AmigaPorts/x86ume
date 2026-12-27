@@ -22,10 +22,20 @@ for module in tools/{AROSBootstrap,battclock.resource,cia.resource,dracomouse.re
     cp "$module"/LICENSE* "$notices/${module##*/}/"
 done
 cp tools/AROSBootstrap/README.md "$notices/AROSBootstrap/"
+
+# The standalone kernel embeds upstream's ROM. The AmigaOS kernel uses
+# the separate powerpc.library revision recorded by the tools gitlink.
+firmware=$(LC_ALL=C strings -a "$pc/standalone.img" |
+    sed -nE 's/^\$VER: Emu68-PowerPC-ROM .* git:([0-9a-f]+)$/\1/p')
+if [[ ! $firmware =~ ^[0-9a-f]{7,40}$ ]]; then
+    echo "Expected one PowerPC ROM revision in standalone.img" >&2
+    exit 1
+fi
+
 {
     echo "https://github.com/AmigaPorts/x86ume/tree/$(git rev-parse HEAD)"
     echo "SysInfo font: examples/SysInfo/topaz.c, Copyright 1995-2011 The AROS Development Team (APL 1.1)"
-    echo "Standalone PowerPC firmware: https://github.com/michalsc/powerpc.library/tree/e73af20"
+    echo "Standalone PowerPC firmware: https://github.com/michalsc/powerpc.library/tree/$firmware"
     echo "https://github.com/AmigaPorts/x86ume-tools/tree/$(git -C tools rev-parse HEAD)"
     git submodule status
     git -C tools submodule status | grep '^ '
