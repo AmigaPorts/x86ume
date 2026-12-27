@@ -9,14 +9,14 @@ struct BarSpan {
 };
 
 struct ProbeRegisters {
-    unsigned device_status, power_control, msi, msix;
+    unsigned device_status, power_control, msi, msix, shpc;
 };
 
 struct BarSnapshot {
     const struct PcPciBarAccess* access;
     const uint64_t* sizes;
     uint32_t slot, identity, header, command, disabled;
-    uint32_t pch_class_revision, sata_layout;
+    uint32_t fixed_class_revision, sata_layout;
     uint32_t bars[6], rom;
     uint32_t forwarding[7], bridge_routing;
     unsigned forwarding_count;
@@ -267,7 +267,7 @@ static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slo
 {
     uint32_t status, next;
     uint64_t seen = 0;
-    unsigned power = 0, express = 0;
+    unsigned power = 0, express = 0, shpc = 0;
 
     *regs = (struct ProbeRegisters){0};
 
@@ -308,6 +308,9 @@ static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slo
                 return 0;
             }
             regs->msi = next;
+        } else if ((header & 255) == 0x0c) {
+            // Ignore duplicate SHPC capabilities for fixed-size discovery.
+            shpc = shpc ? UINT32_MAX : next;
         } else if ((header & 255) == 0x11) {
             if (regs->msix) {
                 return 0;
@@ -326,6 +329,9 @@ static int findStatusRegisters(const struct PcPciBarAccess* access, uint32_t slo
 
     regs->device_status = express ? express + 10 : 0;
     regs->power_control = power ? power + 4 : 0;
+    if (shpc && shpc != UINT32_MAX && containsRegister(seen, shpc, 4)) {
+        regs->shpc = shpc;
+    }
 
     return 1;
 }
@@ -606,7 +612,29 @@ static int readPchSizes(struct BarSnapshot* snapshot, uint64_t* sizes)
         sizes[5] = abar ? 8192u << abar : 2048;
     }
 
-    snapshot->pch_class_revision = revision;
+    snapshot->fixed_class_revision = revision;
+    return 1;
+}
+
+// QEMU pci-bridge 1b36:0001 revision 0 exposes its 31-slot SHPC in a
+// 256-byte BAR0. The SHPC capability alone gives no size on other bridges.
+static int readQemuBridgeSize(struct BarSnapshot* snapshot, uint64_t* sizes)
+{
+    const struct ProbeRegisters* regs = &snapshot->registers;
+    if (snapshot->identity != 0x00011b36 || snapshot->count != 2 || snapshot->rom ||
+        !regs->shpc || regs->device_status || (snapshot->bars[0] & 15) != 4) {
+        return 1;
+    }
+
+    uint32_t revision;
+    if (!readRegister(snapshot->access, snapshot->slot, 8, 4, &revision)) {
+        return 0;
+    }
+    if (revision == 0x06040000) {
+        snapshot->fixed_class_revision = revision;
+        sizes[0] = 256;
+    }
+
     return 1;
 }
 
@@ -620,9 +648,10 @@ static int sameCapabilities(const struct BarSnapshot* saved, int restoring)
         regs.msi != saved->registers.msi || regs.msix != saved->registers.msix) {
         return 0;
     }
-    if (saved->pch_class_revision) {
+    if (saved->fixed_class_revision) {
         uint32_t current;
-        if (!readRegister(saved->access, saved->slot, 8, 4, &current) || current != saved->pch_class_revision) {
+        if (regs.shpc != saved->registers.shpc ||
+            !readRegister(saved->access, saved->slot, 8, 4, &current) || current != saved->fixed_class_revision) {
             return 0;
         }
 
@@ -733,6 +762,9 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
     if (messages < 0) {
         return "Cannot read PCI message interrupt state for BAR sizing";
     }
+    if (!(command & 4) && !messages && !readQemuBridgeSize(&snapshot, sizes)) {
+        return "Cannot determine PCI bridge BAR size";
+    }
 
     for (unsigned i = 0; i < count; ++i) {
         if (!selected[i]) {
@@ -758,7 +790,10 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
 
         if (!describeBar(saved[i], high, sizes[i], &spans[i])) {
-            return snapshot.pch_class_revision ? "Invalid Intel PCH BAR size" : "Invalid PCIe Resizable BAR size";
+            if (count == 2 && snapshot.fixed_class_revision) {
+                return "Invalid PCI bridge BAR size";
+            }
+            return snapshot.fixed_class_revision ? "Invalid Intel PCH BAR size" : "Invalid PCIe Resizable BAR size";
         }
         if (access->check) {
             error = access->check(access->context, spans[i].address, spans[i].size, spans[i].flags);
@@ -768,11 +803,14 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
     }
 
-    int check_power = probes_left && regs->power_control;
-    int check_messages = probes_left && (regs->msi || regs->msix);
+    // Keep checking forwarding and downstream requests in both passes
+    // even when the bridge's own BAR needs no sizing writes.
+    int check_handoff = probes_left || (count == 2 && snapshot.fixed_class_revision);
+    int check_power = check_handoff && regs->power_control;
+    int check_messages = check_handoff && (regs->msi || regs->msix);
     int downstream_master = 0;
 
-    if (probes_left) {
+    if (check_handoff) {
         if (command & 4) {
             return "Cannot size PCI bus master without firmware handoff";
         }
@@ -788,7 +826,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             return "Cannot disable PCI bridge forwarding for BAR sizing";
         }
 
-        if (downstream_master) {
+        if (downstream_master && probes_left) {
             // A wide BAR occupies both bridge slots. Cover it without
             // interrupting forwarding or reporting the bound as a size.
             if (!access->cover || rom_selected || (saved[0] & 7) != 4) {
@@ -804,7 +842,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             // Record the read-only choice in both preflight and collection.
             selected[0] = 0;
             probes_left = 0;
-        } else {
+        } else if (probes_left) {
             // Only memory BARs and the expansion ROM are selected. Keep port
             // I/O live, including any downstream I/O window on a bridge.
             disabled &= ~2u;

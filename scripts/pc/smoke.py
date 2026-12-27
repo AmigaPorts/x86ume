@@ -9,10 +9,10 @@ import tempfile
 import time
 
 
-def boot(log, devices, expected):
+def boot(log, devices, expected, cpu='max'):
     log.write_bytes(b'')
     with subprocess.Popen([
-        'qemu-system-x86_64', '-machine', 'q35', '-cpu', 'max', '-accel', 'tcg,thread=multi',
+        'qemu-system-x86_64', '-machine', 'q35', '-cpu', cpu, '-accel', 'tcg,thread=multi',
         '-smp', '4', '-m', '4G', '-vga', 'std', '-display', 'none', '-nic', 'none',
         '-serial', f'file:{log}', '-monitor', 'none', '-no-reboot', *devices,
     ]) as vm:
@@ -58,11 +58,20 @@ print('GRUB booted the PC release and SysInfo returned.')
 with tempfile.TemporaryDirectory(dir=logs) as temp:
     usb = Path(temp) / 'usb.img'
     prepare_usb(disk, usb)
-    for iommu, table in [('intel-iommu', 'DMAR'), ('amd-iommu', 'IVRS')]:
-        boot(logs / f'pc-{table}.log', [
-            '-device', iommu, '-device', 'qemu-xhci,id=usb',
+
+    def boot_usb(name, device, controller, expected, cpu='max'):
+        boot(logs / f'pc-{name}.log', [
+            '-device', device, '-device', controller,
             '-drive', f'file={usb},format=raw,if=none,snapshot=on,id=stick',
             '-device', 'usb-storage,bus=usb.0,drive=stick,bootindex=1',
-        ], [f'[ACPI:INFO] {table} ', 'Standalone Amiga memory layout',
-            '[AROSBootstrap] Unsupported raw Kickstart size'])
-        print(f'{table} USB boot reached AROSBootstrap and rejected the invalid input.')
+        ], expected + ['Standalone Amiga memory layout',
+            '[AROSBootstrap] Unsupported raw Kickstart size'], cpu=cpu)
+        print(f'{name} USB boot reached AROSBootstrap and rejected the invalid input.')
+
+    for iommu, table in [('intel-iommu', 'DMAR'), ('amd-iommu', 'IVRS')]:
+        boot_usb(table, iommu, 'qemu-xhci,id=usb', [f'[ACPI:INFO] {table} '])
+
+    # Keep the SHPC BAR within the native physical window. GRUB leaves
+    # xHCI bus mastering behind this bridge, so forwarding must stay live.
+    boot_usb('SHPC', 'pci-bridge,id=bridge,chassis_nr=1,shpc=on',
+             'qemu-xhci,id=usb,bus=bridge', [], cpu='max,phys-bits=38')
