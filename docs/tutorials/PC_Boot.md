@@ -91,13 +91,16 @@ disconnect unrelated drives before testing.
 | Interrupts and timer | Enable ACPI, I/O APIC and 64-bit HPET where configurable. Use xAPIC mode. |
 | Storage | Enable xHCI for USB devices. Use AHCI for SATA disks. |
 
-Intel VT-x and AMD SVM are CPU virtualization settings. Neither is required
-to boot. If GRUB works but AmigaOS loses storage, check DMA remapping
-(Intel VT-d or AMD IOMMU). The PCI driver can refuse direct DMA when it
-cannot establish a safe mapping. On a dedicated test PC, try disabling DMA
-remapping for that test. Some firmware combines the two settings. Above 4G
-Decoding is separate. Try it off if PCI resources are out of range.
-Restore the original settings after testing.
+**If SysInfo works but AmigaOS cannot find the disk**, check Intel VT-d or
+AMD IOMMU (AMD-Vi). The current `pcie.library` refuses direct DMA when the
+firmware advertises a DMAR or IVRS table. GRUB can still read the stick and
+start AROSBootstrap before AmigaOS needs its own USB or SATA driver.
+
+On a dedicated test PC, try switching DMA remapping off for the test.
+Leave Intel VT-x or AMD SVM at its usual setting if the BIOS exposes CPU
+virtualization separately. Above 4G Decoding is another independent setting.
+Try it off if PCI resources are out of range. Restore the original settings
+after testing.
 
 ### Standalone USB stick
 

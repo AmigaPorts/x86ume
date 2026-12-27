@@ -152,7 +152,7 @@ jobs:
     - name: Build standalone and AmigaOS kernels
       run: bash scripts/pc/build.sh "$PC_BUILD"
 
-    - name: Boot the GRUB image in QEMU
+    - name: Boot SysInfo and test AROSBootstrap over USB with DMAR and IVRS
       run: python3 scripts/pc/smoke.py "$PC_BUILD/pc/x86ume-usb.img"
 
     - name: Package PC files and corresponding sources
@@ -169,7 +169,7 @@ jobs:
     needs: pc
     strategy:
       matrix:
-        os: [ubuntu-26.04, macos-latest, windows-latest]
+        os: [ubuntu-26.04, macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
     - uses: actions/checkout@v7
