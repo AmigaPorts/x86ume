@@ -358,7 +358,7 @@ static const char* readFunction(const struct PcPciBarAccess* access, uint32_t sl
 
 // A bridge's decode bits also control forwarding. Check all buses in its
 // live interval, including devices whose own BARs need no native mapping.
-static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* saved)
+static int checkBridge(const struct PcAcpiConfig* config, struct BarSnapshot* saved, int* downstream_master)
 {
     const struct PcPciBarAccess* access = saved->access;
     uint32_t current;
@@ -407,13 +407,17 @@ static int bridgeIdle(const struct PcAcpiConfig* config, struct BarSnapshot* sav
                 if ((identity & 65535) == 65535) {
                     continue;
                 }
-                if ((header & 127) > 1 || !readRegister(access, slot, 4, 2, &command) || (command & 4) ||
+                if ((header & 127) > 1 || !readRegister(access, slot, 4, 2, &command) || command == UINT16_MAX ||
                     !findStatusRegisters(access, slot, &regs, 0) || !requestsIdle(access, slot, regs.device_status) ||
                     messageState(access, slot, &regs) ||
                     ((header & 127) == 1 && !readBridgeRouting(access, slot, &routing, 0)) ||
                     !matches(access, slot, 0, 4, identity) || !matches(access, slot, 14, 1, header) ||
                     !matches(access, slot, 4, 2, command)) {
                     return 0;
+                }
+
+                if (command & 4) {
+                    *downstream_master = 1;
                 }
             }
         }
@@ -766,6 +770,8 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
 
     int check_power = probes_left && regs->power_control;
     int check_messages = probes_left && (regs->msi || regs->msix);
+    int downstream_master = 0;
+
     if (probes_left) {
         if (command & 4) {
             return "Cannot size PCI bus master without firmware handoff";
@@ -778,13 +784,32 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
             return "Cannot read PCI power state for BAR sizing";
         }
 
-        // Only memory BARs and the expansion ROM are selected. Keep port
-        // I/O live, including any downstream I/O window on a bridge.
-        disabled &= ~2u;
-        snapshot.disabled = disabled;
-        if (count == 2 && !bridgeIdle(config, &snapshot)) {
+        if (count == 2 && !checkBridge(config, &snapshot, &downstream_master)) {
             return "Cannot disable PCI bridge forwarding for BAR sizing";
         }
+
+        if (downstream_master) {
+            // A wide BAR occupies both bridge slots. Cover it without
+            // interrupting forwarding or reporting the bound as a size.
+            if (!access->cover || rom_selected || (saved[0] & 7) != 4) {
+                return "Cannot size PCI bridge BAR with downstream bus mastering enabled";
+            }
+
+            uint64_t address = ((uint64_t)saved[1] << 32) | (saved[0] & ~UINT32_C(15));
+            error = access->cover(access->context, address);
+            if (error) {
+                return error;
+            }
+
+            // Record the read-only choice in both preflight and collection.
+            selected[0] = 0;
+            probes_left = 0;
+        } else {
+            // Only memory BARs and the expansion ROM are selected. Keep port
+            // I/O live, including any downstream I/O window on a bridge.
+            disabled &= ~2u;
+        }
+        snapshot.disabled = disabled;
 
         if (access->prepare) {
             struct PcPciProbeState state = {
@@ -814,14 +839,14 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
 
     // A fully described function needs a second sample even in the
     // read-only pass. Mixed functions are checked at each write below.
-    if ((check_only && !probes_left && !sameCapabilities(&snapshot, 0)) ||
+    if ((check_only && !probes_left && !downstream_master && !sameCapabilities(&snapshot, 0)) ||
         !sameAssignments(&snapshot, command)) {
         return "PCI configuration changed before BAR sizing";
     }
 
     // The read-only pass also checks devices with decoding already off.
     // They will go straight to a mask write in the sizing pass.
-    if (disabled != command || (check_only && probes_left)) {
+    if (downstream_master || disabled != command || (check_only && probes_left)) {
         if (!requestsIdle(access, slot, regs->device_status)) {
             return "Cannot confirm PCIe requests completed before BAR sizing";
         }
@@ -831,7 +856,7 @@ static const char* sizeBars(const struct PcAcpiConfig* config, struct BarSnapsho
         }
     }
 
-    if (check_only) {
+    if (check_only || downstream_master) {
         return NULL;
     }
 

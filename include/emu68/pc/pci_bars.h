@@ -33,9 +33,9 @@ struct PcPciBarAccess {
     const char* (*check)(void* context, uint64_t address, uint64_t size, uint32_t flags);
     // Record during read-only preflight and compare before sizing writes.
     const char* (*prepare)(void* context, const struct PcPciProbeState* state);
-    // Optional non-prefetchable coverage for an active function's 64-bit BAR
-    // without a reported size. Validate provisional coverage in both
-    // passes. A covered BAR is never passed to the sized BAR visitor.
+    // Optional non-prefetchable coverage for a 64-bit BAR without a reported
+    // size when the function or a downstream bus master is active. Validate
+    // in both passes. A covered BAR is never passed to the sized BAR visitor.
     const char* (*cover)(void* context, uint64_t address);
 };
 

@@ -71,6 +71,13 @@ ran but found no bootable system. Check the RDB and boot priority.
 **Changes disappear when QEMU exits.** To save them, use a working copy of
 the disk and remove `,snapshot=on` from the command.
 
+If a custom Q35 setup stops during PCI bridge sizing, attach `qemu-xhci`
+directly to the root bus as shown above. Firmware can leave a USB controller
+active after GRUB loads the kernel. x86ume keeps the bridge forwarding USB
+traffic and stops if it cannot map the bridge registers safely. If you need
+a conventional QEMU `pci-bridge` and do not need PCI hot-plug on that bridge,
+try adding `,shpc=off` to its device options.
+
 ## Boot a PC from USB
 
 Use a dedicated x86_64 test PC. The image boots **GRUB in legacy BIOS mode

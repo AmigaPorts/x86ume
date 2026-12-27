@@ -395,7 +395,13 @@ static const char* coverWindow(void* context, uint64_t address)
     }
 
     uint64_t physical = producer->cpu_address + (first - producer->pci_address);
-    if ((physical & 4095) || physical < spareEnd(root, producer)) {
+    uint64_t spare_end = spareEnd(root, producer);
+
+    // A non-prefetchable register BAR can lie inside the prefetchable
+    // spare window. Map its whole bound first, then split the spare
+    // around it. Never extend a partial bound across the spare boundary.
+    if ((physical & 4095) || physical <= UINT32_MAX ||
+        (physical < spare_end && size > spare_end - physical)) {
         return "Invalid PCI bus master window placement";
     }
 
