@@ -66,7 +66,6 @@ int mcrf(PPCTranslatorContext* tc, uint32_t opcode);
 int mfcr(PPCTranslatorContext* tc, uint32_t opcode);
 int mtcrf(PPCTranslatorContext* tc, uint32_t opcode);
 int mcrxr(PPCTranslatorContext* tc, uint32_t opcode);
-int subfex(PPCTranslatorContext* tc, uint32_t opcode);
 int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
 int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
 int mfsr(PPCTranslatorContext *tc, uint32_t opcode);
