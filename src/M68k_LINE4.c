@@ -16,7 +16,6 @@
 #include "intc.h"
 
 #if defined(__aarch64__)
-extern uint32_t insn_count;
 
 uint32_t EMIT_CLR_B_REG(struct TranslatorContext *ctx, uint16_t opcode)
 {

@@ -7,7 +7,6 @@
 extern "C" {
 // Original M68k translation metadata, also used by the instruction handlers.
 extern int32_t _pc_rel;
-extern uint32_t insn_count;
 extern uint32_t val_FPIAR;
 }
 
