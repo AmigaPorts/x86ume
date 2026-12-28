@@ -22,6 +22,7 @@
 #include "mmu.h"
 #include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/timer.h"
+#include "emu68/pc/timer.h"
 
 namespace Emu68::PPC {
 
@@ -128,6 +129,13 @@ void PPCMainLoop()
         }
 
         if (unlikely(ctx->INT64)) {
+            if (unlikely(ctx->INT.RESET)) {
+                mmuClearReservation();
+                ctx->INT64 = 0;
+                ctx->PC = BE32(pc);
+                return;
+            }
+
             uint32_t vector = 0;
             uint32_t msr = BE32(ctx->MSR);
             // Preserve the original priority: a pending external interrupt
@@ -261,45 +269,154 @@ extern "C" void InitPPC()
         MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_ATTR_CACHED, 0);
 }
 
+/*
+    Handshake between the core resetting the Amiga and the PPC core. g_ppc_hold is written by the
+    resetting core only, g_ppc_run_state by the PPC core only. Each side writes its own variable
+    first and reads the other one afterwards (both sequentially consistent), so a reset arriving
+    while the PPC is starting up is always seen by at least one of them: either the PPC does not
+    enter its main loop, or the resetting core sees it running and stops it with INT.RESET.
+    The three flags used before skipped the pause between a resume and the PPC entering its main
+    loop, and could leave the PPC parked for good after a pause timeout.
+*/
+enum { PPC_PARKED = 0, PPC_RUNNING = 1 };
+static uint32_t g_ppc_run_state = PPC_PARKED;
+static uint32_t g_ppc_hold = 0u;
+
+extern "C" void PPC_PauseForReset(void)
+{
+    /* From now on the PPC core will not enter its main loop */
+    __atomic_store_n(&g_ppc_hold, 1u, __ATOMIC_SEQ_CST);
+
+    /* Not started yet, or parked already */
+    if (__atomic_load_n(&g_ppc_run_state, __ATOMIC_SEQ_CST) != PPC_RUNNING || !Emu68::PPC::ppc_context) {
+        return;
+    }
+
+    Emu68::PPC::ppc_context->INT.RESET = 1u;
+
+    const uint64_t start = pcTimerCount();
+    const uint64_t limit = pcTimerDelayTicks(200000);
+
+    while (__atomic_load_n(&g_ppc_run_state, __ATOMIC_ACQUIRE) == PPC_RUNNING) {
+        if (pcTimerCount() - start >= limit) {
+            kprintf("[PPC] WARNING: PauseForReset timeout!\n");
+            break;
+        }
+        __asm__ volatile("pause");
+    }
+}
+
+extern "C" void PPC_ResumeAfterReset(void)
+{
+    /*
+        Drop a PPC request still pending from before the reset. Only the interrupt server of
+        powerpc.library clears it, and that one does not exist yet in the rebooting system.
+        There is no M68k state yet when the Amiga is reset during early boot.
+    */
+    if (__m68k_state) {
+        __m68k_state->INTF.PPC = 0;
+    }
+
+    /* Unconditional: also after a pause that timed out, or one that found the PPC not running */
+    __atomic_store_n(&g_ppc_hold, 0u, __ATOMIC_RELEASE);
+}
+
+/* Wait until no Amiga reset is in progress, then mark the PPC as running */
+static void PPC_EnterRunning(void)
+{
+    for (;;) {
+        while (__atomic_load_n(&g_ppc_hold, __ATOMIC_ACQUIRE)) {
+            __asm__ volatile("pause");
+        }
+
+        __atomic_store_n(&g_ppc_run_state, PPC_RUNNING, __ATOMIC_SEQ_CST);
+
+        if (!__atomic_load_n(&g_ppc_hold, __ATOMIC_SEQ_CST)) {
+            return;
+        }
+
+        /* A reset has started in the meantime, step back */
+        __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
+    }
+}
+
 extern "C" void StartupPPC()
 {
     static Emu68::PPC::PPCState ppc;
-    Emu68::PPC::InitContext(&ppc);
-#if EMU68_PPC_CHAINING
-    ppc.JUMP_CACHE = Emu68::PPC::jump_cache.getTargets();
-#endif
-
     extern uint16_t* framebuffer;
     extern uint32_t pitch;
     extern uint32_t fb_width;
     extern uint32_t fb_height;
+    uint64_t next_epoch = 0;
+    bool first_boot = true;
+
     Emu68::PPC::ppc_context = &ppc;
 
-    kprintf("[PPC] Waiting for startup\n");
-    spinlock_acquire(&PPCStart);
-    kprintf("[PPC] Starting up!\n");
+    for (;;) {
+        Emu68::PPC::InitContext(&ppc);
+        ppc.JIT_EPOCH = next_epoch;
+#if EMU68_PPC_CHAINING
+        ppc.JUMP_CACHE = Emu68::PPC::jump_cache.getTargets();
+#endif
+        Emu68::PPC::ppc_last_pc = UINT32_MAX;
 
-    ppc.GPR[3] = BE32((uint32_t)(uintptr_t)framebuffer);
-    ppc.GPR[4] = BE32(fb_width);
-    ppc.GPR[5] = BE32(fb_height);
-    ppc.GPR[6] = BE32(pitch);
-    ppc.CTR = BE32(ppc_boot_addr);
-    Emu68::PPC::PrintContext(&ppc);
+        if (first_boot) {
+            kprintf("[PPC] Waiting for startup\n");
+            spinlock_acquire(&PPCStart);
+            kprintf("[PPC] Starting up!\n");
+        } else {
+            kprintf("[PPC] Restarting after Amiga reset...\n");
+        }
 
-    // CPU 3 already has its local APIC and IDT. The original decrementer
-    // interface is supplied by the shared physical counter and APIC timer.
-    const char* error = ppcTimerInit(PPC_TIMER_VECTOR);
-    if (error) { startupFailure(error); }
-    __asm__ volatile("sti" : : : "memory");
+        PPC_EnterRunning();
 
-    uint32_t low, high;
-    __asm__ volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
-    Emu68::PPC::native_counter_start = ((uint64_t)high << 32) | low;
+        ppc.GPR[3] = BE32((uint32_t)(uintptr_t)framebuffer);
+        ppc.GPR[4] = BE32(fb_width);
+        ppc.GPR[5] = BE32(fb_height);
+        ppc.GPR[6] = BE32(pitch);
+        ppc.CTR = BE32(ppc_boot_addr);
 
-    __m68k_state->PPC_EE_FLAG = &ppc.INT.EXT;
-    ppc.M68K_FLAG = &__m68k_state->INTF.PPC;
-    Emu68::PPC::PPCMainLoop();
-    Emu68::PPC::PrintContext(&ppc);
+        if (first_boot) {
+            Emu68::PPC::PrintContext(&ppc);
+
+            const char* error = ppcTimerInit(PPC_TIMER_VECTOR);
+            if (error) {
+                startupFailure(error);
+            }
+
+            uint32_t low, high;
+            __asm__ volatile("lfence; rdtsc" : "=a"(low), "=d"(high) : : "memory");
+            Emu68::PPC::native_counter_start = ((uint64_t)high << 32) | low;
+            first_boot = false;
+        }
+
+        if (__m68k_state) {
+            __m68k_state->PPC_EE_FLAG = &ppc.INT.EXT;
+            ppc.M68K_FLAG = &__m68k_state->INTF.PPC;
+        }
+
+        __asm__ volatile("sti" : : : "memory");
+        Emu68::PPC::PPCMainLoop();
+        __asm__ volatile("cli" : : : "memory");
+
+        ppcStopDecrementer();
+
+        // A standalone PPC executable returns through PC zero, without a 68k RESET.
+        if (ppc_boot_addr && !ppc.PC) {
+            __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
+            Emu68::PPC::PrintContext(&ppc);
+            return;
+        }
+
+        next_epoch = ppc.JIT_EPOCH + 1;
+        Emu68::PPC::jit_ppc.reset();
+        Emu68::PPC::LRU.clear();
+        for (auto& bucket : Emu68::PPC::ICache) {
+            bucket.clear();
+        }
+
+        __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
+    }
 }
 
 extern "C" void PPCReportInterrupt(int interrupt)

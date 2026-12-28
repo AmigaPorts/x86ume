@@ -115,6 +115,13 @@ static void scheduleTimer(uint64_t now, uint64_t deadline)
     writeApic(APIC_TIMER_INITIAL, count);
 }
 
+void ppcStopDecrementer(void)
+{
+    writeApic(APIC_TIMER_INITIAL, 0);
+    // Ignore any already queued vector until the guest writes DEC again.
+    timer_state = TIMER_IDLE;
+}
+
 void ppcWriteDecrementer(uint32_t value)
 {
     uintptr_t flags;

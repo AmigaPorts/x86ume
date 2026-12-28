@@ -14,9 +14,35 @@
 #include "emu68/x86_64/M68k_ExecutionLoop.h"
 #include "emu68/x86_64/M68k_LRU.h"
 #include "emu68/pc/amiga.h"
+#include "emu68/pc/autoconfig.h"
 
 extern struct M68KState* __m68k_state;
 extern struct List ICache[EMU68_HASHSIZE];
+
+void PPC_PauseForReset(void);
+void PPC_ResumeAfterReset(void);
+
+void do_reset(void)
+{
+    struct M68KState* ctx = __m68k_state;
+
+    kprintf("[JIT] RESET instruction\n");
+    PPC_PauseForReset();
+
+    // Guest drivers own device shutdown. Reset the PC interrupt handshake
+    // and board enumeration without resetting the firmware or guest RAM.
+    uintptr_t flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+    pcResetAutoConfig();
+    pcInitAmigaAbsent();
+    ctx->INTF.IPL = 0;
+#endif
+    ctx->INTF.ARM = 0;
+    ctx->INTF.ARM_err = 0;
+    PPC_ResumeAfterReset();
+    __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
+}
 
 // The dispatcher keeps the guest PC, D0, A0 and A7 live between native units.
 // Retain the original Load/SaveContext stack-bank boundaries.

@@ -16,8 +16,8 @@
 #include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/M68k_Cache.h"
 #include "emu68/pc/timer.h"
-#include "emu68/pc/autoconfig.h"
 
+extern "C" void do_reset(void);
 
 using Emu68::M68k::M68kTranslatorContext;
 using Emu68::M68k::privilegeExit;
@@ -274,11 +274,7 @@ uint32_t EMIT_RESET(struct TranslatorContext* ctx, uint16_t)
     auto branch = e.jump(ABOVE_EQUAL);
     auto entry = tc.save();
 
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-    // Match the original PiStorm reset of its published AutoConfig boards.
-    // Normal standalone loading has no external reset operation.
-    callControl(tc, reinterpret_cast<uintptr_t>(pcResetAutoConfig), NO_REGISTER, false);
-#endif
+    callControl(tc, reinterpret_cast<uintptr_t>(do_reset), NO_REGISTER, false);
     EMIT_AdvancePC(ctx, 2);
     EMIT_FlushPC(ctx);
     tc.stop_translation = true;
@@ -1383,9 +1379,8 @@ static void callControl(M68kTranslatorContext& tc, uintptr_t target, Register re
         (1u << RSI) | (1u << RDI) | (1u << R8) | (1u << R9) | (1u << R10) | (1u << R11);
     uint16_t integers = tc.gpr.getTempAllocMask() & CALLER_SAVED;
     if (result != NO_REGISTER) { integers &= ~(1u << result); }
-    // HPET helpers explicitly compile with general-regs-only. CACR reaches
-    // the ordinary C allocator, so its live vector mappings must be saved.
-    uint16_t vectors = cacr ? tc.fpr.getTempAllocMask() : 0;
+    // RESET and CACR call ordinary C code, which may clobber vector registers.
+    uint16_t vectors = tc.fpr.getTempAllocMask();
     unsigned frame_size = 8 + 16 * __builtin_popcount(vectors), slot = 8;
     e.saveRegisterFrame(integers);
     e.address(Width::QUAD, RSP, Address(RSP, -static_cast<int>(frame_size)));

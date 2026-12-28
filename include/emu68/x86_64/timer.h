@@ -17,6 +17,9 @@ extern "C" {
 // threshold. Returns NULL on success, a diagnostic otherwise.
 const char* ppcTimerInit(unsigned vector);
 
+// Stop the local one-shot on a PPC warm reset. Called with IRQs masked.
+void ppcStopDecrementer(void);
+
 // The PPC JIT's native counterparts of CNTP_TVAL_EL0 reads/writes. Call only
 // on the PPC CPU after initialization. Writes preserve the caller's IRQ mask,
 // interpret the low 32 bits as signed, and rearm interrupt delivery. Reads
