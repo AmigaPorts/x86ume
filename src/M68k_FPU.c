@@ -59,7 +59,8 @@ static int32_t PackedDigit(double value)
 
 packed_t DoubleToPacked(double value, int k)
 {
-    k = ((int8_t)k << 1) >> 1;
+    /* The packed-decimal k-factor is a signed seven-bit field. */
+    k = (k & 0x3f) - (k & 0x40);
 
     int exp = 0;
     packed_t ret;
