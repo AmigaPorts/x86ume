@@ -1469,11 +1469,11 @@ uint32_t EMIT_FMOVECR(struct TranslatorContext* ctx, uint16_t opcode)
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     unsigned offset = extension & 0x7f;
     VectorRegister dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
-    if (offset == 0x0f) {
+    if (offset == C_ZERO) {
         e.logicalVector(VectorLogical::XOR, dest, dest, dest);
     } else {
         Register value = tc.gpr.allocGPR();
-        if (offset == 0x32) {
+        if (offset == C_10P0) {
             e.mov64(value, UINT64_C(0x3ff0000000000000));
             e.integerToVector(Width::QUAD, dest, value);
         } else {
@@ -1487,9 +1487,11 @@ uint32_t EMIT_FMOVECR(struct TranslatorContext* ctx, uint16_t opcode)
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         Register fpsr = static_cast<Register>(RA_ModifyFPSR(ctx));
         // The original uses selector ranges, including reserved zero entries.
-        if (offset <= 0x0f || offset >= 0x30) {
+        if (offset <= C_ZERO || offset >= C_LN2) {
             e.arithmeticImmediate(Arithmetic::AND, Width::LONG, fpsr, ~0x0f000000u);
-            if (offset == 0x0f) { e.arithmeticImmediate(Arithmetic::OR, Width::LONG, fpsr, FPSR_Z); }
+            if (offset == C_ZERO) {
+                e.arithmeticImmediate(Arithmetic::OR, Width::LONG, fpsr, FPSR_Z);
+            }
             host_flags = 0;
         } else {
             VectorRegister zero = tc.fpr.allocFPRegister();
