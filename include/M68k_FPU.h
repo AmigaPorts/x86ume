@@ -9,20 +9,12 @@
 
 #pragma once
 
-#include <stdint.h>
+#include <emu68/m68k/fpu.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef union
-{
-    uint8_t  c[12];
-    uint32_t i[3];
-} packed_t;
-
-double PackedToDouble(packed_t value);
-packed_t DoubleToPacked(double value, int k);
 double TrimDoubleRange(double value);
 const double *FPU_GetConstants(void);
 

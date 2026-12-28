@@ -23,10 +23,6 @@ extern uint8_t reg_Load96;
 extern uint8_t reg_Save96;
 extern uint32_t val_FPIAR;
 
-uint64_t Load96bit(uintptr_t __ignore, uintptr_t base);
-uint64_t Store96bit(uintptr_t value, uintptr_t base);
-
-
 #if defined(__aarch64__)
 void get_Load96(struct TranslatorContext *ctx)
 {

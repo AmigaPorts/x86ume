@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <emu68/m68k/fpu.h>
 #include "support.h"
 
 /* Handles all values. Kept out of line, so that the common case does not need to save registers */
