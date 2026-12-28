@@ -176,7 +176,6 @@ uint32_t EMIT_SBCD_reg(struct TranslatorContext* ctx, uint16_t opcode)
     Register source = tc.gpr.allocGPR(), value = tc.gpr.allocGPR();
     Register dest;
     if (opcode & 8) {
-        kprintf("[ERROR] SBCD mem is not yet fixed!\n");
         Register base = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 8 + source_guest));
         dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 8 + dest_guest));
         // Source predecrement and load precede the destination, including
@@ -186,7 +185,6 @@ uint32_t EMIT_SBCD_reg(struct TranslatorContext* ctx, uint16_t opcode)
         e.address(Width::QUAD, dest, Address(dest, dest_guest == 7 ? -2 : -1));
         e.load8(value, dest);
     } else {
-        kprintf("[ERROR] SBCD is not yet fixed!!!\n");
         Register input = static_cast<Register>(RA_MapM68kRegister(ctx, source_guest));
         dest = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, dest_guest));
         e.extend(Width::BYTE, Width::LONG, source, input, false);
