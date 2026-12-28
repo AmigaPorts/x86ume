@@ -383,8 +383,8 @@ uint32_t EMIT_FMOVEControl(struct TranslatorContext* ctx, uint16_t opcode)
         if (from_control) { value = RA_MapM68kRegisterForWrite(ctx, (opcode & 7) + 8 * mode); }
         else { EMIT_LoadFromEffectiveAddress(ctx, 4, &value, opcode & 0x3f, &ext_words, 1, nullptr); }
         Register native = static_cast<Register>(value);
-        // The original direct-register paths accept only one selected control:
-        // FPCR/FPSR with Dn, or FPIAR with An. Other masks leave state unchanged.
+
+        // Dn accepts any single control register. An only accepts FPIAR.
         if (!mode && (mask == 4 || mask == 2)) {
             Register control = static_cast<Register>(mask == 4 ?
                 (from_control ? RA_GetFPCR(ctx) : RA_ModifyFPCR(ctx)) :
@@ -395,7 +395,7 @@ uint32_t EMIT_FMOVEControl(struct TranslatorContext* ctx, uint16_t opcode)
                 setFPCRRounding(tc, control, scratch);
                 tc.gpr.freeGPR(scratch);
             }
-        } else if (mode == 1 && mask == 1) {
+        } else if (mask == 1) {
             if (from_control) {
                 if (val_FPIAR != UINT32_MAX) { e.mov32(native, val_FPIAR); }
                 else {
