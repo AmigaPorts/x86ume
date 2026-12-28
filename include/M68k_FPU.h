@@ -17,6 +17,7 @@ extern "C" {
 
 double TrimDoubleRange(double value);
 const double *FPU_GetConstants(void);
+extern uint8_t FPUDataSize[8];
 
 #ifdef __cplusplus
 }

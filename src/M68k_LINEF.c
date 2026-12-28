@@ -179,7 +179,6 @@ struct rq FPU_FMOD(double dst, double src)
     return FPU_Remainder(dst, src, 1);
 }
 
-#if defined(__aarch64__)
 #if 0
 void PolySine(void);
 void  __attribute__((used)) stub_PolySine(void)
@@ -328,6 +327,7 @@ uint8_t FPUDataSize[] = {
     [SIZE_B] = 1
 };
 
+#if defined(__aarch64__)
 static const uint8_t IntTable[32] = {
     [1] = 0b1110000,
     [2] = 0b0000000,

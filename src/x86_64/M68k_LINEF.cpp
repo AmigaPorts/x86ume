@@ -732,8 +732,7 @@ void FPU_StoreData(struct TranslatorContext* ctx, uint8_t reg, uint16_t opcode,
     VectorRegister source = static_cast<VectorRegister>(reg);
     unsigned size = (opcode2 >> 10) & 7;
     unsigned mode = (opcode >> 3) & 7;
-    static constexpr unsigned DATA_SIZE[] = {4, 4, 12, 12, 2, 8, 1, 12};
-    unsigned bytes = DATA_SIZE[size];
+    unsigned bytes = FPUDataSize[size];
     if (mode == 0 && size != 0 && size != 1 && size != 4 && size != 6) {
         kprintf("[JIT] LineF: wrong argument size %d for Dn access\n", size);
         return;
@@ -870,8 +869,7 @@ void FPU_FetchData(struct TranslatorContext* ctx, uint8_t* reg, uint16_t opcode,
     if (*reg == 0xff) { *reg = RA_AllocFPURegister(ctx); }
     VectorRegister dest = static_cast<VectorRegister>(*reg);
     unsigned ea = opcode & 63, mode = ea >> 3, size = (opcode2 >> 10) & 7;
-    static constexpr unsigned DATA_SIZE[] = {4, 4, 12, 12, 2, 8, 1, 12};
-    unsigned bytes = DATA_SIZE[size];
+    unsigned bytes = FPUDataSize[size];
     if (!mode) {
         if (size != 0 && size != 1 && size != 4 && size != 6) {
             kprintf("[JIT] LineF: wrong argument size %d for Dn access at %08x\n", size, ctx->tc_M68kCodePtr - 1);
