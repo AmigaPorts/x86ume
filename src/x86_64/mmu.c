@@ -846,6 +846,7 @@ void mmu_init(void)
     mmuInvalidateTlb();
     const char* error = pcCheckMemory();
     if (error) {
+        setup_serial();
         kprintf("[MMU] %s\n", error);
         for (;;) {
             cpu_wait();

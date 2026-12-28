@@ -22,17 +22,11 @@ extern struct List ICache[EMU68_HASHSIZE];
 void PPC_PauseForReset(void);
 void PPC_ResumeAfterReset(void);
 
-void do_reset(void)
+// The PPC is paused and interrupts are masked. Guest drivers own device shutdown.
+void reset_hardware(void)
 {
     struct M68KState* ctx = __m68k_state;
 
-    kprintf("[JIT] RESET instruction\n");
-    PPC_PauseForReset();
-
-    // Guest drivers own device shutdown. Reset the PC interrupt handshake
-    // and board enumeration without resetting the firmware or guest RAM.
-    uintptr_t flags;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
     pcResetAutoConfig();
     pcInitAmigaAbsent();
@@ -40,6 +34,16 @@ void do_reset(void)
 #endif
     ctx->INTF.ARM = 0;
     ctx->INTF.ARM_err = 0;
+}
+
+void do_reset(void)
+{
+    kprintf("[JIT] RESET instruction\n");
+    PPC_PauseForReset();
+
+    uintptr_t flags;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
+    reset_hardware();
     PPC_ResumeAfterReset();
     __asm__ volatile("push %0; popfq" : : "r"(flags) : "memory", "cc");
 }

@@ -21,6 +21,26 @@ extern const char _verstring_object[];
 uint32_t _vernumber_object[3] = { VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH };
 extern uintptr_t unicam_size;
 
+/* JIT sizes are big-endian MiB cells. Keep the kernel below them 2 MiB aligned. */
+static void fix_jit_size(of_property_t *p)
+{
+    if (p->op_length < sizeof(uint32_t)) {
+        return;
+    }
+
+    uint32_t *cell = p->op_value;
+    uint32_t size = BE32(*cell);
+
+    if (size < 4) {
+        size = 4;
+    } else if (size != UINT32_MAX) {
+        // Leave an overflowing request for pcCheckMemory to reject.
+        size = (size + 1) & ~1u;
+    }
+
+    *cell = BE32(size);
+}
+
 void configureEmu68(void)
 {
     of_property_t *p = NULL;
@@ -74,12 +94,16 @@ void configureEmu68(void)
     {
         uint32_t size = BE32(KERNEL_JIT_PAGES * 2);
         dt_add_property(e, "m68k-jit-size", &size, 4);
+    } else {
+        fix_jit_size(p);
     }
 
     if ((p = dt_find_property(e, "ppc-jit-size")) == NULL)
     {
         uint32_t size = BE32(KERNEL_JIT_PAGES * 2);
         dt_add_property(e, "ppc-jit-size", &size, 4);
+    } else {
+        fix_jit_size(p);
     }
 
     int is_bcm2711 = !!dt_find_node("/scb");

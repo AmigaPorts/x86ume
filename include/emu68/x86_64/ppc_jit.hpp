@@ -15,6 +15,7 @@
 #include <emu68/ppc/PPCState.hpp>
 #include <emu68/ppc/Emit.hpp>
 #include <emu68/ppc/PPCTranslationUnit.hpp>
+#include <emu68/ppc/PPCLocalState.hpp>
 
 #include "M68k.h"
 
@@ -38,15 +39,6 @@ static inline struct PPCState *GET_HOST_CTX()
 {
     return ppc_context;
 }
-
-#define GPRn(n) (n)
-#define FPRn(n) (n)
-#define CRn     32
-#define XERn    33
-#define LRn     34
-#define CTRn    35
-#define FPSCRn  36
-#define PCn     37
 
 namespace Emit {
 

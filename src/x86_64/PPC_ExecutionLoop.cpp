@@ -306,6 +306,12 @@ extern "C" void PPC_PauseForReset(void)
     }
 }
 
+/* After PPC_PauseForReset(): nonzero if the PPC did not stop in time */
+extern "C" int PPC_IsRunning(void)
+{
+    return __atomic_load_n(&g_ppc_run_state, __ATOMIC_ACQUIRE) == PPC_RUNNING;
+}
+
 extern "C" void PPC_ResumeAfterReset(void)
 {
     /*
@@ -354,6 +360,11 @@ extern "C" void StartupPPC()
 
     for (;;) {
         Emu68::PPC::InitContext(&ppc);
+
+        // FPSCR is clear. Restore round-to-nearest on the host as well.
+        const uint32_t mxcsr = 0x1f80;
+        __asm__ volatile("ldmxcsr %0" : : "m"(mxcsr) : "memory");
+
         ppc.JIT_EPOCH = next_epoch;
 #if EMU68_PPC_CHAINING
         ppc.JUMP_CACHE = Emu68::PPC::jump_cache.getTargets();
@@ -414,6 +425,9 @@ extern "C" void StartupPPC()
         for (auto& bucket : Emu68::PPC::ICache) {
             bucket.clear();
         }
+
+        // Discard any powerpc.library base left in the boot stack before parking.
+        bzero(Emu68::PPC::ppc_tmp_stack, sizeof(Emu68::PPC::ppc_tmp_stack));
 
         __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
     }
