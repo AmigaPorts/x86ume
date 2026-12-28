@@ -507,12 +507,15 @@ void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout)
 // The PC discovers PCI after installing RAM and the firmware framebuffer.
 // Exclude those mappings and live low BARs before allocating high windows.
 // The ROM and debug page were already reserved at startup.
-static const char* reserveOccupied(const struct PciLayout* layout, const struct PcPciRoots* roots)
+static const char* reserveOccupied(const struct PciLayout* layout, const struct PcPciRoots* roots,
+    const struct PcAcpiRegister* registers)
 {
     uint64_t start = AS_BASE;
     uint64_t reserved = 0;
     uint64_t firmware_end = 0;
     int firmware_ram = 0;
+    uint64_t register_end = 0;
+    int device = 0;
 
     while (start < 0xff000000) {
         int blocked;
@@ -530,6 +533,21 @@ static const char* reserveOccupied(const struct PciLayout* layout, const struct 
                 }
             }
         }
+
+        // A fixed ACPI consumer can share a host aperture without being a BAR.
+        // Protect its pages from relocation only. The normal mapping checks
+        // still decide which identity ranges the guest can actually access.
+        if (start >= register_end) {
+            register_end = 0xff000000;
+            device = 0;
+            for (const struct PcAcpiRegister* reg = registers; reg; reg = reg->next) {
+                uint64_t offset = reg->address & (AS_PAGE_SIZE - 1);
+                uint64_t length = (offset + reg->size + AS_PAGE_SIZE - 1) & ~(uint64_t)(AS_PAGE_SIZE - 1);
+                clipReservation(start, reg->address - offset, length, &register_end, &device);
+            }
+        }
+        blocked |= device;
+        end = minimum(end, register_end);
 
         if (start < 0xf2000000) {
             if (start >= firmware_end) {
@@ -640,7 +658,7 @@ const char* pcCheckPciMemoryWindows(const struct PcPciRoots* roots, const struct
 }
 
 const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
-    struct PcPciMemoryLayout* result)
+    const struct PcAcpiRegister* registers, struct PcPciMemoryLayout* result)
 {
     if (!result || result->ranges || result->host_count || result->mappings || result->mapping_count) {
         return "Invalid PCI memory layout request";
@@ -658,7 +676,7 @@ const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciCo
         error = checkAssigned(&roots->entries[i]);
         if (error) { return error; }
     }
-    error = reserveOccupied(&layout, roots);
+    error = reserveOccupied(&layout, roots, registers);
     if (error) {
         return error;
     }

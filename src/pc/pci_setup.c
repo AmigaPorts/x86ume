@@ -144,7 +144,7 @@ const char* pcSetupPci(void)
         }
         if (!error) { error = pcMapPciConfig(configs, count); }
         if (!error) { error = pcReadPciAssignedMemory(&roots, configs, &acpi); }
-        if (!error) { error = pcPlanPciMemory(&roots, configs, &memory); }
+        if (!error) { error = pcPlanPciMemory(&roots, configs, devices.registers, &memory); }
         if (!error && count) {
             hosts = tlsf_malloc(tlsf, count * sizeof(*hosts));
             if (!hosts) { error = "Cannot allocate PCI publication descriptions"; }

@@ -242,6 +242,10 @@ static void number(struct AcpiTreeBuilder* builder, of_node_t* node,
     else { evaluationError(builder, node, name, status); }
 }
 
+static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
+    const struct PcPciMemoryMapping* mappings, uint32_t mapping_count,
+    const struct PcAcpiMadt* madt, const struct PcInterruptDomain* domains);
+
 static void resourceTemplate(struct AcpiTreeBuilder* builder, of_node_t* node,
     uacpi_namespace_node* source, const char* method, const char* name)
 {
@@ -413,6 +417,12 @@ static uacpi_iteration_decision describeDevice(void* context, uacpi_namespace_no
         textProperty(builder, node, "status", "fail");
     }
     resourceTemplate(builder, node, source, "_CRS", "acpi,crs");
+    // Keep active fixed MMIO free for identity translation when placing high BARs.
+    // Decode the snapshot without evaluating firmware a second time.
+    if (type == UACPI_OBJECT_DEVICE && status == UACPI_STATUS_OK && (state & 3) == 3 &&
+        !uacpi_namespace_node_is_alias(source)) {
+        assignedResources(builder, node, NULL, 0, NULL, NULL);
+    }
     resourceTemplate(builder, node, source, "_PRS", "acpi,prs");
     resourceTemplate(builder, node, source, "_DMA", "acpi,dma");
     ++builder->tree.devices;
@@ -461,7 +471,7 @@ static void firmwareTables(struct AcpiTreeBuilder* builder)
 
 const char* pcReadAcpiTree(struct PcAcpiTree* result)
 {
-    if (!result || result->root || result->allocations || result->devices) {
+    if (!result || result->root || result->allocations || result->devices || result->registers) {
         return "Invalid ACPI device-tree snapshot request";
     }
     if (uacpi_get_current_init_level() != UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED) {
@@ -620,18 +630,22 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
     const uint8_t* bytes = crs->op_value;
     // The smallest fixed-I/O descriptor needs four bytes. Reserve enough space
     // for register pairs and their original descriptor indices together.
+    // Before the MADT domains and PCI layout exist, collect physical spans only.
+    // Publication later checks the actual mappings and resolves interrupts.
+    const int collecting = !madt;
+    const struct PcAcpiRegister* spans = builder->tree.registers;
     size_t capacity = crs->op_length / 4 + 1;
-    uint32_t* registers = uacpi_kernel_alloc(capacity * 3 * sizeof(uint32_t));
+    uint32_t* registers = collecting ? NULL : uacpi_kernel_alloc(capacity * 3 * sizeof(uint32_t));
     size_t irq_capacity = crs->op_length / 3 + 1;
-    uint32_t* interrupts = uacpi_kernel_alloc(irq_capacity * 4 * sizeof(uint32_t));
-    if (!registers || !interrupts) {
+    uint32_t* interrupts = collecting ? NULL : uacpi_kernel_alloc(irq_capacity * 4 * sizeof(uint32_t));
+    if (!collecting && (!registers || !interrupts)) {
         uacpi_kernel_free(registers);
         uacpi_kernel_free(interrupts);
         builder->error = "Cannot allocate ACPI resource descriptions";
         return;
     }
-    uint32_t* indices = registers + capacity * 2;
-    uint32_t* irq_indices = interrupts + irq_capacity * 3;
+    uint32_t* indices = collecting ? NULL : registers + capacity * 2;
+    uint32_t* irq_indices = collecting ? NULL : interrupts + irq_capacity * 3;
     uint32_t count = 0, irq_count = 0, index = 0, offset = 0;
     const char* error = NULL;
     const char* irq_error = NULL;
@@ -673,8 +687,16 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
             uint64_t physical = 0, size = 0;
             uint32_t address;
             int writable, io;
-            if (registerResource(resource, &physical, &size, &writable, &io) && size <= UINT32_MAX &&
-                (io ? pcIoPortAddress(physical, size, &address) :
+            int fixed = registerResource(resource, &physical, &size, &writable, &io) && size <= UINT32_MAX;
+            if (collecting) {
+                if (fixed && !io && physical <= UINT32_MAX && size <= UINT64_C(0x100000000) - physical) {
+                    struct PcAcpiRegister* span = allocate(builder, sizeof(*span));
+                    if (span) {
+                        *span = (struct PcAcpiRegister){spans, physical, size};
+                        spans = span;
+                    }
+                }
+            } else if (fixed && (io ? pcIoPortAddress(physical, size, &address) :
                     guestAddress(physical, size, writable, mappings, mapping_count, &address))) {
                 registers[2 * count] = BE32(address);
                 registers[2 * count + 1] = BE32(size);
@@ -682,7 +704,7 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
             }
             uacpi_free_resource(resource);
         }
-        if (!irq_error && ((tag & 0xf8) == 0x20 || tag == 0x89)) {
+        if (!collecting && !irq_error && ((tag & 0xf8) == 0x20 || tag == 0x89)) {
             uacpi_resource* resource = NULL;
             uacpi_data_view view = {.const_data = bytes + offset, .length = length};
             uacpi_status status = uacpi_get_resource_from_buffer(view, &resource);
@@ -715,6 +737,12 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
         ++index;
     }
     if (!error && !end) { error = "Missing resource EndTag"; }
+    if (collecting) {
+        if (!error && !builder->error) {
+            builder->tree.registers = spans;
+        }
+        return;
+    }
     if (error) { textProperty(builder, node, "acpi,reg-error", error); }
     else if (count) {
         property(builder, node, "reg", registers, count * 2 * sizeof(uint32_t));

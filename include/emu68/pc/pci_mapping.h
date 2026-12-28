@@ -66,7 +66,7 @@ const char* pcCheckPciLowBarMemory(const struct PcAcpi* acpi, const struct PcPci
 // No mapping, register writes, BAR assignment or publication. Input is immutable;
 // start with an empty result. Every error frees temporary allocations.
 const char* pcPlanPciMemory(const struct PcPciRoots* roots, const struct PcPciConfigMapping* configs,
-    struct PcPciMemoryLayout* result);
+    const struct PcAcpiRegister* registers, struct PcPciMemoryLayout* result);
 void pcFreePciMemoryLayout(struct PcPciMemoryLayout* layout);
 
 // Check the mandatory relocated windows of validated PcPciRoots before

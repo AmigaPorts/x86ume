@@ -12,6 +12,7 @@ struct PcAcpiTree {
     of_node_t* root;
     void* allocations;
     uint32_t devices;
+    const struct PcAcpiRegister* registers;
 };
 
 // Snapshot every Device, Processor, ThermalZone and PowerResource in the live

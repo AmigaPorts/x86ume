@@ -7,6 +7,13 @@
 extern "C" {
 #endif
 
+// Fixed consumer MMIO from the active namespace, owned by its snapshot.
+struct PcAcpiRegister {
+    const struct PcAcpiRegister* next;
+    uint32_t address;
+    uint32_t size;
+};
+
 struct PcAcpi {
     uintptr_t physical_window;
     uint64_t window_size;
