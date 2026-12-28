@@ -431,17 +431,6 @@ void  __attribute__((used)) stub_PolyCosineSingle(void)
 }
 #endif
 
-enum FPUOpSize {
-    SIZE_L = 0,
-    SIZE_S = 1,
-    SIZE_X = 2,
-    SIZE_P = 3,
-    SIZE_W = 4,
-    SIZE_D = 5,
-    SIZE_B = 6,
-    SIZE_Pdyn = 7,
-};
-
 uint8_t FPUDataSize[] = {
     [SIZE_L] = 4,
     [SIZE_S] = 4,
@@ -3980,7 +3969,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         }
     }
     /* FMOVE to MEM */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xe07f) == 0x6000 || (opcode2 & 0xfc00) == 0x6c00 || (opcode2 & 0xfc0f) == 0x7c00))
+    else if (M68K_IsFMoveToMem(opcode, opcode2))
     {
         uint8_t fp_src = (opcode2 >> 7) & 7;
         fp_src = RA_MapFPURegister(ctx, fp_src);
