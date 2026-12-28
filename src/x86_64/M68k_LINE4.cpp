@@ -476,6 +476,13 @@ static void retryMaskedStop(Emitter& e, Register delay, size_t retry)
     e.bind(repeat, retry);
 }
 
+// A store by the PPC core can wake STOP without raising a local APIC IRQ.
+static void testStopRequests(Emitter& e)
+{
+    e.testImmediate(Width::QUAD, Address(M68kTranslatorContext::NATIVE_CTX,
+        offsetof(M68KState, INT64)), UINT32_MAX);
+}
+
 // STOP at IPL 6/7 must resume on a pending IRQ without delivering it. HLT
 // cannot do that with IF clear. Inspect the initialized local APIC's IRR while
 // keeping IF clear; leave the request pending for the ordinary execution loop.
@@ -500,6 +507,8 @@ static void waitForMaskedInterrupt(M68kTranslatorContext& tc)
     e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, RCX, 16);
     auto next = e.jump(NOT_SIGN);
     e.bind(next, scan);
+    testStopRequests(e);
+    auto pending_guest = e.jump(NOT_EQUAL);
     retryMaskedStop(e, RDX, retry);
 
     e.bind(x2apic, e.size());
@@ -515,9 +524,13 @@ static void waitForMaskedInterrupt(M68kTranslatorContext& tc)
     e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, RCX, 0x820);
     next = e.jump(ABOVE_EQUAL);
     e.bind(next, scan);
+    testStopRequests(e);
+    auto pending_x2_guest = e.jump(NOT_EQUAL);
     retryMaskedStop(e, R11, retry);
     e.bind(pending, e.size());
+    e.bind(pending_guest, e.size());
     e.bind(pending_x2, e.size());
+    e.bind(pending_x2_guest, e.size());
     EMIT_RestoreRegFrame(&tc, mask);
 }
 
@@ -544,36 +557,36 @@ uint32_t EMIT_STOP(struct TranslatorContext* ctx, uint16_t)
     bool masked = (next & SR_IPL) >= (6 << SRB_IPL);
     Register timer = static_cast<Register>(RA_AllocARMRegister(ctx));
     Register start = static_cast<Register>(RA_AllocARMRegister(ctx));
-    // x86 accepts the vector before the native handoff. Once it is in ISR,
-    // HLT cannot observe it again, unlike ARM WFI with an unacknowledged IRQ.
-    // Exclude arrival while testing the retained native notification; STI/HLT
-    // must remain adjacent to cover an IRQ arriving after the test as well.
+    // Test all sources before sleeping. The execution loop applies the
+    // guest IPL when deciding whether to take the interrupt.
     e.maskInterrupts(true);
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-    // Software requests need no new host IRQ to release STOP. Respect the
-    // requested guest IPL rather than sleeping with an eligible request queued.
-    Register pending_level = static_cast<Register>(RA_AllocARMRegister(ctx));
-    e.load8(pending_level, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INTF.IPL));
-    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, pending_level, (next & SR_IPL) >> SRB_IPL);
-    RA_FreeARMRegister(ctx, pending_level);
-    auto software_pending = e.jump(ABOVE);
-#endif
-    e.testImmediate(Width::WORD, Address(M68kTranslatorContext::NATIVE_CTX,
-        offsetof(M68KState, INTF.ARM)), 0xffff);
+    testStopRequests(e);
     auto wait = e.jump(EQUAL);
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-    e.bind(software_pending, e.size());
-#endif
-    if (!masked) { e.maskInterrupts(false); }
+    if (!masked) {
+        e.maskInterrupts(false);
+    }
     auto accepted = e.jump();
+
     e.bind(wait, e.size());
     e.mov64(timer, pcTimerCounterAddress());
     e.load64(start, timer);
     if (masked) {
         waitForMaskedInterrupt(tc);
+    } else if (globals.ppc_enable) {
+        // A PPC store cannot wake HLT. Poll the shared word with IRQs enabled.
+        e.maskInterrupts(false);
+        size_t retry = e.size();
+        e.pause();
+        testStopRequests(e);
+        e.bind(e.jump(EQUAL), retry);
     } else {
+        // Keep STI/HLT adjacent and ignore unrelated wakeups such as TLB NMIs.
+        size_t retry = e.size();
         e.maskInterrupts(false);
         e.halt();
+        e.maskInterrupts(true);
+        testStopRequests(e);
+        e.bind(e.jump(EQUAL), retry);
     }
 
     e.load64(timer, timer);

@@ -182,12 +182,16 @@ static void ppcServiceTimer(void)
 }
 
 // Save the SysV caller-saved registers plus RBX (entry kind) and RBP
-// (unaligned stack). All callees preserve R12-R15. Only the timer sends EOI.
+// (unaligned stack). All callees preserve R12-R15. The guest owns EOI for external devices.
 __asm__(
 ".text\n.global ppcExternalInterrupt\n.type ppcExternalInterrupt, @function\n"
 "ppcExternalInterrupt:\n"
 "    push %rbx\n    mov $0x500, %ebx\n    jmp 1f\n"
 ".size ppcExternalInterrupt, .-ppcExternalInterrupt\n"
+".global ppcUnexpectedInterrupt\n.type ppcUnexpectedInterrupt, @function\n"
+"ppcUnexpectedInterrupt:\n"
+"    push %rbx\n    mov $-1, %ebx\n    jmp 1f\n"
+".size ppcUnexpectedInterrupt, .-ppcUnexpectedInterrupt\n"
 ".global ppcTimerInterrupt\n.type ppcTimerInterrupt, @function\n"
 "ppcTimerInterrupt:\n"
 "    push %rbx\n    xor %ebx, %ebx\n"
@@ -197,8 +201,9 @@ __asm__(
 "    cld\n    mov %rsp, %rbp\n    sub $896, %rsp\n    and $-64, %rsp\n"
 "    mov %rsp, %rdi\n    call cpuSaveFpState\n"
 "    fninit\n    movl $0x1f80, 832(%rsp)\n    ldmxcsr 832(%rsp)\n"
-"    test %ebx, %ebx\n    jz 2f\n"
+"    test %ebx, %ebx\n    jz 2f\n    js 4f\n"
 "    mov %ebx, %edi\n    call PPCReportInterrupt\n    jmp 3f\n"
+"4:  call cpuEndInterrupt\n    jmp 3f\n"
 "2:  call ppcServiceTimer\n"
 "3:  mov %rsp, %rdi\n    call cpuRestoreFpState\n    mov %rbp, %rsp\n"
 "    pop %r11\n    pop %r10\n    pop %r9\n    pop %r8\n"

@@ -142,6 +142,9 @@ static void initCpuTables(unsigned cpu, uintptr_t stack)
             vectors[i].handler = ppcExternalInterrupt;
         }
         vectors[PPC_TIMER_VECTOR].handler = ppcTimerInterrupt;
+        for (unsigned i = PPC_TIMER_VECTOR + 1; i < 255; ++i) {
+            vectors[i].handler = ppcUnexpectedInterrupt;
+        }
     }
     const char* error = cpuInitTables(&cpu_tables[cpu], vectors, stack,
         (uintptr_t)(nmi_stacks[cpu] + sizeof(nmi_stacks[cpu])),

@@ -34,6 +34,9 @@ void ppcTimerInterrupt(void);
 // Report an external interrupt. The guest controller owns the local EOI.
 void ppcExternalInterrupt(void);
 
+// Complete unexpected local IRQs. The spurious vector has its own entry.
+void ppcUnexpectedInterrupt(void);
+
 #ifdef __cplusplus
 }
 #endif

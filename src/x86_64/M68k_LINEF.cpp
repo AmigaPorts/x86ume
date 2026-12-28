@@ -499,8 +499,22 @@ uint32_t EMIT_FMOVEControl(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
-// Native form of src/math/96bit.c's stored-format conversion. Preserve its
-// truncation and wrapped exponent policy, including noncanonical inputs.
+// The cold subnormal paths need CL. The allocator can put either operand in RCX.
+static void shiftExtended(Emitter& e, Shift operation, Register value, Register count)
+{
+    if (count != RCX) {
+        e.exchange(count, RCX);
+    }
+
+    e.shiftCl(operation, Width::QUAD, value == RCX ? count : value);
+
+    if (count != RCX) {
+        e.exchange(count, RCX);
+    }
+}
+
+// Native equivalent of src/math/96bit.c. Keep the normal range inline and
+// truncate the fraction only after checking for a double subnormal.
 static void loadExtended(M68kTranslatorContext& tc, VectorRegister dest, Register base,
     int32_t offset, Register value, Register exponent, Register mantissa)
 {
@@ -510,19 +524,14 @@ static void loadExtended(M68kTranslatorContext& tc, VectorRegister dest, Registe
     e.load64(mantissa, base, offset + 4);
     e.swap64(mantissa);
     e.mov32(value, exponent);
-    e.shift(Shift::SHL, Width::QUAD, value, 48);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, exponent, 0x7fff);
-    auto nonzero_exponent = e.jump(NOT_EQUAL);
-    e.test(Width::QUAD, mantissa, mantissa);
-    auto zero = e.jump(EQUAL);
-    e.bind(nonzero_exponent, e.size());
-    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 0x7fff);
-    auto special = e.jump(EQUAL);
-
-    e.shift(Shift::SHR, Width::QUAD, value, 63);
+    e.shiftRight32(value, 15);
     e.shift(Shift::SHL, Width::QUAD, value, 63);
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, exponent, 0x7fff);
     e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, exponent, 0x3c00);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, exponent, 0x7ff);
+    auto tiny = e.jump(LESS_EQUAL);
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 0x7ff);
+    auto large = e.jump(ABOVE_EQUAL);
+
     e.shift(Shift::SHL, Width::QUAD, exponent, 52);
     e.arithmetic(Arithmetic::OR, Width::QUAD, value, exponent);
     e.shift(Shift::SHL, Width::QUAD, mantissa, 1);
@@ -530,18 +539,36 @@ static void loadExtended(M68kTranslatorContext& tc, VectorRegister dest, Registe
     e.arithmetic(Arithmetic::OR, Width::QUAD, value, mantissa);
     auto ordinary = e.jump();
 
-    e.bind(special, e.size());
+    e.bind(tiny, e.size());
+    // Shift by 12 - e. Counts >= 64 underflow to signed zero, including
+    // all extended denormals. CL would wrap these counts modulo 64.
+    e.negate(Width::LONG, exponent);
+    e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, exponent, 12);
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 64);
+    auto underflow = e.jump(ABOVE_EQUAL);
+    shiftExtended(e, Shift::SHR, mantissa, exponent);
+    e.arithmetic(Arithmetic::OR, Width::QUAD, value, mantissa);
+    auto subnormal = e.jump();
+
+    e.bind(large, e.size());
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 0x7fff - 0x3c00);
+    e.mov64(exponent, UINT64_C(0x7ff0000000000000));
+    auto overflow = e.jump(NOT_EQUAL);
     e.shift(Shift::SHL, Width::QUAD, mantissa, 1);
     auto infinity = e.jump(EQUAL);
-    e.mov64(mantissa, UINT64_C(0x0000ffffffffffff));
+    e.shift(Shift::SHR, Width::QUAD, mantissa, 12);
+    auto payload = e.jump(NOT_EQUAL);
+    // A NaN with only discarded payload bits must remain a NaN.
+    e.mov64(mantissa, UINT64_C(0x0008000000000000));
+    e.bind(payload, e.size());
     e.arithmetic(Arithmetic::OR, Width::QUAD, value, mantissa);
-    auto nan = e.jump();
     e.bind(infinity, e.size());
-    e.shift(Shift::SHR, Width::QUAD, value, 52);
-    e.shift(Shift::SHL, Width::QUAD, value, 52);
-    e.bind(zero, e.size());
+    e.bind(overflow, e.size());
+    e.arithmetic(Arithmetic::OR, Width::QUAD, value, exponent);
+
+    e.bind(underflow, e.size());
+    e.bind(subnormal, e.size());
     e.bind(ordinary, e.size());
-    e.bind(nan, e.size());
     e.integerToVector(Width::QUAD, dest, value);
     host_flags = 0;
 }
@@ -554,50 +581,58 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
     e.mov64(exponent, value);
     e.shift(Shift::SHL, Width::QUAD, exponent, 1);
     auto zero = e.jump(EQUAL);
-    // The sign has already shifted out. The top eleven bits are the exponent.
     e.shift(Shift::SHR, Width::QUAD, exponent, 53);
+    auto subnormal = e.jump(EQUAL);
     e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, exponent, 0x7ff);
     auto special = e.jump(EQUAL);
 
     e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, exponent, 0x3c00);
-    // Shift the converted exponent into place and rotate in the source sign.
-    e.shift(Shift::SHL, Width::LONG, exponent, 17);
+    size_t normal = e.size();
+    e.shiftLeft32(exponent, 17);
     e.bit(Bit::TEST, Width::QUAD, value, uint8_t(63));
     e.shift(Shift::RCR, Width::LONG, exponent, 1);
     e.swap32(exponent);
     e.store32(exponent, base, offset);
-    // Align the 52 fraction bits beneath the explicit integer bit.
     e.shift(Shift::SHL, Width::QUAD, value, 11);
     e.bit(Bit::SET, Width::QUAD, value, uint8_t(63));
+    size_t fraction = e.size();
     e.swap64(value);
     e.store64(value, base, offset + 4);
     auto ordinary = e.jump();
+
+    e.bind(subnormal, e.size());
+    // A nonzero fraction with highest bit n has exponent n - 1074.
+    e.mov64(mantissa, value);
+    e.bit(Bit::RESET, Width::QUAD, mantissa, uint8_t(63));
+    e.bitScan(Width::QUAD, exponent, mantissa, true);
+    e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, exponent, 63);
+    shiftExtended(e, Shift::SHL, mantissa, exponent);
+    e.negate(Width::LONG, exponent);
+    e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, exponent, 0x3fff - 1074 + 63);
+    e.shiftLeft32(exponent, 17);
+    e.bit(Bit::TEST, Width::QUAD, value, uint8_t(63));
+    e.shift(Shift::RCR, Width::LONG, exponent, 1);
+    e.swap32(exponent);
+    e.store32(exponent, base, offset);
+    e.mov64(value, mantissa);
+    e.bind(e.jump(), fraction);
 
     e.bind(special, e.size());
     e.mov64(mantissa, value);
     e.shift(Shift::SHL, Width::QUAD, mantissa, 12);
     auto infinity = e.jump(EQUAL);
-    // NaN's stored exponent is 0x7fff with the source sign at bit 7
-    // of the native word written to big-endian guest memory.
-    e.shift(Shift::SHR, Width::QUAD, value, 63);
-    e.shift(Shift::SHL, Width::LONG, value, 7);
-    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, value, 0xff7f);
-    e.store32(value, base, offset);
-    e.mov64(mantissa, UINT64_MAX);
-    e.store64(mantissa, base, offset + 4);
-    auto nan = e.jump();
+    e.mov32(exponent, 0x7fff);
+    e.bind(e.jump(), normal);
 
     e.bind(infinity, e.size());
     e.mov64(mantissa, UINT64_C(0x000f000000000000));
     e.arithmetic(Arithmetic::OR, Width::QUAD, value, mantissa);
     e.bind(zero, e.size());
-    // Zero/infinity use the original eight-byte value and four-byte zero.
     e.swap64(value);
     e.store64(value, base, offset);
     e.mov32(mantissa, 0);
     e.store32(mantissa, base, offset + 8);
     e.bind(ordinary, e.size());
-    e.bind(nan, e.size());
     host_flags = 0;
 }
 

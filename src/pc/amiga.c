@@ -77,7 +77,9 @@ int pcReportAmigaInterrupt(struct M68KState* context)
 
 void pcInitAmigaAbsent(void)
 {
-    interrupt_enable = 0;
+    // Like the standalone ARM target, allow native level 6 until the
+    // guest explicitly changes the interrupt mask.
+    interrupt_enable = INTERRUPT_MASTER | INTERRUPT_EXTER;
     interrupt_request = 0;
     native_pending = 0;
     active = 1;
@@ -163,19 +165,24 @@ int pcWriteAmigaAbsent(uint64_t value, uint64_t second, uint64_t address, unsign
     // These are word registers. Split wider transfers into their ordered bus
     // words; other writes retain the absent-device policy. No chip generates
     // requests here: only guest INTREQ writes and native IRQ arrival do so.
-    if (!(address & 1)) {
-        for (unsigned i = 0; i + 1 < size; i += 2) {
-            uint64_t word_address = address + i;
-            uint64_t bytes = (i < 8 ? value : second) >> (8 * (i & 7));
-            uint16_t bits = ((bytes & 255) << 8) | ((bytes >> 8) & 255);
+    if (size >= 2 && address < INTREQ + 2 && address + size >= INTENA + 2) {
+        // The fault decoder supplies the bytes in native order. A word can
+        // straddle the two halves of an unaligned 16-byte transfer.
+        __uint128_t bytes = ((__uint128_t)second << 64) | value;
 
+        for (uint64_t word_address = INTENA; word_address <= INTREQ; word_address += 2) {
+            if (address > word_address || address + size < word_address + 2) {
+                continue;
+            }
+
+            uint16_t bits = __builtin_bswap16(bytes >> (8 * (word_address - address)));
             if (word_address == INTENA) {
                 if (bits & 0x8000) {
                     interrupt_enable |= bits & 0x7fff;
                 } else {
                     interrupt_enable &= ~(bits & 0x7fff);
                 }
-            } else if (word_address == INTREQ) {
+            } else {
                 if (bits & 0x8000) {
                     interrupt_request |= bits & 0x3fff;
                 } else {
@@ -185,8 +192,6 @@ int pcWriteAmigaAbsent(uint64_t value, uint64_t second, uint64_t address, unsign
                         native_pending = 0;
                     }
                 }
-            } else {
-                continue;
             }
 
             updateInterrupts(__m68k_state);
