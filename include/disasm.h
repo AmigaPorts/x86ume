@@ -20,8 +20,8 @@ extern "C" {
 void disasm_init();
 void disasm_open();
 void disasm_close();
-void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start);
-void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start);
+void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, const void *host_addr, size_t host_size, const void *host_start);
+void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, const void *host_addr, size_t host_size, const void *host_start);
 void disasm_print_ppc_only(uint32_t *ppc_addr);
 void disasm_print_arm_only(uint32_t *arm_addr);
 void disasm_print_m68k_only(uint16_t *m68k_addr);

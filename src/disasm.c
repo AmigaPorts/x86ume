@@ -11,6 +11,7 @@
 #include <tlsf.h>
 #include <support.h>
 #include <stdarg.h>
+#include "disasm.h"
 
 extern void *tlsf;
 
@@ -110,7 +111,7 @@ void disasm_close()
     cs_close(&h_ppc);
 }
 
-void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start)
+void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, const void *host_addr, size_t host_size, const void *host_start)
 {
     cs_insn *insn_m68k;
     cs_insn *insn_arm;
@@ -120,8 +121,8 @@ void disasm_print(uint16_t *m68k_addr, uint16_t m68k_count, uint32_t *arm_addr, 
 
     if (m68k_addr)
         count_m68k = cs_disasm(h_m68k, (const uint8_t *)m68k_addr, 20*m68k_count, (uintptr_t)m68k_addr, m68k_count, &insn_m68k);
-    if (arm_addr)
-        count_arm = cs_disasm(h_arm, (const uint8_t *)arm_addr, arm_size, (uintptr_t)arm_addr - (uintptr_t)arm_start, 0, &insn_arm);
+    if (host_addr)
+        count_arm = cs_disasm(h_arm, host_addr, host_size, (uintptr_t)host_addr - (uintptr_t)host_start, 0, &insn_arm);
 
     for (size_t i=0; i < count_m68k; i++)
     {
@@ -262,7 +263,7 @@ void disasm_print_m68k_only(uint16_t *m68k_addr)
         cs_free(insn_m68k, count_m68k);
 }
 
-void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, uint32_t *arm_addr, size_t arm_size, uint32_t *arm_start)
+void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, const void *host_addr, size_t host_size, const void *host_start)
 {
     cs_insn *insn_ppc;
     cs_insn *insn_arm;
@@ -271,8 +272,8 @@ void disasm_print_ppc(uint32_t *ppc_addr, uint32_t ppc_count, uint32_t *arm_addr
 
     if (ppc_addr)
         count_ppc = cs_disasm(h_ppc, (const uint8_t *)ppc_addr, 20*ppc_count, (uintptr_t)ppc_addr, ppc_count, &insn_ppc);
-    if (arm_addr)
-        count_arm = cs_disasm(h_arm, (const uint8_t *)arm_addr, arm_size, (uintptr_t)arm_addr - (uintptr_t)arm_start, 0, &insn_arm);
+    if (host_addr)
+        count_arm = cs_disasm(h_arm, host_addr, host_size, (uintptr_t)host_addr - (uintptr_t)host_start, 0, &insn_arm);
 
     for (size_t i=0; i < count_ppc; i++)
     {
