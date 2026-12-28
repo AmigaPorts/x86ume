@@ -648,6 +648,15 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
     {
         length = 3;
     }
+    /* FTRAPcc overlaps FScc and has an optional immediate operand. */
+    else if (opcode >= 0xf27a && opcode <= 0xf27c && (opcode2 & 0xffc0) == 0) {
+        length = 2;
+        if (opcode == 0xf27a) {
+            length += 1;
+        } else if (opcode == 0xf27b) {
+            length += 2;
+        }
+    }
     /* FScc */
     else if ((opcode & 0xffc0) == 0xf240 && (opcode2 & 0xffc0) == 0)
     {
@@ -1104,7 +1113,14 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
                     lo16 = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[2]);
                     insn_stream = (uint16_t*)(uintptr_t)(lo16 | (hi16 << 16));
                 } else {
-                    insn_stream = (uint16_t*)(uintptr_t)((uint32_t)cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]));
+                    int16_t target = cache_read_16(ICACHE, (uint32_t)(uintptr_t)&insn_stream[1]);
+
+                    /* Absolute words are sign-extended. Avoid probing the top 32 KiB. */
+                    if (target < 0) {
+                        break;
+                    }
+
+                    insn_stream = (uint16_t*)(uintptr_t)target;
                 }
 
                 D(kprintf("[JIT]   %02d: Absolute jump to %08x\n", scan_depth, insn_stream));
