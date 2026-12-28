@@ -328,8 +328,8 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
             }
         }
     }
-    /* FDIV */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0020 || (opcode2 & 0xa07b) == 0x0060))
+    /* FDIV, FSGLDIV, FSDIV, FDDIV */
+    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa03b) == 0x0020)
     {
         length = 2;
         if (opcode2 & 0x4000)
@@ -544,8 +544,8 @@ int M68K_GetLineFLength(uint16_t *insn_stream)
         length = 2;
         need_ea = 1;
     }
-    /* FMUL */
-    else if ((opcode & 0xffc0) == 0xf200 && ((opcode2 & 0xa07f) == 0x0023 || (opcode2 & 0xa07b) == 0x0063))
+    /* FMUL, FSGLMUL, FSMUL, FDMUL */
+    else if ((opcode & 0xffc0) == 0xf200 && (opcode2 & 0xa03b) == 0x0023)
     {
         length = 2;
         if (opcode2 & 0x4000)
@@ -918,7 +918,6 @@ uint8_t M68K_GetSRMask(uint16_t *insn_stream)
 #if EMU68_CCR_BREAK_AT_UNIT_END
     // Reduce CCR scanner depth at the end of translation unit
     // so that it does not exceed the JIT block
-    extern uint32_t insn_count;
     uint32_t var_EMU68_M68K_INSN_DEPTH = (__m68k_state->JIT_CONTROL >> JCCB_INSN_DEPTH) & JCCB_INSN_DEPTH_MASK;
     if (var_EMU68_M68K_INSN_DEPTH == 0)
         var_EMU68_M68K_INSN_DEPTH = JCCB_INSN_DEPTH_MASK + 1;
