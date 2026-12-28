@@ -255,9 +255,8 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     }
     uint8_t predicate = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr++)) & 15;
     if (predicate == F_CC_T) {
-        // Retain the original FDBT path: advance four bytes and leave the
-        // displacement word unconsumed, without accessing it or the counter.
-        EMIT_AdvancePC(ctx, 4);
+        ++ctx->tc_M68kCodePtr;  // Skip the displacement without reading it.
+        EMIT_AdvancePC(ctx, 6);
         return 1;
     }
     uintptr_t relative = reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr);
@@ -270,13 +269,7 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     Fixup condition_exit{};
     if (predicate != F_CC_F) {
         Condition condition = static_cast<Condition>(EMIT_TestFPUCondition(ctx, predicate));
-        size_t branch_start = e.size();
         condition_exit = e.jump(condition);
-        if (predicate == F_CC_UEQ) {
-            // The original helper leaves UEQ's fixup type unset. Its taken
-            // branch loops on itself, before changing the counter or PC.
-            e.bind(condition_exit, branch_start);
-        }
     }
     // The low word decrements only for a false predicate; native borrow marks
     // precisely the exhausted 0 -> 0xffff case while preserving Dn's high word.
@@ -299,7 +292,7 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     auto loop = tc.localExit(1, following);
     tc.restore(saved, true);
     tc.pending_exit = {start.offset, e.size(), counter_exit, true, condition_exit,
-        predicate != F_CC_F && predicate != F_CC_UEQ};
+        predicate != F_CC_F};
     tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
     tc.pending_exit.loop = loop;
     tc.soft_break = reinterpret_cast<uintptr_t>(ctx->tc_M68kCodeStart) >
