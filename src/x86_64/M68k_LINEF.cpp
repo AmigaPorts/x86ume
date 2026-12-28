@@ -121,11 +121,6 @@ uint32_t EMIT_FScc(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FScc\n");
-        shown = 1;
-    }
     uint8_t predicate = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr)) & 15;
     uint8_t ext_words = 1;
     bool direct = (opcode & 0x38) == 0;
@@ -153,11 +148,6 @@ uint32_t EMIT_FSAVE(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FSAVE\n");
-        shown = 1;
-    }
     uint8_t value = RA_AllocARMRegister(ctx);
     uint8_t ext_words = 0;
     e.mov32(static_cast<Register>(value), 0x41000000);
@@ -173,11 +163,6 @@ uint32_t EMIT_FRESTORE(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FRESTORE\n");
-        shown = 1;
-    }
     uint8_t value = 0xff, ext_words = 0;
     EMIT_LoadFromEffectiveAddress(ctx, 4, &value, opcode & 0x3f, &ext_words, 0, nullptr);
     Register header = static_cast<Register>(value);
@@ -248,11 +233,6 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FDBcc\n");
-        shown = 1;
-    }
     uint8_t predicate = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr++)) & 15;
     if (predicate == F_CC_T) {
         ++ctx->tc_M68kCodePtr;  // Skip the displacement without reading it.
@@ -306,11 +286,6 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
     if ((opcode & 0xffaf) == 0xf280) {
-        static int shown = 0;
-        if (!shown) {
-            kprintf("FNOP\n");
-            shown = 1;
-        }
         // FBF and FBSF fall through. Fetch the first extension as the
         // original dispatcher does, then skip the whole displacement.
         cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
@@ -319,11 +294,6 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
         EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
         EMIT_FlushPC(ctx);
         return 1;
-    }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FBcc\n");
-        shown = 1;
     }
     uint8_t predicate = opcode & 15;
     bool constant = predicate == F_CC_F || predicate == F_CC_T;
@@ -405,12 +375,6 @@ uint32_t EMIT_FMOVEControl(struct TranslatorContext* ctx, uint16_t opcode)
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     bool from_control = extension & 0x2000;
-    static int shown_from = 0, shown_to = 0;
-    int& shown = from_control ? shown_from : shown_to;
-    if (!shown) {
-        kprintf(from_control ? "FMOVE from SPECIAL\n" : "FMOVE to SPECIAL\n");
-        shown = 1;
-    }
     unsigned mode = (opcode >> 3) & 7;
     unsigned mask = (extension >> 10) & 7;
     uint8_t ext_words = 1;
@@ -634,11 +598,6 @@ uint32_t EMIT_FMOVEM(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FMOVEM\n");
-        shown = 1;
-    }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     bool to_memory = extension & 0x2000;
     unsigned mode = (opcode >> 3) & 7;
@@ -853,11 +812,6 @@ uint32_t EMIT_FMOVEtoMEM(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     if (tc.pending_exit.present) { tc.native().invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) {
-        kprintf("FMOVE to MEM\n");
-        shown = 1;
-    }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     uint8_t ext_words = 1;
     uint8_t source = RA_MapFPURegister(ctx, (extension >> 7) & 7);
@@ -1035,8 +989,6 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) { kprintf("FMOVE to REG\n"); shown = 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     uint8_t ext_words = 1;
     VectorRegister dest;
@@ -1142,57 +1094,41 @@ static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, uns
 
 uint32_t EMIT_FABS(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FABS\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x18);
 }
 
 uint32_t EMIT_FNEG(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FNEG\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x1a);
 }
 
 uint32_t EMIT_FGETEXP(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FGETEXP\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x1e);
 }
 
 uint32_t EMIT_FGETMAN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FGETMAN\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x1f);
 }
 
 uint32_t EMIT_FCMP(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FCMP\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x38);
 }
 
 uint32_t EMIT_FTST(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FTST\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x3a);
 }
 
 uint32_t EMIT_FINT(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FINT\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x01);
 }
 
 uint32_t EMIT_FINTRZ(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FINTRZ\n"); shown = 1; }
     return emitFPUUnary(ctx, opcode, 0x03);
 }
 
@@ -1230,50 +1166,36 @@ static uint32_t emitFPUArithmetic(struct TranslatorContext* ctx, uint16_t opcode
 
 uint32_t EMIT_FADD(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FADD\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::ADD, false);
 }
 
 uint32_t EMIT_FSUB(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSUB\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::SUBTRACT, false);
 }
 
 uint32_t EMIT_FMUL(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FMUL\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::MULTIPLY, false);
 }
 
 uint32_t EMIT_FDIV(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FDIV\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::DIVIDE, false);
 }
 
 uint32_t EMIT_FSGLMUL(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSGLMUL\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::MULTIPLY, true);
 }
 
 uint32_t EMIT_FSGLDIV(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSGLDIV\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::DIVIDE, true);
 }
 
 uint32_t EMIT_FSQRT(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSQRT\n"); shown = 1; }
     return emitFPUArithmetic(ctx, opcode, Scalar::SQRT, false);
 }
 
@@ -1353,127 +1275,91 @@ static uint32_t emitFPUMath(struct TranslatorContext* ctx, uint16_t opcode, doub
 
 uint32_t EMIT_FLOGN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FLOGN\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, log);
 }
 
 uint32_t EMIT_FLOGNP1(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FLOGNP1\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, log1p);
 }
 
 uint32_t EMIT_FLOG10(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FLOG10\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, log10);
 }
 
 uint32_t EMIT_FLOG2(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FLOG2\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, log2);
 }
 
 uint32_t EMIT_FETOX(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FETOX\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, exp);
 }
 
 uint32_t EMIT_FETOXM1(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FETOXM1\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, expm1);
 }
 
 uint32_t EMIT_FSINH(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSINH\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, sinh);
 }
 
 uint32_t EMIT_FCOSH(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FCOSH\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, cosh);
 }
 
 uint32_t EMIT_FATAN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FATAN\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, atan);
 }
 
 uint32_t EMIT_FATANH(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FATANH\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, atanh);
 }
 
 uint32_t EMIT_FACOS(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FACOS\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, acos);
 }
 
 uint32_t EMIT_FASIN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FASIN\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, asin);
 }
 
 uint32_t EMIT_FTAN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FATAN\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, tan);
 }
 
 uint32_t EMIT_FTANH(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FTANH\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, tanh);
 }
 
 uint32_t EMIT_FTENTOX(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FTENTOX\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, exp10);
 }
 
 uint32_t EMIT_FTWOTOX(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FTWOTOX\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, exp2);
 }
 
 uint32_t EMIT_FSIN(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FSIN\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, sin);
 }
 
 uint32_t EMIT_FCOS(struct TranslatorContext* ctx, uint16_t opcode)
 {
-    static int shown = 0;
-    if (!shown) { kprintf("FCOS\n"); shown = 1; }
     return emitFPUMath(ctx, opcode, cos);
 }
 
@@ -1482,8 +1368,6 @@ uint32_t EMIT_FSINCOS(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) { kprintf("FSINCOS\n"); shown = 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     uint8_t ext_words = 1, fp_source = 0xff;
     FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
@@ -1532,12 +1416,6 @@ uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     const bool nearest = (extension & 4) != 0;
-    static bool shown[2];
-
-    if (!shown[nearest]) {
-        kprintf(nearest ? "FREM\n" : "FMOD\n");
-        shown[nearest] = true;
-    }
 
     uint8_t ext_words = 1, fp_source = 0xff;
     FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
@@ -1588,8 +1466,6 @@ uint32_t EMIT_FMOVECR(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) { kprintf("FMOVECR\n"); shown = 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     unsigned offset = extension & 0x7f;
     VectorRegister dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
@@ -1631,8 +1507,6 @@ uint32_t EMIT_FSCALE(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    static int shown = 0;
-    if (!shown) { kprintf("FSCALE\n"); shown = 1; }
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     unsigned format = (extension >> 10) & 7;
     uint8_t ext_words = 1, int_source = 0xff, fp_source = 0xff;
