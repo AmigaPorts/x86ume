@@ -1,13 +1,13 @@
 # uACPI
 
 Source: https://github.com/uACPI/uACPI
-Revision: `fd92d3f3bdd614afda47d08ff5fc373c6d1e4c27` (6.1.1)
+Revision: `7b85651fb9c0d3f7c8a6c060a1788ce62ed56eaa` (7.0.0 + 7 commits)
 License: MIT; upstream copyright and license are preserved in `uacpi/LICENSE`.
 
 `external/uacpi` is an unmodified Git submodule pinned to this revision. Initialize
 it with the repository's other dependencies using `git submodule update --init
 --recursive`. The former imported headers, sources, license and `uacpi.cmake`
-were compared byte-for-byte with this revision before conversion: all 68 files
+were compared byte-for-byte with the original 6.1.1 revision before conversion: all 68 files
 matched. No upstream implementation changes were present.
 
 The local header target is defined in `external/CMakeLists.txt`. Q35 and firmware
