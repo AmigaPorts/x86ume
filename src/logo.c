@@ -239,7 +239,20 @@ void put_char(uint8_t c)
 static void __putc(void *data, char c)
 {
     (void)data;
-    put_char(c);
+    if (c != 0) {
+        put_char(c);
+    }
+}
+
+static void puts(const char *c)
+{
+    if (c)
+    {
+        while (*c)
+        {
+            __putc(NULL, *c++);
+        }
+    }
 }
 
 struct EmuLogo *rle_decode(uint8_t *logo_rle, uint32_t length)
@@ -401,18 +414,18 @@ void display_logo()
     switch(pistorm_model)
     {
         case PISTORM_MODEL_16:
-            kprintf_pc(__putc, NULL, "PiStorm16, ");
+            puts("PiStorm16, ");
             break;
         case PISTORM_MODEL_32:
-            kprintf_pc(__putc, NULL, "PiStorm32lite, ");
+            puts("PiStorm32lite, ");
             break;
     }
 #elif defined(PISTORM_CLASSIC)
-    kprintf_pc(__putc, NULL, "PiStorm Classic, ");
+    puts("PiStorm Classic, ");
 #endif
 #endif
     /* Print EMu68 version number and git sha. */
-    kprintf_pc(__putc, NULL, &VERSION_STRING[6]);
+    puts(&VERSION_STRING[6]);
     
     /* Reset test coordinates for further text printing (e.g. buptest) */
     text_x = 0;
