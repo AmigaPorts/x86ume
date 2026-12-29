@@ -26,6 +26,7 @@ extern "C" {
 
 struct rq FPU_FREM(double dst, double src);
 struct rq FPU_FMOD(double dst, double src);
+double FPU_FSCALE(double value, double scale);
 }
 
 using Emu68::M68k::M68kTranslatorContext;
@@ -593,6 +594,48 @@ static void storeExtended(M68kTranslatorContext& tc, VectorRegister source, Regi
     host_flags = 0;
 }
 
+static void emitDynamicFMOVEM(M68kTranslatorContext& tc, Register base, uint16_t extension, unsigned mode)
+{
+    auto& e = tc.native();
+    bool to_memory = extension & 0x2000;
+    Register list = tc.gpr.mapGPRForRead((extension >> 4) & 7);
+    Register address = tc.gpr.allocGPR();
+    Register value = tc.gpr.allocGPR();
+    Register exponent = tc.gpr.allocGPR();
+    Register mantissa = tc.gpr.allocGPR();
+
+    e.mov32(address, base);
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned guest = mode == 4 ? 7 - i : i;
+        // A skipped load must retain the previous value in the mapped register.
+        VectorRegister fp = to_memory ? tc.fpr.mapFPRForRead(guest) : tc.fpr.mapFPRForReadAndWrite(guest);
+        e.bit(Bit::TEST, Width::LONG, list, static_cast<uint8_t>(7 - i));
+        auto skip = e.jump(ABOVE_EQUAL);
+
+        if (mode == 4) {
+            e.address(Width::LONG, address, Address(address, -12));
+        }
+        if (to_memory) {
+            storeExtended(tc, fp, address, 0, value, exponent, mantissa);
+        } else {
+            loadExtended(tc, fp, address, 0, value, exponent, mantissa);
+        }
+        if (mode != 4) {
+            e.address(Width::LONG, address, Address(address, 12));
+        }
+        e.bind(skip, e.size());
+    }
+
+    if (mode == 3 || mode == 4) {
+        e.mov32(base, address);
+    }
+    tc.gpr.freeGPR(mantissa);
+    tc.gpr.freeGPR(exponent);
+    tc.gpr.freeGPR(value);
+    tc.gpr.freeGPR(address);
+    host_flags = 0;
+}
+
 uint32_t EMIT_FMOVEM(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -608,6 +651,11 @@ uint32_t EMIT_FMOVEM(struct TranslatorContext* ctx, uint16_t opcode)
     if ((to_memory && mode == 3) || (!to_memory && mode == 4)) {
         kprintf(to_memory ? "[JIT] Unsupported FMOVEM operation (REG to MEM postindex)\n" :
             "[JIT] Unsupported FMOVEM operation (REG to MEM preindex)\n");
+    } else if (extension & 0x0800) {
+        emitDynamicFMOVEM(tc, base, extension, mode);
+        if (mode == 3 || mode == 4) {
+            RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+        }
     } else {
         unsigned mask = extension & 255;
         unsigned count = __builtin_popcount(mask);
@@ -621,8 +669,6 @@ uint32_t EMIT_FMOVEM(struct TranslatorContext* ctx, uint16_t opcode)
             Register mantissa = tc.gpr.allocGPR();
             Register address = count > 1 ? tc.gpr.allocGPR() : NO_REGISTER;
             unsigned offset = 0;
-            // Preserve the original literal low-byte list even when the
-            // extension's dynamic-list bit is set. Only predecrement reverses it.
             for (unsigned guest = 0; guest < 8; ++guest) {
                 unsigned bit = to_memory && mode == 4 ? 1u << guest : 0x80u >> guest;
                 if (!(mask & bit)) { continue; }
@@ -1030,6 +1076,76 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+static void emitFPUSplit(M68kTranslatorContext& tc, VectorRegister dest,
+    VectorRegister source, bool mantissa)
+{
+    auto& e = tc.native();
+    Register value = tc.gpr.allocGPR();
+
+    e.vectorToInteger(Width::QUAD, value, source);
+    e.shift(Shift::SHL, Width::QUAD, value, 1);
+    e.shift(Shift::SHR, Width::QUAD, value, 53);
+    auto tiny = e.jump(EQUAL);
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, value, 0x7ff);
+    auto special = e.jump(EQUAL);
+
+    if (mantissa) {
+        e.vectorToInteger(Width::QUAD, value, source);
+    }
+    size_t normal = e.size();
+    if (mantissa) {
+        e.shift(Shift::ROR, Width::QUAD, value, 52);
+        e.arithmeticImmediate(Arithmetic::AND, Width::QUAD, value, ~0x7ffu);
+        e.arithmeticImmediate(Arithmetic::OR, Width::QUAD, value, 0x3ff);
+        e.shift(Shift::ROL, Width::QUAD, value, 52);
+        e.integerToVector(Width::QUAD, dest, value);
+    } else {
+        e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, value, 0x3ff);
+        e.integerToScalar(Precision::DOUBLE, Width::LONG, dest, dest, value);
+    }
+    auto ordinary = e.jump();
+
+    // A subnormal with its top bit at n has exponent n - 1074.
+    e.bind(tiny, e.size());
+    e.vectorToInteger(Width::QUAD, value, source);
+    e.shift(Shift::SHL, Width::QUAD, value, 1);
+    auto zero = e.jump(EQUAL);
+    if (mantissa) {
+        // Only a subnormal needs a variable shift. Keep the second GPR off the normal path.
+        Register count = value == RCX ? RAX : RCX;
+        e.push(count);
+        e.bitScan(Width::QUAD, count, value, true);
+        e.negate(Width::LONG, count);
+        e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, count, 52);
+        shiftExtended(e, Shift::SHL, value, count);
+        e.vectorToInteger(Width::QUAD, count, source);
+        e.shift(Shift::SHR, Width::QUAD, count, 63);
+        e.shift(Shift::SHL, Width::QUAD, count, 63);
+        e.arithmetic(Arithmetic::OR, Width::QUAD, value, count);
+        e.pop(count);
+    } else {
+        e.bitScan(Width::QUAD, value, value, true);
+        e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, value, 1075 - 1023);
+    }
+    auto normalized = e.jump();
+    e.bind(normalized, normal);
+
+    e.bind(special, e.size());
+    e.scalar(Scalar::SUBTRACT, Precision::DOUBLE, dest, source, source);
+    if (dest != source) {
+        auto done = e.jump();
+        e.bind(zero, e.size());
+        e.moveScalarZero(Precision::DOUBLE, dest, source);
+        e.bind(done, e.size());
+    } else {
+        e.bind(zero, e.size());
+    }
+
+    e.bind(ordinary, e.size());
+    tc.gpr.freeGPR(value);
+    host_flags = 0;
+}
+
 static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, unsigned operation)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -1045,6 +1161,9 @@ static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, uns
         dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
         // The original frint64x/frint64z helpers encode FRINTI/FRINTZ.
         e.roundScalar(Precision::DOUBLE, dest, source, source, operation == 0x03);
+    } else if (operation == 0x1e || operation == 0x1f) {
+        dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
+        emitFPUSplit(tc, dest, source, operation == 0x1f);
     } else if (operation != 0x38 && operation != 0x3a) {
         dest = tc.fpr.mapFPRForWrite((extension >> 7) & 7);
         Register value = tc.gpr.allocGPR();
@@ -1052,25 +1171,17 @@ static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, uns
         switch (operation) {
             case 0x18: e.bit(Bit::RESET, Width::QUAD, value, uint8_t(63)); break;
             case 0x1a: e.bit(Bit::COMPLEMENT, Width::QUAD, value, uint8_t(63)); break;
-            case 0x1e:
-                e.shift(Shift::SHR, Width::QUAD, value, 52);
-                e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 0x7ff);
-                e.arithmeticImmediate(Arithmetic::SUB, Width::LONG, value, 0x3ff);
-                break;
-            case 0x1f:
-                // Rotate the exponent into an immediate-sized field while
-                // preserving the sign and mantissa, including special inputs.
-                e.shift(Shift::ROR, Width::QUAD, value, 52);
-                e.arithmeticImmediate(Arithmetic::AND, Width::QUAD, value, ~0x7ffu);
-                e.arithmeticImmediate(Arithmetic::OR, Width::QUAD, value, 0x3ff);
-                e.shift(Shift::ROL, Width::QUAD, value, 52);
-                break;
         }
-        if (operation == 0x1e) { e.integerToScalar(Precision::DOUBLE, Width::LONG, dest, dest, value); }
-        else { e.integerToVector(Width::QUAD, dest, value); }
+        e.integerToVector(Width::QUAD, dest, value);
         tc.gpr.freeGPR(value);
         host_flags = 0;
     }
+
+    if ((operation == 0x18 || operation == 0x1a) && (extension & 0x44) == 0x40) {
+        e.convertScalar(Precision::DOUBLE, Precision::SINGLE, dest, dest, dest);
+        e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
+    }
+
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
@@ -1141,10 +1252,8 @@ static uint32_t emitFPUArithmetic(struct TranslatorContext* ctx, uint16_t opcode
     VectorRegister source = static_cast<VectorRegister>(fp_source);
     VectorRegister dest = operation == Scalar::SQRT ? tc.fpr.mapFPRForWrite((extension >> 7) & 7) :
         static_cast<VectorRegister>(RA_MapFPURegisterForWrite(ctx, (extension >> 7) & 7));
-    // Precision modifiers on the ordinary operations are ignored by the
-    // original handlers. Only FSGLMUL/FSGLDIV narrow the double result.
     e.scalar(operation, Precision::DOUBLE, dest, operation == Scalar::SQRT ? source : dest, source);
-    if (single) {
+    if (single || (extension & 0x44) == 0x40) {
         e.convertScalar(Precision::DOUBLE, Precision::SINGLE, dest, dest, dest);
         e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest);
     }
@@ -1407,6 +1516,22 @@ uint32_t EMIT_FSINCOS(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
+static void setBinaryFPUArguments(M68kTranslatorContext& tc, VectorRegister dest, VectorRegister source)
+{
+    auto& e = tc.native();
+    if (source == XMM0 && dest == XMM1) {
+        e.vectorToInteger(Width::QUAD, RAX, source);
+        e.moveScalarZero(Precision::DOUBLE, XMM0, dest);
+        e.integerToVector(Width::QUAD, XMM1, RAX);
+    } else if (source == XMM0) {
+        e.moveScalarZero(Precision::DOUBLE, XMM1, source);
+        if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, XMM0, dest); }
+    } else {
+        if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, XMM0, dest); }
+        if (source != XMM1) { e.moveScalarZero(Precision::DOUBLE, XMM1, source); }
+    }
+}
+
 uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -1421,18 +1546,7 @@ uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
     VectorRegister dest = static_cast<VectorRegister>(RA_MapFPURegisterForWrite(ctx, (extension >> 7) & 7));
     Register quotient = tc.gpr.allocGPR();
     FPUCallFrame frame = saveFPUCallFrame(tc, 1u << dest, 1u << quotient);
-    // Pass the dividend and divisor without clobbering either operand.
-    if (source == XMM0 && dest == XMM1) {
-        e.vectorToInteger(Width::QUAD, RAX, source);
-        e.moveScalarZero(Precision::DOUBLE, XMM0, dest);
-        e.integerToVector(Width::QUAD, XMM1, RAX);
-    } else if (source == XMM0) {
-        e.moveScalarZero(Precision::DOUBLE, XMM1, source);
-        if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, XMM0, dest); }
-    } else {
-        if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, XMM0, dest); }
-        if (source != XMM1) { e.moveScalarZero(Precision::DOUBLE, XMM1, source); }
-    }
+    setBinaryFPUArguments(tc, dest, source);
     e.mov64(RAX, reinterpret_cast<uintptr_t>(nearest ? FPU_FREM : FPU_FMOD));
     e.call(RAX);
     // The repository's mixed struct result uses XMM0/RAX under SysV.
@@ -1510,45 +1624,53 @@ uint32_t EMIT_FSCALE(struct TranslatorContext* ctx, uint16_t opcode)
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr));
     unsigned format = (extension >> 10) & 7;
     uint8_t ext_words = 1, int_source = 0xff, fp_source = 0xff;
-    if (format == 0 || format == 4 || format == 6) {
-        fp_source = RA_AllocFPURegister(ctx);
-        // These selectors use the integer EA path even when R/M is clear.
-        EMIT_LoadFromEffectiveAddress(ctx, format == 0 ? 4 : format == 4 ? 0x82 : 0x81,
+    bool integer = (extension & 0x4000) && (format == SIZE_L || format == SIZE_W || format == SIZE_B);
+    if (integer) {
+        EMIT_LoadFromEffectiveAddress(ctx, format == SIZE_L ? 4 : format == SIZE_W ? 0x82 : 0x81,
             &int_source, opcode & 63, &ext_words, 0, nullptr);
     } else {
-        int_source = RA_AllocARMRegister(ctx);
         FPU_FetchData(ctx, &fp_source, opcode, extension, &ext_words, 0);
-        Register value = static_cast<Register>(int_source);
-        VectorRegister source = static_cast<VectorRegister>(fp_source);
-        Register limit_bits = tc.gpr.allocGPR();
-        VectorRegister limit = tc.fpr.allocFPRegister();
-        e.scalarToInteger(Precision::DOUBLE, Width::LONG, value, source, true);
-        e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, value, 0x80000000u);
-        Fixup ordinary = e.jump(NOT_EQUAL);
-        // Only positive overflow changes the eleven exponent bits below.
-        // Negative overflow and NaN already give the required low zero bits.
-        e.mov64(limit_bits, UINT64_C(0x41e0000000000000));
-        e.integerToVector(Width::QUAD, limit, limit_bits);
-        e.compareScalar(Precision::DOUBLE, source, limit, true);
-        e.mov32(limit_bits, 0x7fffffffu);
-        e.conditionalMove(Width::LONG, value, limit_bits, ABOVE_EQUAL);
-        tc.fpr.freeFPRegister(limit);
-        tc.gpr.freeGPR(limit_bits);
-        e.bind(ordinary, e.size());
+        int_source = RA_AllocARMRegister(ctx);
+        e.scalarToInteger(Precision::DOUBLE, Width::LONG, static_cast<Register>(int_source),
+            static_cast<VectorRegister>(fp_source), true);
     }
-    VectorRegister dest = static_cast<VectorRegister>(RA_MapFPURegisterForWrite(ctx, (extension >> 7) & 7));
+
+    VectorRegister dest = tc.fpr.mapFPRForReadAndWrite((extension >> 7) & 7);
+    VectorRegister multiplier = tc.fpr.allocFPRegister();
     Register value = static_cast<Register>(int_source);
-    VectorRegister source = static_cast<VectorRegister>(fp_source);
-    e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, value, 1023);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 2047);
-    e.shift(Shift::SHL, Width::QUAD, value, 52);
-    e.integerToVector(Width::QUAD, source, value);
-    // Register sources retain the constructed factor, including source==dest.
-    if (!(extension & 0x4000) && format != 0 && format != 4 && format != 6) {
-        RA_SetDirtyFPURegister(ctx, format);
+    Register factor = tc.gpr.allocGPR();
+
+    // Only -1022 through 1023 give a normal multiplier. CVTTSD2SI also
+    // sends NaN, infinity and conversion overflow outside this range.
+    e.address(Width::LONG, factor, Address(value, 1022));
+    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, factor, 2045);
+    auto special = e.jump(ABOVE);
+    e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, factor, 1);
+    e.shift(Shift::SHL, Width::QUAD, factor, 52);
+    e.integerToVector(Width::QUAD, multiplier, factor);
+    e.scalar(Scalar::MULTIPLY, Precision::DOUBLE, dest, dest, multiplier);
+    auto done = e.jump();
+    tc.gpr.freeGPR(factor);
+    tc.fpr.freeFPRegister(multiplier);
+
+    e.bind(special, e.size());
+    FPUCallFrame frame = saveFPUCallFrame(tc, 1u << dest);
+    if (integer) {
+        if (dest != XMM0) {
+            e.moveScalarZero(Precision::DOUBLE, XMM0, dest);
+        }
+        e.integerToScalar(Precision::DOUBLE, Width::LONG, XMM1, XMM1, value);
+    } else {
+        setBinaryFPUArguments(tc, dest, static_cast<VectorRegister>(fp_source));
     }
-    e.scalar(Scalar::MULTIPLY, Precision::DOUBLE, dest, dest, source);
-    host_flags = 0;
+    e.mov64(RAX, reinterpret_cast<uintptr_t>(FPU_FSCALE));
+    e.call(RAX);
+    if (dest != XMM0) {
+        e.moveScalarZero(Precision::DOUBLE, dest, XMM0);
+    }
+    restoreFPUCallFrame(tc, frame);
+    e.bind(done, e.size());
+
     RA_FreeARMRegister(ctx, int_source);
     RA_FreeFPURegister(ctx, fp_source);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));

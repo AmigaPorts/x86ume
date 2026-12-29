@@ -8,16 +8,26 @@
 */
 
 #include "M68k_FPU.h"
+#include "support.h"
 #include "math/libm.h"
-
-double my_pow10(int exp);
-int my_log10(double v);
 
 double PackedToDouble(packed_t value)
 {
     double ret = 0.0;
     int exp = 0;
     uint64_t integer = 0;
+
+    /* Packed infinities and NaNs have the same representation as extended ones. */
+    if ((value.c[0] & 0x7f) == 0x7f && value.c[1] == 0xff)
+    {
+        union {
+            uint64_t u64;
+            double d;
+        } u;
+
+        u.u64 = Load96bit(0, (uintptr_t)&value);
+        return u.d;
+    }
 
     for (int i=4; i < 12; i++)
     {
@@ -38,88 +48,236 @@ double PackedToDouble(packed_t value)
     return ret;
 }
 
-#if defined(__x86_64__)
-// Preserve the byte values produced by the original packed-decimal helper,
-// including inputs whose decimal scaling overflows. Normal digits are 0..9.
-// Keep this policy local to packed storage; it is not a guest CPU conversion.
-static int32_t PackedDigit(double value)
-{
-    int32_t result;
-    __asm__ volatile("cvttsd2si %1, %0" : "=r"(result) : "x"(value));
-    if (result != INT32_MIN) {
-        return result;
-    }
-    union { double value; uint64_t bits; } input = { value };
-    if ((input.bits & UINT64_C(0x7fffffffffffffff)) > UINT64_C(0x7ff0000000000000)) {
-        return 0;
-    }
-    return input.bits >> 63 ? INT32_MIN : INT32_MAX;
-}
-#endif
+/*
+    Large integers for the conversion of double to packed decimal, least significant word first. The largest one
+    is ten times 2^1074, the scale of the smallest double.
+*/
+#define BIG_WORDS   36
 
+struct BigInt {
+    int32_t     len;
+    uint32_t    word[BIG_WORDS];
+};
+
+/* v = m * 2^shift */
+static void Big_Set(struct BigInt *v, uint64_t m, int shift)
+{
+    v->len = shift / 32;
+    for (int i=0; i < v->len; i++)
+        v->word[i] = 0;
+
+    shift &= 31;
+    v->word[v->len++] = (uint32_t)(m << shift);
+    v->word[v->len++] = (uint32_t)((m << shift) >> 32);
+    v->word[v->len++] = shift ? (uint32_t)(m >> (64 - shift)) : 0;
+
+    while (v->len > 0 && v->word[v->len - 1] == 0)
+        v->len--;
+}
+
+static void Big_Mul(struct BigInt *v, uint32_t m)
+{
+    uint64_t carry = 0;
+
+    for (int i=0; i < v->len; i++)
+    {
+        carry += (uint64_t)v->word[i] * m;
+        v->word[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    if (carry)
+        v->word[v->len++] = (uint32_t)carry;
+}
+
+static void Big_MulPow10(struct BigInt *v, int exp)
+{
+    for (; exp >= 9; exp -= 9)
+        Big_Mul(v, 1000000000);
+    for (; exp > 0; exp--)
+        Big_Mul(v, 10);
+}
+
+static int Big_Cmp(const struct BigInt *a, const struct BigInt *b)
+{
+    if (a->len != b->len)
+        return a->len < b->len ? -1 : 1;
+
+    for (int i=a->len - 1; i >= 0; i--)
+        if (a->word[i] != b->word[i])
+            return a->word[i] < b->word[i] ? -1 : 1;
+
+    return 0;
+}
+
+/* a -= b, a must not be smaller than b */
+static void Big_Sub(struct BigInt *a, const struct BigInt *b)
+{
+    int64_t borrow = 0;
+
+    for (int i=0; i < a->len; i++)
+    {
+        borrow += (int64_t)a->word[i] - (i < b->len ? b->word[i] : 0);
+        a->word[i] = (uint32_t)borrow;
+        borrow >>= 32;
+    }
+    while (a->len > 0 && a->word[a->len - 1] == 0)
+        a->len--;
+}
+
+/*
+    Convert to packed decimal. With k > 0 the result has k significant digits, otherwise -k digits right of the
+    decimal point; always at least one and at most 17 digits. The digits are exact, the last one is rounded
+    according to the rounding mode of FPCR.
+*/
 packed_t DoubleToPacked(double value, int k)
 {
+    union {
+        double d;
+        uint64_t u64;
+    } u;
+    packed_t ret;
+    struct BigInt num, den;
+    uint8_t digit[17];
+
     /* The packed-decimal k-factor is a signed seven-bit field. */
     k = (k & 0x3f) - (k & 0x40);
 
-    int exp = 0;
-    packed_t ret;
-    uint8_t c;
+    u.d = value;
+
+    const int negative = u.u64 >> 63;
+    int exp2 = (u.u64 >> 52) & 0x7ff;
+    uint64_t mant = u.u64 & 0x000fffffffffffffULL;
 
     ret.i[0] = 0;
     ret.i[1] = 0;
     ret.i[2] = 0;
 
-    int prec = k > 0 ? k - 1 : 4 - k;
-
-    if (value < 0)
-    {
-        value = -value;
+    if (negative)
         ret.c[0] |= 0x80;
-    }
 
-    if (prec > 16)
-        prec = 16;
-
-    exp = my_log10(value);
-    value /= my_pow10(exp);
-
-#if defined(__x86_64__)
-    c = PackedDigit(value);
-#else
-    c = (int)value;
-#endif
-    ret.c[3] = c;
-
-    for(int i=0; i < prec; i++)
+    /* Infinity and NaN: all bits of the exponent set, mantissa as in extended format */
+    if (exp2 == 0x7ff)
     {
-        value = (value - c) * 10;
-#if defined(__x86_64__)
-        c = PackedDigit(value);
-#else
-        c = (int)value;
-#endif
-        if (i & 1)
-            ret.c[4 + (i >> 1)] |= c;
-        else
-            ret.c[4 + (i >> 1)] |= c << 4;
+        ret.c[0] |= 0x7f;
+        ret.c[1] = 0xff;
+        if (mant)
+        {
+            ret.i[1] = BE32(0x80000000 | (uint32_t)(mant >> 21));
+            ret.i[2] = BE32((uint32_t)(mant << 11));
+        }
+        return ret;
     }
 
-    if (exp < 0) {
+    if (exp2 == 0 && mant == 0)
+        return ret;
+
+    /* |value| = mant * 2^exp2 */
+    if (exp2)
+        mant |= 0x0010000000000000ULL;
+    else
+        exp2 = 1;
+    exp2 -= 0x3ff + 52;
+
+    /* Decimal exponent, estimated from the binary one: log10(2) * 2^18 = 78913. It may be too small by one */
+    int exp = ((63 - __builtin_clzll(mant) + exp2) * 78913) >> 18;
+
+    /* |value| = num / den * 10^exp */
+    Big_Set(&num, mant, exp2 > 0 ? exp2 : 0);
+    Big_Set(&den, 1, exp2 < 0 ? -exp2 : 0);
+    if (exp > 0)
+        Big_MulPow10(&den, exp);
+    else
+        Big_MulPow10(&num, -exp);
+
+    struct BigInt den10 = den;
+    Big_Mul(&den10, 10);
+    if (Big_Cmp(&num, &den10) >= 0)
+    {
+        den = den10;
+        exp++;
+    }
+
+    int count = k > 0 ? k : exp + 1 - k;
+    if (count > 17)
+        count = 17;
+    if (count < 1)
+        count = 1;
+
+    for (int i=0; i < count; i++)
+    {
+        if (i > 0)
+            Big_Mul(&num, 10);
+
+        digit[i] = 0;
+        while (Big_Cmp(&num, &den) >= 0)
+        {
+            Big_Sub(&num, &den);
+            digit[i]++;
+        }
+    }
+
+    /* The rest is in num. Rounding modes: 0 nearest, 1 plus, 2 minus, 3 zero */
+    if (num.len != 0)
+    {
+        int up = 0;
+
+#if defined(__x86_64__)
+        /* MXCSR encodes down and up in the opposite order to FPCR. */
+        static const uint8_t modes[] = { 0, 2, 1, 3 };
+        uint32_t mxcsr;
+        __asm__ volatile("stmxcsr %0" : "=m"(mxcsr));
+        unsigned rounding = modes[(mxcsr >> 13) & 3];
+#else
+        uint64_t fpcr;
+        __asm__ volatile("mrs %0, FPCR":"=r"(fpcr));
+        unsigned rounding = (fpcr >> 22) & 3;
+#endif
+
+        switch (rounding)
+        {
+            case 0:
+                Big_Mul(&num, 2);
+                int cmp = Big_Cmp(&num, &den);
+                up = cmp > 0 || (cmp == 0 && (digit[count - 1] & 1));
+                break;
+            case 1:
+                up = !negative;
+                break;
+            case 2:
+                up = negative;
+                break;
+        }
+
+        if (up)
+        {
+            int i = count - 1;
+
+            while (i >= 0 && digit[i] == 9)
+                digit[i--] = 0;
+
+            if (i >= 0)
+                digit[i]++;
+            else
+            {
+                /* All digits were 9 */
+                digit[0] = 1;
+                exp++;
+            }
+        }
+    }
+
+    ret.c[3] = digit[0];
+    for (int i=1; i < count; i++)
+        ret.c[4 + ((i - 1) >> 1)] |= (i & 1) ? digit[i] << 4 : digit[i];
+
+    if (exp < 0)
+    {
         exp = -exp;
         ret.c[0] |= 0x40;
     }
 
-    ret.c[1] = exp % 10;
-    exp /= 10;
-    ret.c[1] |= (exp % 10) << 4;
-    exp /= 10;
-    ret.c[0] |= exp % 10;
-    exp /= 10;
-
-    if (exp != 0) {
-        ret.c[2] |= (exp) << 4;
-    }
+    ret.c[0] |= exp / 100;
+    ret.c[1] = ((exp / 10) % 10) << 4 | (exp % 10);
 
     return ret;
 }

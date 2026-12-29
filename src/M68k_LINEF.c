@@ -179,6 +179,17 @@ struct rq FPU_FMOD(double dst, double src)
     return FPU_Remainder(dst, src, 1);
 }
 
+/* FSCALE for all cases which are not a single multiplication: large scale, infinity and NaN */
+double FPU_FSCALE(double value, double scale)
+{
+    /* Infinity is not a valid scale, NaN shall be propagated */
+    if (isnan(scale) || __builtin_isinf(scale))
+        return value + (scale - scale);
+
+    /* The scale is truncated. The limit is sufficient to bring any number to infinity or zero */
+    return scalbn(value, scale > 4096.0 ? 4096 : scale < -4096.0 ? -4096 : (int)scale);
+}
+
 #if 0
 void PolySine(void);
 void  __attribute__((used)) stub_PolySine(void)
@@ -350,6 +361,84 @@ static const uint8_t IntTable[32] = {
     [30]= 0b0111110,
     [31]= 0b0111111,
 };
+
+/* Round the result of FSxxx instructions to single precision, the register keeps it as double */
+static void FPU_RoundToSingle(struct TranslatorContext *ctx, uint8_t reg)
+{
+    EMIT(ctx, 
+        fcvtsd(reg, reg),
+        fcvtds(reg, reg)
+    );
+}
+
+/*
+    FMOVEM.X with the register list in a data register. The address is counted in a temporary register and written
+    back at the end. In predecrement mode bit 0 of the list is FP0, otherwise it is FP7.
+*/
+static void EMIT_FMOVEM_Dynamic(struct TranslatorContext *ctx, uint16_t opcode, uint16_t opcode2, uint8_t base_reg)
+{
+    const uint8_t to_memory = (opcode2 >> 13) & 1;
+    const uint8_t mode = (opcode >> 3) & 7;
+    const uint8_t list_reg = RA_MapM68kRegister(ctx, (opcode2 >> 4) & 7);
+    const uint8_t address = RA_AllocARMRegister(ctx);
+
+    if (to_memory)
+        get_Save96(ctx);
+    else
+        get_Load96(ctx);
+
+    EMIT(ctx, 
+        mov_reg(address, base_reg),
+        str64_offset_preindex(31, 30, -16)
+    );
+
+    for (int i=0; i < 8; i++)
+    {
+        if (mode == 4) {
+            /* The last register is stored first, at the highest address */
+            uint8_t fp_reg = RA_MapFPURegister(ctx, 7 - i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                sub_immed(address, address, 12),
+                mov_reg(1, address),
+                mov_simd_to_reg(0, fp_reg, TS_D, 0),
+                blr(reg_Save96)
+            );
+        }
+        else if (to_memory) {
+            uint8_t fp_reg = RA_MapFPURegister(ctx, i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                mov_reg(1, address),
+                mov_simd_to_reg(0, fp_reg, TS_D, 0),
+                blr(reg_Save96),
+                add_immed(address, address, 12)
+            );
+        }
+        else {
+            uint8_t fp_reg = RA_MapFPURegisterForWrite(ctx, i);
+
+            EMIT(ctx, 
+                tbz(list_reg, 7 - i, 5),
+                mov_reg(1, address),
+                blr(reg_Load96),
+                mov_reg_to_simd(fp_reg, TS_D, 0, 0),
+                add_immed(address, address, 12)
+            );
+        }
+    }
+
+    EMIT(ctx, ldr64_offset_postindex(31, 30, 16));
+
+    if (mode == 3 || mode == 4) {
+        EMIT(ctx, mov_reg(base_reg, address));
+        RA_SetDirtyM68kRegister(ctx, 8 + (opcode & 7));
+    }
+
+    RA_FreeARMRegister(ctx, address);
+}
 
 /* Allocates FPU register and fetches data according to the R/M field of the FPU opcode */
 void FPU_FetchData(struct TranslatorContext *ctx, uint8_t *reg, uint16_t opcode,
@@ -1951,12 +2040,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fabsd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -1989,12 +2079,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, faddd(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -2635,6 +2726,10 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
 
         EMIT(ctx, fdivd(fp_dst, fp_dst, fp_src));
 
+        /* FSDIV */
+        if ((opcode2 & 0x44) == 0x40)
+            FPU_RoundToSingle(ctx, fp_dst);
+
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -2783,12 +2878,29 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        EMIT(ctx, 
+        EMIT(ctx,
             mov_simd_to_reg(tmp, fp_src, TS_D, 0),
-            ror64(tmp, tmp, 52),
-            and_immed(tmp, tmp, 11, 0),
+            ubfx64(tmp, tmp, 52, 11),
+            cbz(tmp, 6),
+            cmp_immed(tmp, 0x7ff),
+            b_cc(A64_CC_EQ, 13),
             sub_immed(tmp, tmp, 0x3ff),
-            scvtf_32toD(fp_dst, tmp)
+            scvtf_32toD(fp_dst, tmp),
+            b(11),
+
+            /* A subnormal with its top bit at n has exponent n - 1074. */
+            mov_simd_to_reg(tmp, fp_src, TS_D, 0),
+            ands64_immed(tmp, tmp, 63, 0, 1),
+            b_cc(A64_CC_EQ, 5),
+            clz64(tmp, tmp),
+            add_immed(tmp, tmp, 1074 - 63),
+            neg_reg(tmp, tmp, LSL, 0),
+            b(-8),
+
+            /* Preserve signed zero. Infinity and NaN give NaN. */
+            fcpyd(fp_dst, fp_src),
+            b(2),
+            fsubd(fp_dst, fp_src, fp_src)
         );
 
         RA_FreeFPURegister(ctx, fp_src);
@@ -2819,13 +2931,32 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
-        EMIT(ctx, 
+        uint8_t exp = RA_AllocARMRegister(ctx);
+
+        EMIT(ctx,
             mov_simd_to_reg(tmp, fp_src, TS_D, 0),
+            ubfx64(exp, tmp, 52, 11),
+            cbz(exp, 7),
+            cmp_immed(exp, 0x7ff),
+            b_cc(A64_CC_EQ, 12),
             bic64_immed(tmp, tmp, 11, 12, 1),
             orr64_immed(tmp, tmp, 10, 12, 1),
-            mov_reg_to_simd(fp_dst, TS_D, 0, tmp)
+            mov_reg_to_simd(fp_dst, TS_D, 0, tmp),
+            b(9),
+
+            /* Preserve zero or normalize a subnormal without changing its sign. */
+            lsl64(exp, tmp, 1),
+            cbz_64(exp, -3),
+            clz64(exp, exp),
+            sub_immed(exp, exp, 10),
+            lslv64(exp, tmp, exp),
+            bfxil64(tmp, exp, 0, 52),
+            b(-10),
+
+            fsubd(fp_dst, fp_src, fp_src)
         );
 
+        RA_FreeARMRegister(ctx, exp);
         RA_FreeFPURegister(ctx, fp_src);
         RA_FreeARMRegister(ctx, tmp);
 
@@ -2876,39 +3007,93 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         return EMIT_FSCALE(ctx, opcode);
 #else
         uint8_t int_src = 0xff;
+        uint8_t int_size = 0;
         uint8_t fp_src = 0xff;
         uint8_t fp_dst = (opcode2 >> 7) & 7;
+        uint32_t *nan_exit = NULL;
+        uint32_t *range_exit = NULL;
 
-        switch ((opcode2 >> 10) & 7)
+        union {
+            uint64_t u64;
+            uint16_t u16[4];
+        } u;
+
+        u.u64 = (uintptr_t)FPU_FSCALE;
+
+        /* Integer source? If R/M is zero, the field is number of the source register */
+        switch ((opcode2 >> 10) & 0x17)
         {
-            case 0:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 4, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            case 4:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 0x80 | 2, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            case 6:
-                fp_src = RA_AllocFPURegister(ctx);
-                EMIT_LoadFromEffectiveAddress(ctx, 0x80 | 1, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
-                break;
-            default:
-                int_src = RA_AllocARMRegister(ctx);
-                FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
-                EMIT(ctx, fcvtzs_Dto32(int_src, fp_src));
-                break;
+            case 0x10: int_size = 4; break;
+            case 0x14: int_size = 0x80 | 2; break;
+            case 0x16: int_size = 0x80 | 1; break;
         }
-      
+
+        if (int_size) {
+            EMIT_LoadFromEffectiveAddress(ctx, int_size, &int_src, opcode & 0x3f, &ext_count, 0, NULL);
+        }
+        else {
+            FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
+        }
+
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
+        /* Multiply by 2^scale, v0 and x1 are scratch registers. Everything special is left for FPU_FSCALE */
+        if (!int_size) {
+            int_src = RA_AllocARMRegister(ctx);
+
+            EMIT(ctx, fcmpd(fp_src, fp_src));
+            nan_exit = ctx->tc_CodePtr;
+            EMIT(ctx, 
+                b_cc(A64_CC_VS, 0),
+                fcvtzs_Dto32(int_src, fp_src)
+            );
+        }
+
+        /* Scale in range from -1022 to 1023 gives a normalized factor */
         EMIT(ctx, 
-            add_immed(int_src, int_src, 0x3ff),
-            lsl64(int_src, int_src, 52),
-            bic64_immed(int_src, int_src, 1, 1, 1),
-            mov_reg_to_simd(fp_src, TS_D, 0, int_src),
-            fmuld(fp_dst, fp_dst, fp_src)
+            add_immed(1, int_src, 1022),
+            cmp_immed(1, 2045)
         );
+        range_exit = ctx->tc_CodePtr;
+        EMIT(ctx, 
+            b_cc(A64_CC_HI, 0),
+            add_immed(1, 1, 1),
+            lsl64(1, 1, 52),
+            mov_reg_to_simd(0, TS_D, 0, 1),
+            fmuld(fp_dst, fp_dst, 0)
+        );
+        uint32_t *done = ctx->tc_CodePtr;
+        EMIT(ctx, b(0));
+
+        if (nan_exit)
+            *nan_exit = b_cc(A64_CC_VS, ctx->tc_CodePtr - nan_exit);
+        *range_exit = b_cc(A64_CC_HI, ctx->tc_CodePtr - range_exit);
+
+        if (int_size) {
+            EMIT(ctx, scvtf_32toD(1, int_src));
+        }
+        else {
+            EMIT(ctx, fcpyd(1, fp_src));
+        }
+
+        EMIT(ctx, fcpyd(0, fp_dst));
+
+        EMIT_SaveRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
+
+        EMIT(ctx, 
+            mov64_immed_u16(0, u.u16[3], 0),
+            movk64_immed_u16(0, u.u16[2], 1),
+            movk64_immed_u16(0, u.u16[1], 2),
+            movk64_immed_u16(0, u.u16[0], 3),
+
+            blr(0),
+
+            fcpyd(fp_dst, 0)
+        );
+
+        EMIT_RestoreRegFrame(ctx, RA_GetTempAllocMask() | REG_PROTECT);
+
+        *done = b(ctx->tc_CodePtr - done);
 
         RA_FreeARMRegister(ctx, int_src);
         RA_FreeFPURegister(ctx, fp_src);
@@ -3886,14 +4071,9 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             FPU_FetchData(ctx, &fp_dst, opcode, opcode2, &ext_count, 0);
         }
 
+        // FSMOVE (Needed by e.g. https://www.pouet.net/prod.php?which=74668)
         if (precision == 4)
-        {
-            // FSMOVE (Needed by e.g. https://www.pouet.net/prod.php?which=74668)
-            EMIT(ctx, 
-                fcvtsd(fp_dst, fp_dst),
-                fcvtds(fp_dst, fp_dst)
-            );
-        }
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
         EMIT_AdvancePC(ctx, 2 * (ext_count + 1));
@@ -4177,6 +4357,7 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
         return EMIT_FMOVEM(ctx, opcode);
 #else
         char dir = (opcode2 >> 13) & 1;
+        uint8_t is_dynamic = (opcode2 >> 11) & 1;
         uint8_t base_reg = 0xff;
 
         if (dir) { /* FPn to memory */
@@ -4187,8 +4368,11 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             else
                 EMIT_LoadFromEffectiveAddress(ctx, 0, &base_reg, opcode & 0x3f, &ext_count, 1, NULL);
 
-            /* Pre index? Note - dynamic mode not supported yet! using double mode instead of extended! */
-            if (mode == 4) {
+            if (is_dynamic && mode != 3) {
+                EMIT_FMOVEM_Dynamic(ctx, opcode, opcode2, base_reg);
+            }
+            /* Pre index? */
+            else if (mode == 4) {
                 
                 int size = 0;
                 int cnt = 0;
@@ -4253,8 +4437,11 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
             else
                 EMIT_LoadFromEffectiveAddress(ctx, 0, &base_reg, opcode & 0x3f, &ext_count, 1, NULL);
 
-            /* Post index? Note - dynamic mode not supported yet! using double mode instead of extended! */
-            if (mode == 3) {
+            if (is_dynamic && mode != 4) {
+                EMIT_FMOVEM_Dynamic(ctx, opcode, opcode2, base_reg);
+            }
+            /* Post index? */
+            else if (mode == 3) {
                 get_Load96(ctx);
                 EMIT(ctx, str64_offset_preindex(31, 30, -16));
 
@@ -4332,12 +4519,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, fmuld(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
@@ -4406,12 +4594,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fnegd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4691,12 +4880,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegisterForWrite(ctx, fp_dst);
 
         EMIT(ctx, fsqrtd(fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_FreeFPURegister(ctx, fp_src);
 
@@ -4729,12 +4919,13 @@ uint32_t EMIT_FPU(struct TranslatorContext *ctx)
                 precision = 4;
         }
 
-        (void)precision;
-
         FPU_FetchData(ctx, &fp_src, opcode, opcode2, &ext_count, 0);
         fp_dst = RA_MapFPURegister(ctx, fp_dst);
 
         EMIT(ctx, fsubd(fp_dst, fp_dst, fp_src));
+
+        if (precision == 4)
+            FPU_RoundToSingle(ctx, fp_dst);
 
         RA_SetDirtyFPURegister(ctx, fp_dst);
 
