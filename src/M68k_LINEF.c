@@ -739,7 +739,7 @@ void FPU_FetchData(struct TranslatorContext *ctx, uint8_t *reg, uint16_t opcode,
                         {
                             EMIT(ctx, sub_immed(int_reg, int_reg, -pre_sz));
                         }
-                        if (imm_offset < -255 || imm_offset > 251) {
+                        if (imm_offset < -255 || imm_offset > 247) {
                             uint8_t off = RA_AllocARMRegister(ctx);
 
                             if (imm_offset > -4096 && imm_offset < 0)
@@ -1194,7 +1194,7 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
                     EMIT(ctx, fcpyd(0, reg));
                 }
 
-                if (imm_offset >= -255 && imm_offset <= 251)
+                if (imm_offset >= -255 && imm_offset <= 247)
                 {
                     EMIT_SaveRegFrame(ctx, (RA_GetTempAllocMask() | REG_PROTECT | 3 | (1 << 19)));
 
@@ -1273,7 +1273,7 @@ void FPU_StoreData(struct TranslatorContext *ctx, uint8_t reg, uint16_t opcode,
                     EMIT(ctx, fcpyd(0, reg));
                 }
 
-                if (imm_offset >= -255 && imm_offset <= 251)
+                if (imm_offset >= -255 && imm_offset <= 247)
                 {
                     EMIT_SaveRegFrame(ctx, (RA_GetTempAllocMask() | REG_PROTECT | 3 | (1 << 19)));
 

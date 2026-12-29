@@ -794,7 +794,7 @@ void FPU_StoreData(struct TranslatorContext* ctx, uint8_t reg, uint16_t opcode,
         // The original uses native signed/scaled memory offsets when encodable,
         // otherwise a 32-bit address calculation. Extended always passes a
         // 32-bit pointer to Save96; packed retains a signed offset when small.
-        bool direct = bytes == 12 ? size != 2 && offset >= -255 && offset <= 251 :
+        bool direct = bytes == 12 ? size != 2 && offset >= -255 && offset <= 247 :
             (offset >= -255 && offset <= 255) ||
             (offset >= 0 && offset < (bytes == 1 ? 4096 : 4095 * static_cast<int>(bytes)) &&
                 !(offset & (bytes - 1)));
@@ -980,7 +980,7 @@ void FPU_FetchData(struct TranslatorContext* ctx, uint8_t* reg, uint16_t opcode,
     if (size != 7) {
         unsigned step = bytes == 1 && (ea & 7) == 7 ? 2 : bytes;
         if (mode == 4) { e.address(bytes == 12 ? Width::LONG : Width::QUAD, base, Address(base, -int(step))); }
-        bool direct = bytes == 12 ? size == 3 && offset >= -255 && offset <= 251 :
+        bool direct = bytes == 12 ? size == 3 && offset >= -255 && offset <= 247 :
             (offset >= -255 && offset <= 255) ||
             (offset >= 0 && offset < (bytes == 1 ? 4096 : 4095 * int(bytes)) && !(offset & (bytes - 1)));
         Register address = NO_REGISTER;
