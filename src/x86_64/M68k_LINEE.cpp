@@ -455,8 +455,6 @@ static uint32_t bitfieldRegister(struct TranslatorContext* ctx, uint16_t opcode)
     bool offset_in_cl = variable && !width_first;
     Register field_mask = NO_REGISTER;
     uint32_t high_mask = UINT32_MAX << (32 - width);
-    bool alias_find = find && !(extension & 0x820) && !offset && width == 32 &&
-        ((extension >> 12) & 7) == (opcode & 7);
 
     if (variable_width && (field_needed || change)) {
         // (-width)&31 is 32-width, including the encoded zero meaning 32.
@@ -484,12 +482,10 @@ static uint32_t bitfieldRegister(struct TranslatorContext* ctx, uint16_t opcode)
             }
         }
     }
-    if (!alias_find) {
-        if ((live & SR_NZ) && (insert || (!variable_width && width == 32))) {
-            e.test(Width::LONG, field, field);
-        }
-        flags.finish();
+    if ((live & SR_NZ) && (insert || (!variable_width && width == 32))) {
+        e.test(Width::LONG, field, field);
     }
+    flags.finish();
     if (extract) {
         Shift shift = operation == 3 ? Shift::SAR : Shift::SHR;
         if (variable_width) {
@@ -512,11 +508,6 @@ static uint32_t bitfieldRegister(struct TranslatorContext* ctx, uint16_t opcode)
         e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, field, 31);
         if (variable_offset) { e.arithmetic(Arithmetic::ADD, Width::LONG, field, off_reg); }
         else if (offset) { e.arithmeticImmediate(Arithmetic::ADD, Width::LONG, field, offset); }
-        // The original full-width, zero-offset alias tests Dn after CLZ.
-        if (alias_find) {
-            if (live & SR_NZ) { e.test(Width::LONG, field, field); }
-            flags.finish();
-        }
     }
     if (extract || find) {
         if (!direct_result) {
