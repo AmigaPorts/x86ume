@@ -471,7 +471,7 @@ static void firmwareTables(struct AcpiTreeBuilder* builder)
 
 const char* pcReadAcpiTree(struct PcAcpiTree* result)
 {
-    if (!result || result->root || result->allocations || result->devices || result->registers) {
+    if (!result || result->root || result->allocations || result->devices || result->registers || result->iommus) {
         return "Invalid ACPI device-tree snapshot request";
     }
     if (uacpi_get_current_init_level() != UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED) {
@@ -755,6 +755,128 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
     }
     uacpi_kernel_free(registers);
     uacpi_kernel_free(interrupts);
+}
+
+struct IommuBuilder {
+    struct AcpiTreeBuilder builder;
+    struct PcIommuWindow** tail;
+    const uint8_t* table;
+    of_node_t* node;
+};
+
+static const char* collectIommu(void* context, const uint8_t* table, uint32_t index,
+    uint64_t physical, uint32_t size)
+{
+    struct IommuBuilder* plan = context;
+    struct AcpiTreeBuilder* builder = &plan->builder;
+
+    // Match the exact checked firmware bytes to the detached uACPI snapshot.
+    // Never use a signature alone to grant access to a physical register.
+    if (plan->table != table) {
+        uint32_t length;
+        memcpy(&length, table + 4, sizeof(length));
+        plan->table = table;
+        plan->node = NULL;
+        of_node_t* root = builder->tree.root;
+        for (of_node_t* node = root; node; node = nextNode(node, root)) {
+            of_property_t* raw = dt_find_property(node, "acpi,table");
+            if (!raw || raw->op_length < 4) {
+                continue;
+            }
+
+            const uint8_t* bytes = raw->op_value;
+            if (bytes[0] != table[0] || bytes[1] != table[1] || bytes[2] != table[2] || bytes[3] != table[3]) {
+                continue;
+            }
+            if (plan->node || raw->op_length != length) {
+                return "Ambiguous ACPI IOMMU table";
+            }
+            for (uint32_t i = 4; i < length; ++i) {
+                if (bytes[i] != table[i]) {
+                    return "Changed ACPI IOMMU table";
+                }
+            }
+            plan->node = node;
+        }
+        if (!plan->node) {
+            return "Missing ACPI IOMMU table snapshot";
+        }
+    }
+
+    struct PcIommuWindow* window = allocate(builder, sizeof(*window));
+    if (!window) {
+        return builder->error;
+    }
+    window->node = plan->node;
+    window->physical = physical;
+    window->index = index;
+    window->size = size;
+    *plan->tail = window;
+    plan->tail = &window->next;
+    return NULL;
+}
+
+static const char* describeIommus(struct AcpiTreeBuilder* builder)
+{
+    struct PcIommuWindow* first = builder->tree.iommus;
+    while (first) {
+        uint32_t count = 0;
+        struct PcIommuWindow* end = first;
+        while (end && end->node == first->node) {
+            ++count;
+            end = end->next;
+        }
+
+        // Match the reg/acpi,reg-index pairs already used for _CRS.
+        uint32_t* data = uacpi_kernel_alloc(count * 3 * sizeof(*data));
+        if (!data) {
+            return "Cannot allocate ACPI IOMMU register descriptions";
+        }
+        struct PcIommuWindow* window = first;
+        for (uint32_t i = 0; i < count; ++i, window = window->next) {
+            data[2 * i] = BE32(window->address);
+            data[2 * i + 1] = BE32(window->size);
+            data[2 * count + i] = BE32(window->index);
+        }
+        property(builder, first->node, "reg", data, count * 2 * sizeof(*data));
+        property(builder, first->node, "acpi,reg-index", data + 2 * count, count * sizeof(*data));
+        uacpi_kernel_free(data);
+        if (builder->error) {
+            return builder->error;
+        }
+        first = end;
+    }
+    return NULL;
+}
+
+const char* pcMapAcpiIommus(struct PcAcpiTree* tree, const struct PcAcpi* acpi)
+{
+    if (!tree || !tree->root || tree->iommus || !acpi) {
+        return "Invalid ACPI IOMMU snapshot";
+    }
+
+    struct IommuBuilder plan = {.builder.tree = *tree};
+    struct AcpiTreeBuilder* builder = &plan.builder;
+    for (struct AcpiTreeAllocation* block = tree->allocations; block; block = block->next) {
+        builder->size += block->size;
+    }
+    plan.tail = &builder->tree.iommus;
+    const char* error = pcVisitAcpiIommus(acpi, collectIommu, &plan);
+    struct PcIommuWindow* windows = builder->tree.iommus;
+    const struct PcIommuWindow* previous = published.iommus;
+    if (!error && (windows || previous)) {
+        error = pcPrepareIommuWindows(windows, previous);
+        if (!error) {
+            error = describeIommus(builder);
+            if (error && !previous) {
+                pcReleaseIommuWindows(windows);
+            } else if (!error && !previous) {
+                error = pcInstallIommuWindows(windows);
+            }
+        }
+    }
+    *tree = builder->tree;
+    return error;
 }
 
 static const char* describeResources(struct PcAcpiTree* tree,

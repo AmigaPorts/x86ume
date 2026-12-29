@@ -13,6 +13,7 @@ struct PcAcpiTree {
     void* allocations;
     uint32_t devices;
     const struct PcAcpiRegister* registers;
+    struct PcIommuWindow* iommus;
 };
 
 // Snapshot every Device, Processor, ThermalZone and PowerResource in the live
@@ -21,6 +22,12 @@ struct PcAcpiTree {
 // No interpreter pointers survive shutdown. Failure leaves result empty.
 const char* pcReadAcpiTree(struct PcAcpiTree* result);
 void pcFreeAcpiTree(struct PcAcpiTree* tree);
+
+struct PcAcpi;
+
+// After PCI mapping and before guest startup, make the validated DMAR and
+// IVRS register banks readable through their firmware nodes. No device I/O.
+const char* pcMapAcpiIommus(struct PcAcpiTree* tree, const struct PcAcpi* acpi);
 
 struct PcPciMemoryMapping;
 struct PcAcpiMadt;

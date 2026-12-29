@@ -116,6 +116,14 @@ typedef const char* (*PcDmaRangeCheck)(const void* context, uint64_t first, uint
 const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
     PcDmaRangeCheck registers, const void* context);
 
+// Visit the same validated hardware definitions in firmware order. The index
+// counts all structures in the table, including reserved memory records.
+// The callback may collect descriptions, but must not install mappings until
+// the entire visit succeeds. Multiple IVHDs may describe the same unit.
+typedef const char* (*PcIommuVisitor)(void* context, const uint8_t* table, uint32_t index,
+    uint64_t base, uint32_t size);
+const char* pcVisitAcpiIommus(const struct PcAcpi* acpi, PcIommuVisitor visit, void* context);
+
 // For mappings that must avoid both kinds of reservation.
 const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi, PcDmaRangeCheck check,
     const void* context);

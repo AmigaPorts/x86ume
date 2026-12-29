@@ -6,6 +6,23 @@
 extern "C" {
 #endif
 
+// One entry per firmware record. AMD permits several descriptions of the
+// same register bank. They share the largest required mapping.
+struct PcIommuWindow {
+    struct PcIommuWindow* next;
+    struct of_node* node;
+    uint64_t physical;
+    uint32_t index, size, address;
+    uint32_t mapping_size; // Zero on duplicate or retained banks.
+};
+
+// Called only during exclusive PCI setup with interrupts masked. Prepare all
+// aliases before mapping. A failed tree build releases pending reservations.
+// Installed banks live until reboot. Failure during installation stops boot.
+const char* pcPrepareIommuWindows(struct PcIommuWindow* windows, const struct PcIommuWindow* previous);
+void pcReleaseIommuWindows(struct PcIommuWindow* windows);
+const char* pcInstallIommuWindows(const struct PcIommuWindow* windows);
+
 struct PcPciConfigMapping {
     struct PcAcpiConfig config; // Validated root bus ownership and physical MCFG base.
     uint32_t address; // Guest address of the first bus, not the bus-zero base.

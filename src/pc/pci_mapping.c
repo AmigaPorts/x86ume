@@ -8,6 +8,7 @@
 #include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/memory_type.h"
 #include "mmu.h"
+#include "address_space.h"
 
 static int overlaps(uint64_t first, uint64_t size, uint64_t second, uint64_t length)
 {
@@ -273,6 +274,112 @@ const char* pcMapPciMemory(const struct PcPciMemoryMapping* mappings, uint32_t c
                 if (((physical ^ address) & 0x1fffff) && run > 0x100000) { run = 0x100000; }
                 mmu_map(physical + done, address + done, run, attr, high);
                 done += run;
+            }
+        }
+    }
+    return NULL;
+}
+
+// A repeated PCI setup must retain the original addresses and page policy.
+// Discovery needs only register reads. It does not own remapping hardware.
+static int checkIommuWindow(const struct PcIommuWindow* window, uint32_t size)
+{
+    for (uint32_t offset = 0; offset < size; offset += 4096) {
+        struct MmuMapping leaf;
+        if (!mmuReadMapping(window->address + offset, &leaf) || leaf.physical != window->physical + offset ||
+            leaf.writable || !leaf.user || leaf.executable || leaf.pat_index != 3) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void pcReleaseIommuWindows(struct PcIommuWindow* windows)
+{
+    for (; windows; windows = windows->next) {
+        if (windows->mapping_size) {
+            addressSpaceFree(windows->address);
+            windows->mapping_size = 0;
+        }
+    }
+}
+
+const char* pcPrepareIommuWindows(struct PcIommuWindow* windows, const struct PcIommuWindow* previous)
+{
+    if (!mmuIsBootstrapOnly()) {
+        return "IOMMU mapping requires exclusive bootstrap";
+    }
+
+    if (previous) {
+        for (; previous && windows; previous = previous->next, windows = windows->next) {
+            if (previous->physical != windows->physical || previous->size != windows->size ||
+                !checkIommuWindow(previous, previous->size)) {
+                return "Changed IOMMU mapping";
+            }
+            windows->address = previous->address;
+        }
+        return previous || windows ? "Changed IOMMU inventory" : NULL;
+    }
+
+    struct CpuMemoryTypes types;
+    if (!cpuReadMemoryTypes(&types) || ((types.pat >> 24) & 255) != CPU_MEMORY_UC) {
+        return "Cannot determine IOMMU register cache policy";
+    }
+
+    const char* error = NULL;
+    for (struct PcIommuWindow* w = windows; w && !error; w = w->next) {
+        if (w->address) {
+            continue;
+        }
+        uint32_t size = w->size;
+        for (struct PcIommuWindow* other = w->next; other; other = other->next) {
+            if (other->physical == w->physical && other->size > size) {
+                size = other->size;
+            }
+        }
+
+        if (w->physical >= X86_PHYS_WINDOW_SIZE || size > X86_PHYS_WINDOW_SIZE - w->physical ||
+            !mmuPrepareFirmwareMapping(&types, w->physical, size, 3) ||
+            !mmuCheckCacheAliases(&types, w->physical, size, 3)) {
+            error = "Cannot prepare IOMMU register mappings";
+            break;
+        }
+        w->address = addressSpaceAlloc(size, "IOMMU registers");
+        if (!w->address) {
+            error = "No guest space for IOMMU registers";
+            break;
+        }
+        w->mapping_size = size;
+        if ((uint64_t)w->address + size > 0xff000000) {
+            error = "IOMMU window overlaps guest configuration space";
+            break;
+        }
+        for (uint32_t offset = 0; offset < size; offset += 4096) {
+            if (mmu_virt2phys(w->address + offset) != UINTPTR_MAX) {
+                error = "Occupied guest IOMMU window";
+                break;
+            }
+        }
+        for (struct PcIommuWindow* other = w->next; other; other = other->next) {
+            if (other->physical == w->physical) {
+                other->address = w->address;
+            }
+        }
+    }
+    if (error) {
+        pcReleaseIommuWindows(windows);
+    }
+    return error;
+}
+
+const char* pcInstallIommuWindows(const struct PcIommuWindow* windows)
+{
+    for (; windows; windows = windows->next) {
+        if (windows->mapping_size) {
+            mmu_map(windows->physical, windows->address, windows->mapping_size,
+                MMU_ACCESS | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_DEVICE, (1u << 6) | (1u << 2));
+            if (!checkIommuWindow(windows, windows->mapping_size)) {
+                return "Invalid IOMMU register mapping";
             }
         }
     }

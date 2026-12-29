@@ -642,8 +642,15 @@ static const char* checkUnitConflicts(const uint8_t* table, const uint8_t* end, 
     return NULL;
 }
 
+struct RegisterVisitor {
+    PcDmaRangeCheck check;
+    const void* context;
+    PcIommuVisitor visit;
+    void* output;
+};
+
 static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
-    const uint8_t* dmar, uint32_t dmar_size, PcDmaRangeCheck check, const void* context)
+    const uint8_t* dmar, uint32_t dmar_size, const struct RegisterVisitor* registers, uint32_t index)
 {
     uint64_t base = read64(unit + 8);
     uint64_t bytes = registerBytes(unit);
@@ -657,7 +664,13 @@ static const char* checkRegisterRange(const uint8_t* table, const uint8_t* unit,
         error = checkUnitConflicts(dmar, dmar + dmar_size, unit, base, bytes);
     }
 
-    return error ? error : check(context, base, base + bytes - 1);
+    if (error) {
+        return error;
+    }
+    if (registers->visit) {
+        return registers->visit(registers->output, table, index, base, bytes);
+    }
+    return registers->check(registers->context, base, base + bytes - 1);
 }
 
 // VT-d 8.3.1. Each scope has a six-byte header and one or more
@@ -683,14 +696,14 @@ static int validDmarScopes(const uint8_t* scope, uint32_t remaining)
 }
 
 static const char* visitDmarReservations(const uint8_t* table, uint32_t size, PcDmaRangeCheck memory,
-    PcDmaRangeCheck registers, const void* context)
+    const struct RegisterVisitor* registers, const void* context)
 {
     // Intel VT-d, sections 8.1, 8.3 and 8.4.
     if (size < 48) {
         return "Truncated ACPI DMAR header";
     }
 
-    for (uint32_t offset = 48; offset < size;) {
+    for (uint32_t offset = 48, index = 0; offset < size; ++index) {
         const uint8_t* entry = table + offset;
         uint32_t remaining = size - offset;
 
@@ -714,7 +727,7 @@ static const char* visitDmarReservations(const uint8_t* table, uint32_t size, Pc
                 return "Invalid ACPI DMAR hardware unit scope";
             }
 
-            const char* error = checkRegisterRange(table, entry, NULL, 0, registers, context);
+            const char* error = checkRegisterRange(table, entry, NULL, 0, registers, index);
             if (error) {
                 return error;
             }
@@ -795,8 +808,8 @@ static int validIvhdEntries(uint8_t type, const uint8_t* device, uint32_t remain
     return 1;
 }
 
-const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
-    PcDmaRangeCheck registers, const void* context)
+static const char* visitDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+    const struct RegisterVisitor* registers, const void* context)
 {
     const uint8_t* dmar;
     uint32_t dmar_size;
@@ -824,7 +837,7 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
     }
 
     int hardware = 0;
-    for (uint32_t offset = 48; offset < size;) {
+    for (uint32_t offset = 48, index = 0; offset < size; ++index) {
         const uint8_t* entry = table + offset;
         uint32_t remaining = size - offset;
 
@@ -849,7 +862,7 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
                 return "Invalid ACPI IVHD device entry";
             }
 
-            error = checkRegisterRange(table, entry, dmar, dmar_size, registers, context);
+            error = checkRegisterRange(table, entry, dmar, dmar_size, registers, index);
             if (error) {
                 return error;
             }
@@ -896,6 +909,23 @@ const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memo
     }
 
     return hardware ? NULL : "ACPI IVRS has no hardware definition";
+}
+
+const char* pcVisitAcpiDmaRanges(const struct PcAcpi* acpi, PcDmaRangeCheck memory,
+    PcDmaRangeCheck registers, const void* context)
+{
+    const struct RegisterVisitor visitor = {.check = registers, .context = context};
+    return visitDmaRanges(acpi, memory, &visitor, context);
+}
+
+const char* pcVisitAcpiIommus(const struct PcAcpi* acpi, PcIommuVisitor visit, void* context)
+{
+    if (!visit) {
+        return "Missing IOMMU visitor";
+    }
+
+    const struct RegisterVisitor visitor = {.visit = visit, .output = context};
+    return visitDmaRanges(acpi, NULL, &visitor, NULL);
 }
 
 const char* pcVisitAcpiDmaReservations(const struct PcAcpi* acpi, PcDmaRangeCheck check,

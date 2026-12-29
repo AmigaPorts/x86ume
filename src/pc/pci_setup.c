@@ -165,7 +165,6 @@ const char* pcSetupPci(void)
     if (!error && tree.present) { error = pcMapPciConfig(configs, count); }
     if (!error && !tree.present) { error = pcDescribePci(hosts, count); }
     if (!error) { error = pcInitIoPorts(); }
-    if (!error) { error = pcPublishAcpiTree(&devices, memory.mappings, memory.mapping_count, &madt, counts); }
     if (!error) {
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t buses = configs[i].config.end_bus - configs[i].config.start_bus + 1;
@@ -178,6 +177,10 @@ const char* pcSetupPci(void)
 
         reserveWindow(pcIoPortBase(), 65536, "PCI I/O");
 
+        error = pcMapAcpiIommus(&devices, &acpi);
+    }
+    if (!error) { error = pcPublishAcpiTree(&devices, memory.mappings, memory.mapping_count, &madt, counts); }
+    if (!error) {
         kprintf("[PCIE] %u firmware host(s), %u guest memory window(s), %s device tree\n",
             count, memory.mapping_count, tree.present ? "supplied" : "published");
     }
