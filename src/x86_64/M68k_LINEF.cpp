@@ -23,10 +23,6 @@
 
 extern "C" {
 #include "../math/libm.h"
-
-struct rq FPU_FREM(double dst, double src);
-struct rq FPU_FMOD(double dst, double src);
-double FPU_FSCALE(double value, double scale);
 }
 
 using Emu68::M68k::M68kTranslatorContext;
@@ -1028,6 +1024,42 @@ void FPU_FetchData(struct TranslatorContext* ctx, uint8_t* reg, uint16_t opcode,
     RA_FreeARMRegister(ctx, native_base);
 }
 
+static void emitFPUResultFlags(struct TranslatorContext* ctx, uint8_t fpsr, VectorRegister source)
+{
+    auto& tc = M68kTranslatorContext::from(ctx);
+    auto& e = tc.native();
+
+    // Index by classification, zero and sign.
+    static constexpr uint32_t conditions[] = {
+        FPSR_I, FPSR_NI, 0, 0, 0, FPSR_N, FPSR_Z, FPSR_NZ, FPSR_NAN, FPSR_NNAN
+    };
+    Register value = tc.gpr.allocGPR();
+    Register flags = tc.gpr.allocGPR();
+
+    // Compare the shifted magnitude to infinity. The low 32 bits of the
+    // constant are zero, so SETA and ADC give 0 for infinity, 1 for a
+    // finite value and 2 for NaN.
+    e.vectorToInteger(Width::QUAD, value, source);
+    e.arithmetic(Arithmetic::ADD, Width::QUAD, value, value);
+    e.mov64(flags, UINT64_C(0xffe0000000000000));
+    e.arithmetic(Arithmetic::CMP, Width::QUAD, value, flags);
+    e.set8(flags, ABOVE);
+    e.arithmetic(Arithmetic::ADC, Width::LONG, flags, flags);
+
+    e.arithmeticImmediate(Arithmetic::CMP, Width::QUAD, value, 1);
+    e.arithmetic(Arithmetic::ADC, Width::LONG, flags, flags);
+    e.vectorToInteger(Width::QUAD, value, source);
+    e.arithmetic(Arithmetic::ADD, Width::QUAD, value, value);
+    e.arithmetic(Arithmetic::ADC, Width::LONG, flags, flags);
+    e.mov64(value, reinterpret_cast<uintptr_t>(conditions));
+    e.load(Width::LONG, flags, Address(value, flags, 2));
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, static_cast<Register>(fpsr), ~FPCC);
+    e.arithmetic(Arithmetic::OR, Width::LONG, static_cast<Register>(fpsr), flags);
+    tc.gpr.freeGPR(flags);
+    tc.gpr.freeGPR(value);
+    host_flags = 0;
+}
+
 uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -1067,11 +1099,7 @@ uint32_t EMIT_FMOVEtoREG(struct TranslatorContext* ctx, uint16_t opcode)
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, dest, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, dest);
     }
     return 1;
 }
@@ -1189,13 +1217,10 @@ static uint32_t emitFPUUnary(struct TranslatorContext* ctx, uint16_t opcode, uns
         if (operation == 0x38) {
             dest = static_cast<VectorRegister>(RA_MapFPURegister(ctx, (extension >> 7) & 7));
             e.compareScalar(Precision::DOUBLE, dest, source, true);
+            EMIT_GetFPUFlags(ctx, fpsr);
         } else {
-            VectorRegister zero = tc.fpr.allocFPRegister();
-            e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-            e.compareScalar(Precision::DOUBLE, dest, zero, true);
-            tc.fpr.freeFPRegister(zero);
+            emitFPUResultFlags(ctx, fpsr, dest);
         }
-        EMIT_GetFPUFlags(ctx, fpsr);
     }
     RA_FreeFPURegister(ctx, fp_source);
     return 1;
@@ -1262,11 +1287,7 @@ static uint32_t emitFPUArithmetic(struct TranslatorContext* ctx, uint16_t opcode
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, dest, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, dest);
     }
     return 1;
 }
@@ -1371,11 +1392,7 @@ static uint32_t emitFPUMath(struct TranslatorContext* ctx, uint16_t opcode, doub
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, dest, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, dest);
     }
     return 1;
 }
@@ -1507,11 +1524,7 @@ uint32_t EMIT_FSINCOS(struct TranslatorContext* ctx, uint16_t opcode)
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, sine, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, sine);
     }
     return 1;
 }
@@ -1563,11 +1576,7 @@ uint32_t EMIT_FREM(struct TranslatorContext* ctx, uint16_t opcode)
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, dest, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, dest);
     }
     return 1;
 }
@@ -1677,11 +1686,7 @@ uint32_t EMIT_FSCALE(struct TranslatorContext* ctx, uint16_t opcode)
     ctx->tc_M68kCodePtr += ext_words;
     if (FPSR_Update_Needed(ctx->tc_M68kCodePtr, 0)) {
         uint8_t fpsr = RA_ModifyFPSR(ctx);
-        VectorRegister zero = tc.fpr.allocFPRegister();
-        e.logicalVector(VectorLogical::XOR, zero, zero, zero);
-        e.compareScalar(Precision::DOUBLE, dest, zero, true);
-        EMIT_GetFPUFlags(ctx, fpsr);
-        tc.fpr.freeFPRegister(zero);
+        emitFPUResultFlags(ctx, fpsr, dest);
     }
     return 1;
 }

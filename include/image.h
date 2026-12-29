@@ -24,9 +24,11 @@ const char* preserveStandaloneModules(uintptr_t physical_offset);
 // input image belongs to TLSF and is freed here. The caller supplies the mapped
 // top of guest RAM and the already-parsed tree used by boot(). Preserve Hunk/ELF
 // placement and trim only the copied guest tree; publish its address and the
-// remaining top of RAM even when no entry is found. Return the guest entry or
+// remaining top of RAM even when no entry is found. memory_offset receives the
+// byte offset of /memory/reg in the guest tree. Return the guest entry or
 // NULL, leaving GetELFMachine-based CPU dispatch and execution to startup.
-void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr_t* ram_top, void** device_tree);
+void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr_t* ram_top, void** device_tree,
+    uint32_t* memory_offset);
 #endif
 
 #ifdef __cplusplus

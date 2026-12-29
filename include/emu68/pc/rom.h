@@ -46,7 +46,7 @@ const char* pcLoadRom(const void* image, uintptr_t size);
 // Prepare an explicitly selected Amiga layout after normal executable loading.
 // Keep the executable/stack and both device-tree views outside Exec's RAM.
 // No Kickstart bytes are loaded and no guest reset is performed here.
-const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram_top);
+const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram_top, uint32_t offset);
 #endif
 
 #ifdef __cplusplus

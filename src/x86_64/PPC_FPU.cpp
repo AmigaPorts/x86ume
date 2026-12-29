@@ -153,6 +153,7 @@ int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     Register cr = static_cast<Register>(tc->mapGPRForReadAndWrite(CRn).get());
+    Register fpscr = static_cast<Register>(tc->mapGPRForReadAndWrite(FPSCRn).get());
     GPR result_reg = GPR::allocate();
     GPR choice_reg = GPR::allocate();
     Register result = static_cast<Register>(result_reg.get());
@@ -170,6 +171,16 @@ int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
     if (shift) { e.shiftLeft32(result, shift); }
     e.arithmeticImmediate(Arithmetic::AND, Width::LONG, cr, ~(15u << shift));
     e.arithmetic(Arithmetic::OR, Width::LONG, cr, result);
+
+    // Move the same condition from the selected CR field to FPSCR.FPCC.
+    if (shift < 12) {
+        e.shiftLeft32(result, 12 - shift);
+    } else if (shift > 12) {
+        e.shiftRight32(result, shift - 12);
+    }
+    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, fpscr, ~0xf000u);
+    e.arithmetic(Arithmetic::OR, Width::LONG, fpscr, result);
+
     tc->advancePC(4);
     return 1;
 }

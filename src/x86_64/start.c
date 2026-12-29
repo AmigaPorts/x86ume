@@ -638,7 +638,8 @@ void boot(void *dtree)
 
         if (initramfs_loc)
         {
-            void *ptr = loadStandaloneImage(initramfs_loc, initramfs_size, &top_of_ram, &fdt);
+            uint32_t memory_offset;
+            void *ptr = loadStandaloneImage(initramfs_loc, initramfs_size, &top_of_ram, &fdt, &memory_offset);
 
             if (ptr) {
                 if (GetELFMachine() == 20) {
@@ -651,7 +652,7 @@ void boot(void *dtree)
                 else
                 {
 #ifdef AMIGA_MEMORY_LAYOUT
-                    const char* error = pcPrepareAmigaMemory(ptr, &fdt, &top_of_ram);
+                    const char* error = pcPrepareAmigaMemory(ptr, &fdt, &top_of_ram, memory_offset);
                     if (error) { startupFailure(error); }
 #endif
                     M68K_StartEmu(ptr, fdt);

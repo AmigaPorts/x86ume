@@ -142,7 +142,7 @@ const char* pcLoadRom(const void* image, uintptr_t size)
 }
 
 #ifdef AMIGA_MEMORY_LAYOUT
-const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram_top)
+const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram_top, uint32_t offset)
 {
     // These are Amiga image destinations, not discovered PC hardware. The
     // guest bootstrap selects which banks to populate from its ROM format.
@@ -168,20 +168,15 @@ const char* pcPrepareAmigaMemory(void* entry, void** device_tree, uintptr_t* ram
     const char* error = pcBuildRomInfo(&info, sys_memory, limit);
     if (error) { return error; }
 
-    // loadStandaloneImage supplied a copy of the PC boot FDT. Its original
-    // /memory/reg offset is still valid in the copy.
+    // The guest tree can have a different layout from the bootloader's FDT.
     const struct fdt_header* source = *device_tree;
     of_property_t* reg = dt_find_property(dt_find_node("/memory"), "reg");
-    if (!reg || !reg->op_built_in) {
-        return "Missing standalone memory ranges";
-    }
+    if (!reg) { return "Missing standalone memory ranges"; }
 
-    uintptr_t offset = (uintptr_t)reg->op_value - (uintptr_t)dt_fdt_base();
     uint32_t old_size = reg->op_length;
     uint32_t total = BE32(source->totalsize);
     uint32_t strings = BE32(source->off_dt_strings);
     uint32_t structure = BE32(source->off_dt_struct);
-    // pcBuildDeviceTree emits the reservation map, structure, then strings.
     if (strings > total || structure > strings || BE32(source->size_dt_struct) != strings - structure ||
         offset < structure + sizeof(struct fdt_prop_entry) || offset > strings || old_size > strings - offset) {
         return "Invalid standalone memory property";

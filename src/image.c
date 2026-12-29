@@ -73,7 +73,8 @@ const char* preserveStandaloneModules(uintptr_t physical_offset)
     return NULL;
 }
 
-void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr_t* ram_top, void** device_tree)
+void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr_t* ram_top, void** device_tree,
+    uint32_t* memory_offset)
 {
     uintptr_t top_of_ram = *ram_top;
     // Place preserved inputs above the executable and stack, outside the RAM
@@ -127,9 +128,42 @@ void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr
         tlsf_free(tlsf, module);
     }
     void *image_start, *image_end;
-    void *fdt = (void*)(top_of_ram - ((dt_total_size() + 4095) & ~4095));
-    memcpy(fdt, dt_fdt_base(), dt_total_size());
-    top_of_ram -= (dt_total_size() + 4095) & ~4095;
+    of_node_t* memory = dt_find_node("/memory");
+    of_property_t* reg = dt_find_property(memory, "reg");
+    uint32_t size = 0, offset = 0;
+    struct fdt_header* built = reg ? dt_flatten(&size, reg, &offset) : NULL;
+    if (!built) {
+        kprintf("[BOOT] Cannot flatten standalone device tree\n");
+        tlsf_free(tlsf, initramfs_loc);
+        *device_tree = NULL;
+        return NULL;
+    }
+
+    // dt_flatten emits an empty reservation map. Keep the PC boot tree's
+    // reservations and boot CPU, then append the current structure and strings.
+    const struct fdt_header* boot = dt_fdt_base();
+    uint32_t structure = BE32(boot->off_dt_struct);
+    uint32_t start = BE32(built->off_dt_struct);
+    uintptr_t total = (uintptr_t)structure + size - start;
+    uintptr_t space = (total + 4095) & ~(uintptr_t)4095;
+    if (total > UINT32_MAX || space > top_of_ram) {
+        kprintf("[BOOT] Device tree does not fit guest RAM\n");
+        tlsf_free(tlsf, built);
+        tlsf_free(tlsf, initramfs_loc);
+        *device_tree = NULL;
+        return NULL;
+    }
+
+    top_of_ram -= space;
+    struct fdt_header* fdt = (void*)top_of_ram;
+    memcpy(fdt, boot, structure);
+    memcpy((uint8_t*)fdt + structure, (const uint8_t*)built + start, size - start);
+    fdt->totalsize = BE32((uint32_t)total);
+    fdt->off_dt_strings = BE32(structure + BE32(built->off_dt_strings) - start);
+    fdt->size_dt_struct = built->size_dt_struct;
+    fdt->size_dt_strings = built->size_dt_strings;
+    *memory_offset = structure + offset - start;
+    tlsf_free(tlsf, built);
 
     image_start = initramfs_loc;
     image_end = (void*)((intptr_t)initramfs_loc + initramfs_size);
@@ -165,14 +199,11 @@ void* loadStandaloneImage(void* initramfs_loc, uintptr_t initramfs_size, uintptr
     }
 
     /* Fixup local device tree to exclude memory regions which souldn't be there */
-    of_node_t *e = dt_find_node("/memory");
-    of_property_t *p = dt_find_property(e, "reg");
-    /* Range starts at the copied device tree */
-    uint32_t *range = (uint32_t *)((uintptr_t)fdt + ((uintptr_t)p->op_value - (uintptr_t)dt_fdt_base()));
-    int size_cells = dt_get_property_value_u32(e, "#size-cells", 1, TRUE);
-    int address_cells = dt_get_property_value_u32(e, "#address-cells", 1, TRUE);
+    uint32_t* range = (uint32_t*)((uint8_t*)fdt + *memory_offset);
+    int size_cells = dt_get_property_value_u32(memory, "#size-cells", 1, TRUE);
+    int address_cells = dt_get_property_value_u32(memory, "#address-cells", 1, TRUE);
     int block_size = (size_cells + address_cells);
-    int block_count = p->op_length / (4 * block_size);
+    int block_count = reg->op_length / (4 * block_size);
 
     kprintf("[BOOT] Adjusting memory blocks\n");
     for (int b = 0; b < block_count; b++)
