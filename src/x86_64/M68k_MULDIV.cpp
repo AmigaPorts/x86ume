@@ -335,7 +335,7 @@ uint32_t EMIT_DIVUS_L(struct TranslatorContext* ctx, uint16_t opcode)
         e.divide(Width::QUAD, divisor, true);
         e.bind(done, e.size());
     } else if (is_signed) {
-        // Widen 32/32 division so INT32_MIN/-1 produces the original low word.
+        // Keep the full quotient so INT32_MIN / -1 can be detected below.
         e.signExtendDividend(Width::QUAD);
         e.divide(Width::QUAD, divisor, true);
     } else {
@@ -345,7 +345,9 @@ uint32_t EMIT_DIVUS_L(struct TranslatorContext* ctx, uint16_t opcode)
     if (divisor != source) { tc.gpr.freeGPR(divisor); }
     RA_FreeARMRegister(ctx, source);
     Register overflow = NO_REGISTER;
-    if (dividend64) {
+    // On signed 32/32 overflow the low quotient already equals the dividend.
+    // Only the remainder and overflow flag can expose the difference.
+    if (dividend64 || (is_signed && (remainder != quotient || (mask & SR_VC)))) {
         overflow = tc.gpr.allocGPR();
         e.extend(Width::LONG, Width::QUAD, overflow, RAX, is_signed);
         e.arithmetic(Arithmetic::CMP, Width::QUAD, overflow, RAX);
@@ -367,7 +369,7 @@ uint32_t EMIT_DIVUS_L(struct TranslatorContext* ctx, uint16_t opcode)
         if (mask & SR_NZ) { e.test(Width::LONG, quotient, quotient); }
         flags.finish();
     }
-    if (dividend64) {
+    if (overflow != NO_REGISTER) {
         if (mask & SR_VC) { e.address(Width::LONG, tc.cc.reg, Address(tc.cc.reg, overflow, 1)); }
         tc.gpr.freeGPR(overflow);
     }
