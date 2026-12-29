@@ -511,7 +511,13 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
 
     unsigned rd = (opcode >> 21) & 31;
     auto& e = tc->native();
-    if (spr & 0x10) {
+
+    // JIT statistics are readable in user mode. JIT_CONTROL and JIT_CONTROL2 remain privileged.
+    if (spr >= 916 && spr <= 919) {
+        Register dest = nativeRegister(tc->mapGPRForWrite(rd));
+        e.load32(dest, PPCTranslatorContext::NATIVE_CTX, specialOffset(spr));
+        e.swap32(dest);
+    } else if (spr & 0x10) {
         SupervisorCheck sc(tc);
         int offset = specialOffset(spr);
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
