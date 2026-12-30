@@ -727,27 +727,43 @@ static int rotateImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool inser
         result = nativeRegister(temporary);
     }
     auto& e = tc->native();
-    if (result != source) { e.mov32(result, source); }
     bool flags_set = false;
-    if (!insert && mb == 0 && me == 31 - sh) {
-        if (sh) { e.shift(Shift::SHL, Width::LONG, result, sh); flags_set = true; }
-    } else if (!insert && me == 31 && sh == 32 - mb) {
-        e.shift(Shift::SHR, Width::LONG, result, 32 - sh);
-        flags_set = true;
+    if (!sh && (mask == 0xff || mask == 0xffff) && (insert || !(opcode & 1))) {
+        // MOVZX combines the copy and mask. Keep AND when CR0 needs its flags.
+        e.extend(mask == 0xff ? Width::BYTE : Width::WORD, Width::LONG, result, source, false);
     } else {
-        if (sh) { e.shift(Shift::ROL, Width::LONG, result, sh); }
-        if (mask != UINT32_MAX) {
-            e.arithmeticImmediate(Arithmetic::AND, Width::LONG, result, mask);
+        if (result != source) {
+            e.mov32(result, source);
+        }
+        if (!insert && mb == 0 && me == 31 - sh) {
+            if (sh) {
+                e.shiftLeft32(result, sh);
+                flags_set = true;
+            }
+        } else if (!insert && me == 31 && sh == 32 - mb) {
+            e.shiftRight32(result, 32 - sh);
             flags_set = true;
+        } else {
+            if (sh) {
+                e.shift(Shift::ROL, Width::LONG, result, sh);
+            }
+            if (mask != UINT32_MAX) {
+                e.arithmeticImmediate(Arithmetic::AND, Width::LONG, result, mask);
+                flags_set = true;
+            }
         }
     }
     if (insert && mask != UINT32_MAX) {
         e.arithmeticImmediate(Arithmetic::AND, Width::LONG, dest, ~mask);
         e.arithmetic(Arithmetic::OR, Width::LONG, dest, result);
+        flags_set = true;
     }
     if (opcode & 1) {
-        if (!flags_set) { e.test(Width::LONG, dest, dest); }
-        setConditionField(tc, 0, SIGN);
+        if (!flags_set) {
+            e.test(Width::LONG, dest, dest);
+        }
+        // RLWIMI can retain the original sign bit outside the mask.
+        setConditionField(tc, 0, SIGN, insert || (mask & 0x80000000u));
     }
     tc->advancePC(4);
     return 1;
