@@ -889,11 +889,10 @@ static void loadPacked(M68kTranslatorContext& tc, VectorRegister dest, Register 
         e.storeVector(static_cast<VectorRegister>(reg), RSP, slot);
         slot += 16;
     }
-    // Capture the base before assigning arguments which may alias it. Keep
-    // the original two eight-byte reads, including the packed operand's tail.
+    // Capture the base before assigning arguments which may alias it.
     e.mov64(RAX, base);
     e.load64(RDI, RAX, offset);
-    e.load64(RSI, RAX, offset + 8);
+    e.load32(RSI, RAX, offset + 8);
     e.mov64(RAX, reinterpret_cast<uintptr_t>(PackedToDouble));
     e.call(RAX);
     if (dest != XMM0) { e.moveScalarZero(Precision::DOUBLE, dest, XMM0); }

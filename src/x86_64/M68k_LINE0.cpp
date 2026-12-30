@@ -256,15 +256,14 @@ static uint32_t immediateSR(struct TranslatorContext* ctx, Arithmetic operation)
     }
     if (switch_stack) {
         if (operation == Arithmetic::OR) {
-            // Preserve the original ORI path: on M=0 -> M=1 it saves A7 to
-            // MSP and loads ISP. ANDI/EORI use the ordinary bank selection.
+            // ORI can only change M from 0 to 1. Save ISP and load MSP.
             Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
             e.bit(Bit::TEST, Width::LONG, old, SRB_M);
             auto unchanged = e.jump(BELOW);
             e.mov32(old, sp);
             e.swap32(old);
-            e.store32(old, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, MSP));
-            e.load32(sp, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, ISP));
+            e.store32(old, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, ISP));
+            e.load32(sp, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, MSP));
             e.swap32(sp);
             e.bind(unchanged, e.size());
         } else { Emu68::M68k::switchSupervisorStack(tc, cc, old); }

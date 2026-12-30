@@ -915,10 +915,7 @@ uint32_t EMIT_MOVEM(struct TranslatorContext* ctx, uint16_t opcode)
         offset += size;
         tc.gpr.endInstruction();
     }
-    // The original two-longword path increments through LDP postindex. When
-    // the base is on that list, it skips the pair and leaves An unchanged.
-    // Retain that guest-visible behavior rather than changing it in this port.
-    if (postincrement && block_size && !(size == 4 && block_size == 8 && (mask & (1u << base_guest)))) {
+    if (postincrement && block_size) {
         Register base = tc.gpr.mapGPRForWrite(base_guest);
         tc.changed(base);
         e.address(Width::LONG, base, Address(address, block_size));
