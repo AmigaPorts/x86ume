@@ -700,23 +700,34 @@ uint32_t EMIT_FMOVEM(struct TranslatorContext* ctx, uint16_t opcode)
     return 1;
 }
 
-// FMOVE integer destinations first round to a signed 64-bit value, then
-// saturate to the destination width. Invalid/out-of-range 64-bit inputs give
-// the negative limit. CVTSD2SI supplies that same value directly; no host FP
-// status is transferred to FPSR by the original store handler.
 static void storeInteger(M68kTranslatorContext& tc, VectorRegister source, Register value,
     Register limit, unsigned bits)
 {
     auto& e = tc.native();
-    e.scalarToInteger(Precision::DOUBLE, Width::QUAD, value, source, false);
-    e.mov64(limit, UINT64_MAX << (bits - 1));
-    e.arithmetic(Arithmetic::CMP, Width::QUAD, value, limit);
-    e.conditionalMove(Width::QUAD, value, limit, LESS);
-    e.mov32(limit, (1u << (bits - 1)) - 1);
-    e.arithmetic(Arithmetic::CMP, Width::QUAD, value, limit);
-    // A LONG CMOV clears the upper half even when the condition is false,
-    // retaining the allocator's zero-extended guest-register representation.
-    e.conditionalMove(Width::LONG, value, limit, GREATER);
+    e.scalarToInteger(Precision::DOUBLE, Width::LONG, value, source, false);
+
+    // CVTSD2SI also returns INT32_MIN for NaN and overflow. For smaller
+    // destinations a single unsigned range check catches all three cases.
+    Fixup in_range;
+    if (bits == 32) {
+        e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, value, 0x80000000u);
+        in_range = e.jump(NOT_EQUAL);
+    } else {
+        e.address(Width::LONG, limit, Address(value, 1 << (bits - 1)));
+        e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, limit, (1u << bits) - 1);
+        in_range = e.jump(BELOW_EQUAL);
+    }
+
+    // Match the interpreter's saturation by sign, including infinity.
+    // An unordered input converts to zero.
+    e.vectorToInteger(Width::QUAD, limit, source);
+    e.shift(Shift::SAR, Width::QUAD, limit, 63);
+    e.arithmeticImmediate(Arithmetic::XOR, Width::LONG, limit, (1u << (bits - 1)) - 1);
+    e.mov32(value, 0);
+    e.compareScalar(Precision::DOUBLE, source, source, true);
+    e.conditionalMove(Width::LONG, value, limit, NOT_PARITY);
+
+    e.bind(in_range, e.size());
     host_flags = 0;
 }
 
