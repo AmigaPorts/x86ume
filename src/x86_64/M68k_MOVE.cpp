@@ -42,6 +42,34 @@ static void moveFlags(M68kTranslatorContext& tc, uint8_t mask, unsigned size, Re
     flags.finish();
 }
 
+// With dead flags a memory-to-memory MOVE can keep the bytes in guest order.
+// Update each An after its access so the destination sees any source update.
+static void copyIndirect(M68kTranslatorContext& tc, int size, uint8_t source_ea, uint8_t dest_ea)
+{
+    auto& e = tc.native();
+    Width width = static_cast<Width>(size);
+    Register value = tc.gpr.allocGPR();
+    unsigned src = 8 + (source_ea & 7);
+    unsigned dst = 8 + (dest_ea & 7);
+    unsigned src_mode = source_ea >> 3;
+    unsigned dst_mode = dest_ea >> 3;
+
+    Register from = tc.gpr.mapGPRForRead(src);
+    e.load(width, value, Address(from, src_mode == 4 ? -size : 0));
+    if (src_mode != 2) {
+        tc.gpr.setDirtyGPR(src);
+        e.address(Width::QUAD, from, Address(from, src_mode == 4 ? -size : size));
+    }
+
+    Register to = tc.gpr.mapGPRForRead(dst);
+    e.store(width, value, Address(to, dst_mode == 4 ? -size : 0));
+    if (dst_mode != 2) {
+        tc.gpr.setDirtyGPR(dst);
+        e.address(Width::QUAD, to, Address(to, dst_mode == 4 ? -size : size));
+    }
+    tc.gpr.freeGPR(value);
+}
+
 uint32_t EMIT_moveq(struct TranslatorContext* ctx)
 {
     auto& tc = M68kTranslatorContext::from(ctx);
@@ -160,6 +188,12 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
                 (0x48c0 | dest_ea)) { fused = 2; }
     }
     ++ctx->tc_M68kCodePtr;
+    if (!mask && size != 1 && source_ea >= 16 && source_ea < 40 && dest_ea >= 16 && dest_ea < 40) {
+        copyIndirect(tc, size, source_ea, dest_ea);
+        EMIT_AdvancePC(ctx, 2);
+        return 1;
+    }
+
     uint8_t extensions = 0;
     bool sign = fused || (movea && size == 2);
     unsigned result_size = sign ? 4 : size;
