@@ -12,6 +12,9 @@
 #include "support.h"
 #include "M68k.h"
 #include "RegisterAllocator.h"
+#include <emu68/m68k/mmu040.h>
+
+extern uint32_t mmu040_jit_insn;
 
 void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t format, ...)
 {
@@ -19,6 +22,16 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
     uint8_t sr = RA_ModifyCC(ctx);
     uint32_t ea = 0;
     uint32_t fault = 0;
+
+    /*
+        With 68040 MMU active the stack may be not accessible. Let the interpreter execute this
+        instruction again and raise the exception.
+    */
+    if (mmu040_active)
+    {
+        EMIT(ctx, svc(MMU040_SVC_RESTART + mmu040_jit_insn));
+        return;
+    }
 
     va_start(args, format);
 
@@ -86,4 +99,67 @@ void EMIT_Exception(struct TranslatorContext *ctx, uint16_t exception, uint8_t f
     }
 
     va_end(args);
+}
+
+/*
+    Begin of a privileged instruction. Tests supervisor mode, unless it was done in this translation unit already. All
+    instructions which can leave supervisor mode end the unit. The exception leaves the unit, its code goes to the end
+    of the unit. It is generated here, because it needs state of the register allocator from before the instruction.
+*/
+void EMIT_BeginSupervisor(struct TranslatorContext *ctx, struct SupervisorCheck *check)
+{
+    check->sc_Branch = NULL;
+
+    if (ctx->tc_SupervisorChecked)
+        return;
+
+    uint8_t cc = RA_ModifyCC(ctx);
+
+    EMIT_FlushPC(ctx);
+
+    /* Range of tbz is too short for large units, b.al is fixed up later */
+    EMIT(ctx, 
+        tbnz(cc, SRB_S, 2),
+        b_cc(A64_CC_AL, 0)
+    );
+    check->sc_Branch = ctx->tc_CodePtr - 1;
+
+    uint32_t *exit_code_start = ctx->tc_CodePtr;
+
+    EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
+    EMIT_LocalExitNoLoop(ctx, 1);
+
+    check->sc_Length = ctx->tc_CodePtr - exit_code_start;
+
+    if (check->sc_Length > sizeof(check->sc_Code) / sizeof(check->sc_Code[0]))
+    {
+        kprintf("[JIT] Exception path of privileged instruction is too long (%d)\n", check->sc_Length);
+        while(1);
+    }
+
+    for (uint32_t i = 0; i < check->sc_Length; i++)
+        check->sc_Code[i] = exit_code_start[i];
+
+    ctx->tc_CodePtr = exit_code_start;
+    ctx->tc_SupervisorChecked = true;
+}
+
+/* End of a privileged instruction. Has to be the last code of it, only markers which end the unit may follow */
+void EMIT_EndSupervisor(struct TranslatorContext *ctx, const struct SupervisorCheck *check)
+{
+    if (check->sc_Branch == NULL)
+        return;
+
+    for (uint32_t i = 0; i < check->sc_Length; i++)
+        EMIT(ctx, check->sc_Code[i]);
+
+    uint32_t *exit_code_end = ctx->tc_CodePtr;
+
+    EMIT(ctx, 
+        exit_code_end - check->sc_Branch,
+        FIXUP_BCC,
+        check->sc_Length,
+        0,
+        INSN_TO_LE(MARKER_EXIT_BLOCK)
+    );
 }

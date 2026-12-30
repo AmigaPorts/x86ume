@@ -17,6 +17,8 @@ struct Globals
     bool zorro_disable;
     bool fpu_disable;
     bool ppc_enable;
+    bool m68k_mmu_enable;
+    bool user_cache_ops;        /* cache maintenance is allowed in user mode */
     bool scsi_disable;
     bool beamcon0_pal_clear;
     bool beamcon0_pal_set;
@@ -45,6 +47,7 @@ struct Globals
     void* m68k_jit_phys_base;
     void* ppc_jit_phys_base;
     void* m68k_jit_virt_base;
+    uint32_t m68k_jit_size;    /* size of the whole mapping, larger than what tlsf reports */
     void* ppc_jit_virt_base;
 
     // Debug port address
