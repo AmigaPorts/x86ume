@@ -233,9 +233,15 @@ void MainLoop(void)
             // Only link directly to an already verified unit. The slow path
             // can evict the previous unit and invalidate its slot.
             struct ChainSlot* slot = (void*)(returned_slot & ~M68K_JIT_EXEC_ALIAS);
-            slot->cs_HostEntry = (uintptr_t)code;
-            slot->cs_M68kAddress = pc;
-            slot->cs_Epoch = ctx->JIT_EPOCH;
+
+            // A shared RTS can change targets on every call. Rewriting the
+            // slot beside the executing code forces instruction refetches.
+            // Keep the first verified target until the next invalidation.
+            if (slot->cs_Epoch != ctx->JIT_EPOCH) {
+                slot->cs_HostEntry = (uintptr_t)code;
+                slot->cs_M68kAddress = pc;
+                slot->cs_Epoch = ctx->JIT_EPOCH;
+            }
         }
 
         register uint32_t native_pc __asm__("r14") = pc;
