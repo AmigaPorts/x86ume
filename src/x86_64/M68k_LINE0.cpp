@@ -179,11 +179,7 @@ uint32_t EMIT_MOVES(struct TranslatorContext* ctx, uint16_t opcode)
     unsigned size = 1u << ((opcode >> 6) & 3);
     unsigned mode = (opcode >> 3) & 7;
     bool alias = guest == 8u + (opcode & 7) && (mode == 3 || mode == 4);
-    EMIT_FlushPC(ctx);
-    Register cc = static_cast<Register>(RA_GetCC(ctx));
-    e.bit(Bit::TEST, Width::LONG, cc, SRB_S);
-    host_flags = 0;
-    auto branch = e.jump(ABOVE_EQUAL);
+    auto branch = tc.beginSupervisor();
     auto entry = tc.save();
 
     uint8_t reg = RA_MapM68kRegister(ctx, guest);
@@ -217,16 +213,7 @@ uint32_t EMIT_MOVES(struct TranslatorContext* ctx, uint16_t opcode)
     EMIT_FlushPC(ctx);
     ctx->tc_M68kCodePtr += ext_words;
 
-    // Restore the entry mappings for privilege failure: main-path loads,
-    // stores and register changes must not become visible on this exit.
-    auto continuation = tc.save();
-    tc.restore(entry, true);
-    auto start = e.position();
-    EMIT_Exception(ctx, VECTOR_PRIVILEGE_VIOLATION, 0);
-    tc.conditionalExit(1);
-    tc.restore(continuation, true);
-    tc.pending_exit = {start.offset, e.size(), branch, true};
-    tc.pending_exit.instruction_count = e.instructionCount() - start.instruction_count;
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
     return 1;
 }
 

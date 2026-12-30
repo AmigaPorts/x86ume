@@ -588,6 +588,7 @@ static Address doubleAddress(PPCTranslatorContext* tc, Register base, int16_t di
 
 int lfd(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, false, false, mappedFloat<false>, 0);
     }
@@ -607,6 +608,7 @@ int lfd(PPCTranslatorContext* tc, uint32_t opcode)
 
 int lfs(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, false, false, mappedFloat<false>, 1);
     }
@@ -627,6 +629,7 @@ int lfs(PPCTranslatorContext* tc, uint32_t opcode)
 
 int stfd(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, false, false, mappedFloat<true>, 0);
     }
@@ -647,6 +650,7 @@ int stfd(PPCTranslatorContext* tc, uint32_t opcode)
 
 int stfs(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, false, false, mappedFloat<true>, 1);
     }
@@ -832,6 +836,7 @@ static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, 
     unsigned ra = (opcode >> 16) & 31;
     unsigned fr = (opcode >> 21) & 31;
     if (update && !ra) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, indexed, update, store ? mappedFloat<true> : mappedFloat<false>, single);
     }
@@ -942,6 +947,7 @@ int stfdux(PPCTranslatorContext* tc, uint32_t opcode)
 int stfiwx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 1) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, true, false, mappedFloat<true>, 2);
     }

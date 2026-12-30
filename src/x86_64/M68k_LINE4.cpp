@@ -245,11 +245,31 @@ uint32_t EMIT_TRAPV(struct TranslatorContext* ctx, uint16_t)
     return 1;
 }
 
+// A change of supervisor state ends the unit. Subsequent privileged
+// instructions on the same path can reuse the first test.
+Fixup M68kTranslatorContext::beginSupervisor()
+{
+    if (supervisor_checked) {
+        return {};
+    }
+
+    EMIT_FlushPC(this);
+    Register cc = static_cast<Register>(RA_GetCC(this));
+    native().bit(Bit::TEST, Width::LONG, cc, SRB_S);
+    host_flags = 0;
+    supervisor_checked = true;
+    return native().jump(ABOVE_EQUAL);
+}
+
 // The privilege branch bypasses all operand accesses and main-path cache
 // changes. Build its exit from the state at the check, then restore the state
 // following the instruction. The builder moves these bytes after its epilogue.
 void Emu68::M68k::privilegeExit(M68kTranslatorContext& tc, const M68kTranslatorContext::Snapshot& entry, Fixup branch, bool conditional)
 {
+    if (!branch.displacement) {
+        return;
+    }
+
     auto& e = tc.native();
     auto continuation = tc.save();
     tc.restore(entry, true);
@@ -299,11 +319,7 @@ uint32_t EMIT_MOVEUSP(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    EMIT_FlushPC(ctx);
-    Register cc = static_cast<Register>(RA_GetCC(ctx));
-    e.bit(Bit::TEST, Width::LONG, cc, SRB_S);
-    host_flags = 0;
-    auto branch = e.jump(ABOVE_EQUAL);
+    auto branch = tc.beginSupervisor();
     auto entry = tc.save();
 
     unsigned guest = 8 + (opcode & 7);
@@ -321,8 +337,7 @@ uint32_t EMIT_MOVEUSP(struct TranslatorContext* ctx, uint16_t opcode)
     }
     EMIT_AdvancePC(ctx, 2);
     EMIT_FlushPC(ctx);
-    tc.stop_translation = true;
-    privilegeExit(tc, entry, branch);
+    privilegeExit(tc, entry, branch, true);
     return 1;
 }
 
@@ -331,15 +346,12 @@ uint32_t EMIT_MOVEfromSR(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
-    EMIT_FlushPC(ctx);
-    uint8_t cc = RA_GetCC(ctx);
-    e.bit(Bit::TEST, Width::LONG, static_cast<Register>(cc), SRB_S);
-    host_flags = 0;
-    auto branch = e.jump(ABOVE_EQUAL);
+    auto branch = tc.beginSupervisor();
     auto entry = tc.save();
 
     // SR is already in guest bit order. The EA store preserves its source,
     // including when converting the word to big-endian guest memory order.
+    uint8_t cc = RA_GetCC(ctx);
     uint8_t ext_words = 0;
     EMIT_StoreToEffectiveAddress(ctx, 2, &cc, opcode & 0x3f, &ext_words, 0);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
@@ -1408,12 +1420,9 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
     uint16_t extension = cache_read_16(ICACHE, reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr++));
     unsigned control = extension & 0xfff;
     bool write = opcode & 1, illegal = false;
-    EMIT_FlushPC(ctx);
-    Register cc = static_cast<Register>(RA_GetCC(ctx));
-    e.bit(Bit::TEST, Width::LONG, cc, SRB_S);
-    host_flags = 0;
-    auto denied = e.jump(ABOVE_EQUAL);
+    auto branch = tc.beginSupervisor();
     auto entry = tc.save();
+    Register cc = static_cast<Register>(RA_GetCC(ctx));
     Register reg = static_cast<Register>(write ? RA_MapM68kRegister(ctx, extension >> 12) :
         RA_MapM68kRegisterForWrite(ctx, extension >> 12));
     Register value = NO_REGISTER, address = NO_REGISTER;
@@ -1563,7 +1572,10 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
     if (illegal) { EMIT_Exception(ctx, VECTOR_ILLEGAL_INSTRUCTION, 0); }
     else { EMIT_AdvancePC(ctx, 4); EMIT_FlushPC(ctx); }
     host_flags = 0;
-    tc.stop_translation = true;
-    privilegeExit(tc, entry, denied);
+    // Only writes affecting translation require a new unit.
+    bool data_only = control == 0x000 || control == 0x001 || control == 0x800 || control == 0x801 ||
+        control == 0x803 || control == 0x804 || control == 0x805;
+    tc.stop_translation = illegal || (write && !data_only);
+    privilegeExit(tc, entry, branch, true);
     return 1;
 }

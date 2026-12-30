@@ -152,4 +152,22 @@ public:
     uint8_t* restore();
 };
 
+// Both checks capture the exception path before any operand is mapped.
+// Instructions changing MSR end the unit, so each check is needed only once.
+class MSRCheck {
+    PPCTranslatorContext* tc;
+    X86_64::Fixup branch{};
+    uint8_t* exception = nullptr;
+    size_t size = 0;
+    size_t instruction_count = 0;
+
+public:
+    enum Test { Supervisor, FloatingPoint };
+
+    MSRCheck(PPCTranslatorContext* context, Test test);
+    ~MSRCheck();
+    MSRCheck(const MSRCheck&) = delete;
+    MSRCheck& operator=(const MSRCheck&) = delete;
+};
+
 } // namespace Emu68::PPC

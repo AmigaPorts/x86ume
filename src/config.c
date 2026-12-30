@@ -89,6 +89,7 @@ void configureEmu68(void)
         dt_add_property(e, "enable-ppc", NULL, 0);
     }
     globals.ppc_enable = !!dt_find_property(e, "enable-ppc");
+    globals.user_cache_ops = true;
 
     if ((p = dt_find_property(e, "m68k-jit-size")) == NULL)
     {

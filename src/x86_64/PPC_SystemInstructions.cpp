@@ -33,55 +33,6 @@ static Register nativeRegister(const GPR& reg)
     return static_cast<Register>(reg.get());
 }
 
-// As in the original handler, capture the exception before modifying the
-// instruction's destination. Its register mappings belong to the check site.
-class SupervisorCheck {
-    PPCTranslatorContext* tc;
-    Fixup branch{};
-    uint8_t* exception = nullptr;
-    size_t size = 0;
-    size_t instruction_count = 0;
-
-public:
-    explicit SupervisorCheck(PPCTranslatorContext* context) : tc(context)
-    {
-        if (tc->tc_SupervisorChecked || !tc->good()) { return; }
-        if (tc->pending_exit.branch_count) { tc->native().invalidate(); return; }
-        auto& e = tc->native();
-        tc->flushPC();
-        // Test PR directly in the big-endian context: no scratch register or
-        // endian conversion is needed on the normal path.
-        e.testImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR) + 2), 0x40);
-        branch = e.jump(NOT_EQUAL);
-        uint8_t* start = tc->save();
-        size_t count = e.instructionCount();
-        tc->emitException(0x700, PPCTranslatorContext::ProgramCause::PrivilegedInstruction);
-        size = tc->tc_CodePtr - start;
-        instruction_count = e.instructionCount() - count;
-        if (tc->good()) {
-            exception = new uint8_t[size];
-            for (size_t i = 0; i < size; ++i) { exception[i] = start[i]; }
-        }
-        tc->restore();
-        tc->tc_SupervisorChecked = true;
-    }
-
-    ~SupervisorCheck()
-    {
-        if (exception) {
-            auto& e = tc->native();
-            auto& pending = tc->pending_exit;
-            pending.start = e.size();
-            pending.instruction_count = instruction_count;
-            pending.branches[0] = branch;
-            pending.branch_count = 1;
-            e.append(exception, size, instruction_count);
-            pending.end = e.size();
-            delete[] exception;
-        }
-    }
-};
-
 // All callees used here are compiled with general-regs-only, including their
 // callees. Keep guest FP mappings resident and save only live volatile GPRs.
 static void callTimer(PPCTranslatorContext* tc, uintptr_t target, Register result, Register argument = NO_REGISTER)
@@ -321,7 +272,7 @@ static int segmentRegister(PPCTranslatorContext* tc, uint32_t opcode, bool write
         return -1;
     }
 
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     auto& e = tc->native();
     unsigned reg = (opcode >> 21) & 31;
     Address address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, SR));
@@ -381,7 +332,7 @@ int tlbie(PPCTranslatorContext* tc, uint32_t opcode)
         return -1;
     }
 
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     GPR rb = tc->mapGPRForRead((opcode >> 11) & 31);
     GPR temporary = GPR::allocate();
     Register slot = nativeRegister(temporary);
@@ -400,7 +351,7 @@ int tlbsync(PPCTranslatorContext* tc, uint32_t opcode)
         return -1;
     }
 
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     // The single PPC performs invalidations synchronously in its own context.
     tc->native().memoryFence();
     tc->advancePC(4);
@@ -418,7 +369,7 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
     Register source = nativeRegister(tc->mapGPRForRead((opcode >> 21) & 31));
     auto& e = tc->native();
     if (spr & 0x10) {
-        SupervisorCheck sc(tc);
+        MSRCheck sc(tc, MSRCheck::Supervisor);
         if (spr == 22) {
             callTimer(tc, reinterpret_cast<uintptr_t>(ppcWriteDecrementer), NO_REGISTER, source);
         } else if (spr == 284 || spr == 285) {
@@ -518,7 +469,7 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
         e.load32(dest, PPCTranslatorContext::NATIVE_CTX, specialOffset(spr));
         e.swap32(dest);
     } else if (spr & 0x10) {
-        SupervisorCheck sc(tc);
+        MSRCheck sc(tc, MSRCheck::Supervisor);
         int offset = specialOffset(spr);
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
         if (spr == 22) {
@@ -583,7 +534,7 @@ int mfspr(PPCTranslatorContext* tc, uint32_t opcode)
 int mfmsr(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001ff801) { return -1; }
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     Register dest = nativeRegister(tc->mapGPRForWrite((opcode >> 21) & 31));
     tc->native().load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR));
     tc->native().swap32(dest);
@@ -594,7 +545,7 @@ int mfmsr(PPCTranslatorContext* tc, uint32_t opcode)
 int mtmsr(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001ff801) { return -1; }
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     Register source = nativeRegister(tc->mapGPRForRead((opcode >> 21) & 31));
     GPR temporary = GPR::allocate();
     Register tmp = nativeRegister(temporary);
@@ -635,7 +586,7 @@ int sc(PPCTranslatorContext* tc, uint32_t opcode)
 int rfi(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode != 0x4c000064) { return -1; }
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     GPR temporary = GPR::allocate();
     Register tmp = nativeRegister(temporary);
     auto& e = tc->native();
@@ -920,7 +871,7 @@ int dcba(PPCTranslatorContext* tc, uint32_t opcode)
 int dcbi(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x03e00001) { return -1; }
-    SupervisorCheck sc(tc);
+    MSRCheck sc(tc, MSRCheck::Supervisor);
     if (tc->data_relocated) {
         return emitMapped(tc, opcode, true, false, mappedCacheBlock<CacheBlock::Invalidate>, 0);
     }

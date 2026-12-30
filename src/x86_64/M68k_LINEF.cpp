@@ -145,6 +145,9 @@ uint32_t EMIT_FSAVE(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
+    auto branch = tc.beginSupervisor();
+    auto entry = tc.save();
+
     uint8_t value = RA_AllocARMRegister(ctx);
     uint8_t ext_words = 0;
     e.mov32(static_cast<Register>(value), 0x41000000);
@@ -152,6 +155,7 @@ uint32_t EMIT_FSAVE(struct TranslatorContext* ctx, uint16_t opcode)
     RA_FreeARMRegister(ctx, value);
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
     return 1;
 }
 
@@ -160,6 +164,9 @@ uint32_t EMIT_FRESTORE(struct TranslatorContext* ctx, uint16_t opcode)
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
+    auto branch = tc.beginSupervisor();
+    auto entry = tc.save();
+
     uint8_t value = 0xff, ext_words = 0;
     EMIT_LoadFromEffectiveAddress(ctx, 4, &value, opcode & 0x3f, &ext_words, 0, nullptr);
     Register header = static_cast<Register>(value);
@@ -222,6 +229,7 @@ uint32_t EMIT_FRESTORE(struct TranslatorContext* ctx, uint16_t opcode)
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     ctx->tc_M68kCodePtr += ext_words;
     EMIT_FlushPC(ctx);
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
     return 1;
 }
 
@@ -1717,9 +1725,13 @@ uint32_t EMIT_PFLUSH(struct TranslatorContext* ctx, uint16_t opcode)
     (void)opcode;
     auto& tc = M68kTranslatorContext::from(ctx);
     if (tc.pending_exit.present) { tc.native().invalidate(); return 1; }
+    auto branch = tc.beginSupervisor();
+    auto entry = tc.save();
+
     tc.native().nop(); // NOP, as in the original PFLUSHA/PTEST path.
     ++ctx->tc_M68kCodePtr;
     EMIT_AdvancePC(ctx, 2);
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
     return 1;
 }
 
@@ -1727,6 +1739,9 @@ void EMIT_CacheRange(struct TranslatorContext* ctx, uint16_t opcode, uint16_t ex
 {
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
+
+    auto branch = globals.user_cache_ops ? Fixup{} : tc.beginSupervisor();
+    auto entry = tc.save();
 
     Register address = tc.gpr.mapGPRForRead(8 + (opcode & 7));
     Register length = tc.gpr.mapGPRForRead((extension >> 12) & 7);
@@ -1763,6 +1778,9 @@ void EMIT_CacheRange(struct TranslatorContext* ctx, uint16_t opcode, uint16_t ex
     host_flags = 0;
     tc.gpr.freeGPR(end);
     tc.gpr.freeGPR(line);
+    ctx->tc_M68kCodePtr += 2;
+    EMIT_AdvancePC(ctx, 4);
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
 }
 
 static uint32_t emitCacheOperation(struct TranslatorContext* ctx, uint16_t opcode)
@@ -1770,6 +1788,9 @@ static uint32_t emitCacheOperation(struct TranslatorContext* ctx, uint16_t opcod
     auto& tc = M68kTranslatorContext::from(ctx);
     auto& e = tc.native();
     if (tc.pending_exit.present) { e.invalidate(); return 1; }
+    auto branch = globals.user_cache_ops ? Fixup{} : tc.beginSupervisor();
+    auto entry = tc.save();
+
     EMIT_FlushPC(ctx);
     unsigned scope = opcode & 0x18;
     Register base = NO_REGISTER;
@@ -1803,6 +1824,7 @@ static uint32_t emitCacheOperation(struct TranslatorContext* ctx, uint16_t opcod
     e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, 2));
     tc.stop_translation = true;
+    Emu68::M68k::privilegeExit(tc, entry, branch, true);
     return 1;
 }
 

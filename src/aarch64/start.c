@@ -766,6 +766,12 @@ void make_emu68_node()
     dt_add_property(e, "dcache-range-ops", &dcache_range_ops, sizeof(dcache_range_ops));
 
     globals.ppc_enable = !!dt_find_property(e, "enable-ppc");
+    globals.m68k_mmu_enable = !!dt_find_property(e, "enable-m68k-mmu");
+    /*
+        Real CPU allows cache maintenance in supervisor mode only, but until now Emu68 did not test it. Keep that for
+        the time being. The next step is to allow it only if requested by user, then this exception will be removed.
+    */
+    globals.user_cache_ops = true;
     globals.zorro_disable = !!dt_find_property(e, "disable-zorro");
     globals.fpu_disable = !!dt_find_property(e, "disable-fpu");
     globals.fast_page_zero = !!dt_find_property(e, "fast-page-zero");
@@ -1331,6 +1337,7 @@ void boot(void *dtree)
         uint32_t ppc_jit_size = dt_get_property_value_u32(dt_find_node("/emu68"), "ppc-jit-size", 0, FALSE) << 20;
 
         globals.m68k_jit_virt_base = (void*)0xffffffe000000000ULL;
+        globals.m68k_jit_size = m68k_jit_size;
         mmu_map((uintptr_t)globals.m68k_jit_phys_base, (uintptr_t)globals.m68k_jit_virt_base, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ATTR_CACHED, 0);
         mmu_map((uintptr_t)globals.m68k_jit_phys_base, (uintptr_t)globals.m68k_jit_virt_base | 0x0000001000000000ULL, m68k_jit_size, MMU_ACCESS | MMU_ISHARE | MMU_ALLOW_EL0 | MMU_READ_ONLY | MMU_ATTR_CACHED, 0);
 

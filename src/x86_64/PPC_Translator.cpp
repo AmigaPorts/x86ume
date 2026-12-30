@@ -625,11 +625,11 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
 
 static uint32_t instructionFingerprint(uint32_t address)
 {
-    uint32_t first = cache_read_32(ICACHE, address);
+    uint32_t first = cache_read_32_phys(ICACHE, address);
     if (TranslationLookasideBuffer::bytesRemaining(address) < 8) {
         return first;
     }
-    return first ^ cache_read_32(ICACHE, address + 4);
+    return first ^ cache_read_32_phys(ICACHE, address + 4);
 }
 
 PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)

@@ -47,6 +47,7 @@ public:
     // caller owns both it and the code buffer; good() gates code publication.
     bool translate(uint16_t* guest, M68KLocalState* local_state);
     X86_64::Fixup localExit(uint32_t insn_fixup, uint16_t* pc);
+    X86_64::Fixup beginSupervisor();
     void conditionalExit(uint32_t insn_fixup);
 
     uint16_t changed_mask = 0;
@@ -55,6 +56,7 @@ public:
     uint8_t reg_ctx = 0xff;
     // Native counterpart of MARKER_STOP. The builder stops decoding after
     // this handler and emits the ordinary block epilogue.
+    bool supervisor_checked = false;
     bool stop_translation = false;
     bool stop_at_return = false;
     // Guest address of a fixed control transfer that ends this unit.
@@ -94,6 +96,7 @@ public:
         int32_t pc_rel;
         uint32_t count, fpiar, stop_target;
         uint32_t epilogue_size, conditionals_count;
+        bool supervisor_checked;
         bool stop_translation;
         bool stop_at_return;
         bool soft_break;

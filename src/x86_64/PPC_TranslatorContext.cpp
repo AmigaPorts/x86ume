@@ -371,4 +371,59 @@ uint8_t* PPCTranslatorContext::restore()
     return old_ptr;
 }
 
+MSRCheck::MSRCheck(PPCTranslatorContext* context, Test test) : tc(context)
+{
+    bool& checked = test == Supervisor ? tc->tc_SupervisorChecked : tc->tc_FPUChecked;
+    if (checked || !tc->good()) {
+        return;
+    }
+
+    auto& e = tc->native();
+    if (tc->pending_exit.branch_count) {
+        e.invalidate();
+        return;
+    }
+
+    tc->flushPC();
+
+    // PR and FP are in the same byte of the big-endian MSR.
+    uint8_t mask = (test == Supervisor ? MSR_PR : MSR_FP) >> 8;
+    e.testImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MSR) + 2), mask);
+    branch = e.jump(test == Supervisor ? NOT_EQUAL : EQUAL);
+
+    uint8_t* start = tc->save();
+    size_t count = e.instructionCount();
+    if (test == Supervisor) {
+        tc->emitException(0x700, PPCTranslatorContext::ProgramCause::PrivilegedInstruction);
+    } else {
+        tc->emitException(0x800);
+    }
+
+    size = tc->tc_CodePtr - start;
+    instruction_count = e.instructionCount() - count;
+    if (tc->good()) {
+        exception = new uint8_t[size];
+        for (size_t i = 0; i < size; ++i) {
+            exception[i] = start[i];
+        }
+    }
+    tc->restore();
+    checked = true;
+}
+
+MSRCheck::~MSRCheck()
+{
+    if (exception) {
+        auto& e = tc->native();
+        auto& pending = tc->pending_exit;
+        pending.start = e.size();
+        pending.instruction_count = instruction_count;
+        pending.branches[0] = branch;
+        pending.branch_count = 1;
+        e.append(exception, size, instruction_count);
+        pending.end = e.size();
+        delete[] exception;
+    }
+}
+
 } // namespace Emu68::PPC

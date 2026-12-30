@@ -91,6 +91,7 @@ int mcrfs(PPCTranslatorContext* tc, uint32_t opcode)
     if (opcode & 0x0063f801) {
         return -1;
     }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
 
     static constexpr uint32_t exceptions[] = {
         0x90000000, 0x0f000000, 0x00f00000, 0x00080000, 0, 0x00000700, 0, 0
@@ -107,6 +108,7 @@ static int arithmetic(PPCTranslatorContext* tc, uint32_t opcode, Scalar operatio
 {
     bool multiply = operation == Scalar::MULTIPLY;
     if (opcode & (multiply ? 0x0000f800u : 0x000007c0u)) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> (multiply ? 6 : 11)) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
@@ -149,6 +151,7 @@ int fdivx(PPCTranslatorContext* tc, uint32_t opcode)
 int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x00600001) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     unsigned field = (opcode >> 23) & 7;
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
@@ -188,6 +191,7 @@ int fcmpu(PPCTranslatorContext* tc, uint32_t opcode)
 static int convertToInt(PPCTranslatorContext* tc, uint32_t opcode, bool truncate)
 {
     if (opcode & 0x001f0000) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     VectorRegister source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     GPR value_reg = GPR::allocate();
@@ -220,6 +224,7 @@ static int convertToInt(PPCTranslatorContext* tc, uint32_t opcode, bool truncate
 int fmrx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001f0000) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     VectorRegister source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     if (dest != source) { tc->native().moveScalarZero(Precision::DOUBLE, dest, source); }
@@ -229,6 +234,7 @@ int fmrx(PPCTranslatorContext* tc, uint32_t opcode)
 
 static int multiplyAdd(PPCTranslatorContext* tc, uint32_t opcode, bool subtract, bool negate, bool single)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     VectorRegister left = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     VectorRegister addend = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     VectorRegister right = nativeRegister(tc->mapFPRForRead((opcode >> 6) & 31));
@@ -341,6 +347,7 @@ static int reciprocal(PPCTranslatorContext* tc, uint32_t opcode, bool root)
     if (opcode & 0x001f07c0) {
         return -1;
     }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
 
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
@@ -379,6 +386,7 @@ int frsqrtex(PPCTranslatorContext* tc, uint32_t opcode)
 static int squareRoot(PPCTranslatorContext* tc, uint32_t opcode, bool single)
 {
     if (opcode & 0x001f07c0) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     auto& e = tc->native();
@@ -401,6 +409,7 @@ int fsqrtsx(PPCTranslatorContext* tc, uint32_t opcode)
 static int signOperation(PPCTranslatorContext* tc, uint32_t opcode, Bit operation)
 {
     if (opcode & 0x001f0000) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     GPR bits_reg = GPR::allocate();
@@ -431,6 +440,7 @@ int fnabsx(PPCTranslatorContext* tc, uint32_t opcode)
 int frspx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001f0000) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     auto source = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     roundToSingle(tc->native(), dest, source);
@@ -440,6 +450,7 @@ int frspx(PPCTranslatorContext* tc, uint32_t opcode)
 
 int fselx(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     auto a = nativeRegister(tc->mapFPRForRead((opcode >> 16) & 31));
     auto b = nativeRegister(tc->mapFPRForRead((opcode >> 11) & 31));
     auto c = nativeRegister(tc->mapFPRForRead((opcode >> 6) & 31));
@@ -484,6 +495,7 @@ static void updateRounding(PPCTranslatorContext* tc, Register fpscr)
 int mffsx(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x001ff800) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     auto fpscr = static_cast<Register>(tc->mapGPRForRead(FPSCRn).get());
     auto dest = nativeRegister(tc->mapFPRForWrite((opcode >> 21) & 31));
     tc->native().integerToVector(Width::LONG, dest, fpscr);
@@ -493,6 +505,7 @@ int mffsx(PPCTranslatorContext* tc, uint32_t opcode)
 
 int mtfsfx(PPCTranslatorContext* tc, uint32_t opcode)
 {
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     unsigned fields = (opcode >> 17) & 255;
     uint32_t mask = 0;
     for (unsigned i = 0; i < 8; ++i) {
@@ -515,6 +528,7 @@ int mtfsfx(PPCTranslatorContext* tc, uint32_t opcode)
 int mtfsfix(PPCTranslatorContext* tc, uint32_t opcode)
 {
     if (opcode & 0x007f0800) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     unsigned shift = 4 * (7 - ((opcode >> 23) & 7));
     uint32_t value = (opcode >> 12) & 15;
     auto fpscr = static_cast<Register>(tc->mapGPRForReadAndWrite(FPSCRn).get());
@@ -529,6 +543,7 @@ int mtfsfix(PPCTranslatorContext* tc, uint32_t opcode)
 static int setFPSCRBit(PPCTranslatorContext* tc, uint32_t opcode, Bit operation)
 {
     if (opcode & 0x001ff800) { return -1; }
+    MSRCheck fc(tc, MSRCheck::FloatingPoint);
     uint8_t index = 31 - ((opcode >> 21) & 31);
     auto fpscr = static_cast<Register>(tc->mapGPRForReadAndWrite(FPSCRn).get());
     tc->native().bit(operation, Width::LONG, fpscr, index);

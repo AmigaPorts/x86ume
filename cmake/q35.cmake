@@ -81,6 +81,10 @@ list(REMOVE_ITEM EMU68_FILES
     src/M68k_ExceptionEntry.c
     src/M68k_CC.c
     src/ExecutionLoop.c
+    src/M68k_MMULoop.c
+    src/M68k_MMU040.c
+    src/M68k_Fetch.c
+    src/M68k_AccessFault.c
     src/PPC_ExecutionLoop.cpp
     src/PPC_TranslatorContext.cpp
     src/PPC_LoadStore.cpp
