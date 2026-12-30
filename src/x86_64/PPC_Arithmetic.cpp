@@ -503,13 +503,20 @@ int addis(PPCTranslatorContext* tc, uint32_t opcode)
         uintptr_t pc = reinterpret_cast<uintptr_t>(tc->instructionAddress(tc->getPC()));
         uint32_t next = TranslationLookasideBuffer::bytesRemaining(pc) >= 8 ? cache_read_32(ICACHE, pc + 4) : 0;
         uint32_t expected = (rd << 21) | (rd << 16);
-        if ((next & 0xffff0000) == (expected | (24u << 26)) ||
-            (next & 0xffff8000) == (expected | (14u << 26))) {
-            tc->emitLoadImmediate(dest, immediate | (next & 0xffff));
-            tc->advancePC(8);
-            return 2;
+        uint32_t pair = next & 0xffff0000;
+        if (pair == (expected | (24u << 26))) {
+            immediate |= next & 0xffff;
+        } else if (pair == (expected | (14u << 26))) {
+            // ADDI with rA = 0 ignores the upper half loaded into r0.
+            immediate = (rd ? immediate : 0u) + static_cast<int16_t>(next);
+        } else {
+            tc->emitLoadImmediate(dest, immediate);
+            tc->advancePC(4);
+            return 1;
         }
         tc->emitLoadImmediate(dest, immediate);
+        tc->advancePC(8);
+        return 2;
     } else {
         Register source = nativeRegister(tc->mapGPRForRead(ra));
         Register dest = nativeRegister(tc->mapGPRForWrite(rd));
