@@ -11,9 +11,13 @@
 #define IOAPIC_ID       0x00
 #define IOAPIC_VERSION  0x01
 #define IOAPIC_ROUTE(n) (0x10 + 2 * (n))
+#define IOAPIC_VECTOR   0xffu
+#define IOAPIC_MODE     (7u << 8)
+#define IOAPIC_LOGICAL  (1u << 11)
 #define IOAPIC_PENDING  (1u << 12)
 #define IOAPIC_REMOTE   (1u << 14)
 #define IOAPIC_MASKED   (1u << 16)
+#define IOAPIC_REMAP_HI (1u << 16)
 
 static uint32_t readRegister(uintptr_t base, unsigned index)
 {
@@ -68,7 +72,17 @@ const char* pcIoApicInit(struct PcIoApic* io, const struct PcAcpiIoApic* firmwar
     for (unsigned pin = 0; pin < count; ++pin) {
         io->owners[pin] = NULL;
         unsigned reg = IOAPIC_ROUTE(pin);
-        writeRegister(mapped_base, reg, readRegister(mapped_base, reg) | IOAPIC_MASKED);
+        uint32_t low = readRegister(mapped_base, reg);
+
+        // Firmware can leave a stale vector and CPU in a disabled entry.
+        // Retire that vector only during initial takeover, before any owner
+        // exists. Leave live, special and interrupt-remapped routes intact.
+        if ((low & (IOAPIC_MASKED | IOAPIC_PENDING | IOAPIC_REMOTE | IOAPIC_MODE | IOAPIC_LOGICAL)) == IOAPIC_MASKED &&
+            (low & IOAPIC_VECTOR) && !(readRegister(mapped_base, reg + 1) & IOAPIC_REMAP_HI)) {
+            low &= ~IOAPIC_VECTOR;
+        }
+
+        writeRegister(mapped_base, reg, low | IOAPIC_MASKED);
     }
     // Read back to complete posted writes before publishing the controller.
     (void)readRegister(mapped_base, IOAPIC_ROUTE(count - 1));
