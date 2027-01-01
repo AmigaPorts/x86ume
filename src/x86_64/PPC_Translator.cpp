@@ -696,7 +696,7 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
     if (line_length > 64) { __builtin_prefetch(static_cast<uint8_t*>(unit->ptu_HostEntryPoint) + 64, 0, 3); }
     unit->ptu_PPCInsnCnt = local_translator.tc_InsnCount;
     unit->ptu_HostInsnCnt = local_translator.native().instructionCount();
-    unit->ptu_PPCAddress = address;
+    unit->ptu_PPCAddress = PowerPCMMU::unitKey(*ctx, address);
     unit->ptu_DataRelocated = (ctx->MSR & BE32(MSR_DR)) != 0;
     unit->ptu_PPCLow = reinterpret_cast<uintptr_t>(ppc_low);
     unit->ptu_PPCHigh = reinterpret_cast<uintptr_t>(ppc_high);
@@ -728,9 +728,9 @@ PPCTranslationUnit* PPC_GetTranslationUnit(uint32_t* guest)
 PPCTranslationUnit* ppcVerifyUnit(PPCTranslationUnit* unit)
 {
     if (!unit) { return nullptr; }
-    if (!isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
+    if ((unit->ptu_PPCAddress & 1) || !isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
         constexpr uint32_t mask = TranslationLookasideBuffer::PAGE_BYTES - 1;
-        uint32_t address = (unit->ptu_PPCLow & ~mask) | (unit->ptu_PPCAddress & mask);
+        uint32_t address = (unit->ptu_PPCLow & ~mask) | (unit->ptu_PPCAddress & mask & ~3u);
         uint32_t fingerprint = instructionFingerprint(address);
         uint32_t crc = 0;
         if (fingerprint == unit->ptu_Fingerprint) {

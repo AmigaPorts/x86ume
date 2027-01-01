@@ -58,12 +58,6 @@ int mcrf(PPCTranslatorContext* tc, uint32_t opcode);
 int mfcr(PPCTranslatorContext* tc, uint32_t opcode);
 int mtcrf(PPCTranslatorContext* tc, uint32_t opcode);
 int mcrxr(PPCTranslatorContext* tc, uint32_t opcode);
-int mtsr(PPCTranslatorContext *tc, uint32_t opcode);
-int mtsrin(PPCTranslatorContext *tc, uint32_t opcode);
-int mfsr(PPCTranslatorContext *tc, uint32_t opcode);
-int mfsrin(PPCTranslatorContext *tc, uint32_t opcode);
-int tlbie(PPCTranslatorContext *tc, uint32_t opcode);
-int tlbsync(PPCTranslatorContext *tc, uint32_t opcode);
 
 void setCRnLogic(PPCTranslatorContext *tc, uint8_t cr);
 void setCRnLogicNoMinus(PPCTranslatorContext *tc, uint8_t cr);

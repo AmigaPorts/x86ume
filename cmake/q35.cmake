@@ -75,6 +75,8 @@ list(REMOVE_ITEM BASE_FILES src/md5.c)
 
 # The original opcode tables remain shared. Replace only host implementations.
 list(REMOVE_ITEM EMU68_FILES
+    src/M68k_MMULog.c
+    src/PPC_CodeFetch.cpp
     src/M68k_MOVE.c
     src/M68k_EA.c
     src/M68k_Exception.c

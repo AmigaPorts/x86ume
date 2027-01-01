@@ -112,6 +112,9 @@ static bool isReadableSPR(uint32_t spr)
         case 272 ... 279:   /* SPRG0..SPRG7 */
         case 282:           /* EAR */
         case 287:           /* PVR */
+        case 560 ... 575:   /* IBAT4..IBAT7, DBAT4..DBAT7 */
+        case 945:           /* KSCRATCH0 */
+        case 946:           /* KSCRATCH1 */
         case 528 ... 543:   /* IBAT0..IBAT3, DBAT0..DBAT3 */
         case 900 ... 906:   /* Emu68 counters */
         case 916 ... 921:   /* Emu68 JIT status and control */
@@ -239,6 +242,15 @@ static void invalidateInstructions(PPCTranslatorContext* tc, Register hid0);
 
 static int specialOffset(unsigned spr)
 {
+    if (spr == 945 || spr == 946) {
+        return offsetof(PPCState, KSCRATCH) + 4 * (spr - 945);
+    }
+    if (spr >= 560 && spr <= 567) {
+        return offsetof(PPCState, IBAT) + 4 * (8 + spr - 560);
+    }
+    if (spr >= 568 && spr <= 575) {
+        return offsetof(PPCState, DBAT) + 4 * (8 + spr - 568);
+    }
     if (spr >= 528 && spr <= 535) {
         return offsetof(PPCState, IBAT) + 4 * (spr - 528);
     }
@@ -264,6 +276,13 @@ static int specialOffset(unsigned spr)
         case 1008: return offsetof(PPCState, HID0);
         default: return -1;
     }
+}
+
+static void emitMMUWork(PPCTranslatorContext* tc)
+{
+    auto& e = tc->native();
+    e.storeImmediate(Width::LONG, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, MMU_REGS)), 1);
+    e.storeImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT.MMU)), 1);
 }
 
 static int segmentRegister(PPCTranslatorContext* tc, uint32_t opcode, bool write, bool indexed)
@@ -296,6 +315,7 @@ static int segmentRegister(PPCTranslatorContext* tc, uint32_t opcode, bool write
         e.mov32(nativeRegister(value), nativeRegister(source));
         e.swap32(nativeRegister(value));
         e.store(Width::LONG, nativeRegister(value), address);
+        emitMMUWork(tc);
     } else {
         GPR dest = tc->mapGPRForWrite(reg);
         e.load(Width::LONG, nativeRegister(dest), address);
@@ -335,13 +355,15 @@ int tlbie(PPCTranslatorContext* tc, uint32_t opcode)
     MSRCheck sc(tc, MSRCheck::Supervisor);
     GPR rb = tc->mapGPRForRead((opcode >> 11) & 31);
     GPR temporary = GPR::allocate();
-    Register slot = nativeRegister(temporary);
+    Register ea = nativeRegister(temporary);
     auto& e = tc->native();
-    e.mov32(slot, nativeRegister(rb));
-    e.shiftRight32(slot, TranslationLookasideBuffer::PAGE_SHIFT);
-    e.arithmeticImmediate(Arithmetic::AND, Width::LONG, slot, TranslationLookasideBuffer::SETS - 1);
-    e.storeImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, slot, 0, offsetof(PPCState, tlb.valid)), 0);
+    e.mov32(ea, nativeRegister(rb));
+    e.arithmeticImmediate(Arithmetic::OR, Width::LONG, ea, 1);
+    e.store32(ea, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TLBIE_EA));
+    e.storeImmediate(Width::BYTE, Address(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, INT.MMU)), 1);
+
     tc->advancePC(4);
+    tc->emitStop();
     return 1;
 }
 
@@ -407,6 +429,9 @@ int mtspr(PPCTranslatorContext* tc, uint32_t opcode)
                 }
                 e.swap32(tmp);
                 e.store32(tmp, PPCTranslatorContext::NATIVE_CTX, offset);
+                if (spr == 25 || (spr >= 528 && spr <= 543) || (spr >= 560 && spr <= 575)) {
+                    emitMMUWork(tc);
+                }
             }
         }
     } else {
@@ -778,11 +803,9 @@ template<CacheBlock operation>
 static uint32_t mappedCacheBlock(PPCState* state, uint32_t pc, uint32_t address, MappedOperands)
 {
     using MMU = PowerPCMMU;
-    constexpr auto access = operation == CacheBlock::Flush ? MMU::Access::Load : MMU::Access::Store;
+    // The 750 checks dcbst, dcbf and dcbi as loads. Only dcbz writes.
+    constexpr auto access = operation == CacheBlock::Zero ? MMU::Access::Store : MMU::Access::Load;
     auto mapping = MMU::translate(*state, access, address);
-    if (mapping.fault == MMU::Fault::DirectStore) {
-        return 0;
-    }
     if (mapping.fault != MMU::Fault::None) {
         return MMU::storageException(*state, access, mapping.fault, pc, address);
     }

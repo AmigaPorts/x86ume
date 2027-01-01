@@ -3,6 +3,9 @@
 
 #include "PPC.h"
 #include <support.h>
+#include <emu68/ppc/ppc_mmu750.h>
+#include <emu68/pc/memory.h>
+#include <emu68/x86_64/mmu.h>
 
 namespace Emu68::PPC {
 
@@ -69,7 +72,7 @@ private:
             uint32_t base = (sdr1 & 0xffff0000) | ((hash & mask) << 6);
             uint64_t* group = mapGroup(base);
 
-            for (unsigned i = 0; i < 8; ++i) {
+            for (unsigned i = 0; group && i < 8; ++i) {
                 uint64_t pair = __atomic_load_n(group + i, __ATOMIC_ACQUIRE);
                 while (BE32(uint32_t(pair)) == tag) {
                     uint32_t entry = BE32(uint32_t(pair >> 32));
@@ -106,6 +109,52 @@ private:
     }
 
 public:
+    // The aligned PC leaves two bits for the same fetch modes as PPCCodeFetch.
+    static uint32_t unitKey(const PPCState& ctx, uint32_t pc)
+    {
+        uint32_t msr = BE32(ctx.MSR);
+        return (msr & MSR_IR) ? pc | ((msr & MSR_PR) ? 3u : 1u) : pc;
+    }
+
+    // Compare at a unit boundary. Reloading unchanged registers on a task
+    // switch must not discard translations. Return true to recheck code.
+    static bool synchronize(PPCState& ctx, ppc_mmu_regs& seen)
+    {
+        ctx.INT.MMU = 0;
+        bool code = (ctx.TLBIE_EA & 1) != 0;
+        if (code) {
+            ctx.tlb.valid[TranslationLookasideBuffer::index(ctx.TLBIE_EA)] = 0;
+            ctx.TLBIE_EA = 0;
+        }
+
+        if (ctx.MMU_REGS) {
+            ctx.MMU_REGS = 0;
+            bool shared = seen.SDR1 != ctx.SDR1;
+            bool data = false;
+            bool fetch = false;
+
+            for (unsigned i = 0; i < 16; ++i) {
+                shared |= seen.SR[i] != ctx.SR[i];
+                data |= seen.DBAT[i] != ctx.DBAT[i];
+                fetch |= seen.IBAT[i] != ctx.IBAT[i];
+            }
+
+            if (shared || data || fetch) {
+                seen.SDR1 = ctx.SDR1;
+                __builtin_memcpy(seen.SR, ctx.SR, sizeof(seen.SR));
+                __builtin_memcpy(seen.IBAT, ctx.IBAT, sizeof(seen.IBAT));
+                __builtin_memcpy(seen.DBAT, ctx.DBAT, sizeof(seen.DBAT));
+
+                const uint8_t drop = ((shared || data) ? 3 : 0) | ((shared || fetch) ? 12 : 0);
+                for (auto& valid : ctx.tlb.valid) {
+                    valid &= ~drop;
+                }
+                code |= shared || fetch;
+            }
+        }
+        return code;
+    }
+
     template<typename MapGroup>
     static __attribute__((always_inline)) Translation translate(PPCState& ctx, Access access, uint32_t address, MapGroup mapGroup)
     {
@@ -125,7 +174,7 @@ public:
         uint32_t tag = BE32((address & 0xf0000000) | valid);
         uint32_t match = BE32(0xf0000000 | valid);
 #pragma GCC unroll 4
-        for (unsigned i = 0; i < 8; i += 2) {
+        for (unsigned i = 0; i < 16; i += 2) {
             if ((bat[i] & match) != tag) {
                 continue;
             }
@@ -161,7 +210,22 @@ public:
 
     static __attribute__((always_inline)) Translation translate(PPCState& ctx, Access access, uint32_t address)
     {
-        return translate(ctx, access, address, [](uint32_t group) {
+        return translate(ctx, access, address, [](uint32_t group) -> uint64_t* {
+            // A PTE group is 64-byte aligned. Check its backing before
+            // reading it or updating R/C, even for an invalid guest SDR1.
+            MmuMapping mapping;
+            if (pcIsPeripheralAccess(group, 64) || !mmuReadMapping(group, &mapping) || !mapping.writable) {
+                return nullptr;
+            }
+
+            // Guest page zero is valid. Keep null for absent groups only.
+            if (!group) {
+                uintptr_t alias = X86_PHYS_VIRT_OFFSET + mapping.physical;
+                if (mmuAccessibleSize(alias, 64, 1) != 64) {
+                    return nullptr;
+                }
+                return reinterpret_cast<uint64_t*>(alias);
+            }
             return reinterpret_cast<uint64_t*>(uintptr_t(group));
         });
     }
@@ -180,7 +244,7 @@ public:
 
         ctx.SRR0 = BE32(fetch ? address : pc);
         ctx.SRR1 = BE32(saved);
-        ctx.MSR = BE32((msr & (MSR_IP | MSR_ILE | MSR_ME)) | ((msr & MSR_ILE) ? MSR_LE : 0));
+        ctx.MSR = BE32(msr & (MSR_IP | MSR_ILE | MSR_ME));
         return ((msr & MSR_IP) ? 0xfff00000 : 0) | (fetch ? 0x400 : 0x300);
     }
 };

@@ -63,7 +63,7 @@ static uint32_t* FindUnitQuick(uint32_t pc, uint32_t physical)
 {
 #if EMU68_USE_LRU
     // The address-only cache cannot distinguish two mappings of the same PC.
-    if (likely(pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR)))) {
+    if (likely(!(GET_HOST_CTX()->MSR & BE32(MSR_IR | MSR_DR)))) {
         uint32_t* code = cache.findBlock(pc);
         if (likely(code != nullptr)) { return code; }
     }
@@ -71,14 +71,14 @@ static uint32_t* FindUnitQuick(uint32_t pc, uint32_t physical)
     union {
         struct { uint32_t epoch, address; } parts;
         uint64_t key;
-    } key = { .parts = { GET_EPOCH(), pc } };
+    } key = { .parts = { GET_EPOCH(), PowerPCMMU::unitKey(*GET_HOST_CTX(), pc) } };
 
     uint32_t hash = (pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
     for (auto node : ICache[hash]) {
         if (node->ptu_Key == key.key && matchesPage(node, physical)) {
             __builtin_prefetch(node->ptu_HostEntryPoint, 0, 3);
 #if EMU68_USE_LRU
-            if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
+            if (!(GET_HOST_CTX()->MSR & BE32(MSR_IR | MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
 #endif
             return (uint32_t*)node->ptu_HostEntryPoint;
         }
@@ -116,6 +116,7 @@ void PPCMainLoop()
     jump_cache.invalidateAll();
 #endif
     uint32_t pc = BE32(ctx->PC);
+    ppc_mmu_regs seen = {};
     uintptr_t slot = 0;
 #if EMU68_PPC_CHAINING
     uint64_t slot_epoch = 0;
@@ -134,6 +135,13 @@ void PPCMainLoop()
                 ctx->INT64 = 0;
                 ctx->PC = BE32(pc);
                 return;
+            }
+
+            if (ctx->INT.MMU && PowerPCMMU::synchronize(*ctx, seen)) {
+                ctx->JIT_EPOCH = JIT_EPOCH_NEXT_UNITS(ctx->JIT_EPOCH);
+                cache.invalidateAll();
+                slot = 0;
+                last_pc = UINT32_MAX;
             }
 
             uint32_t vector = 0;
@@ -186,7 +194,7 @@ void PPCMainLoop()
                 PPCTranslationUnit* node = nullptr;
                 uint32_t hash = (copy_pc >> EMU68_HASHSHIFT) & EMU68_HASHMASK;
                 for (auto candidate : ICache[hash]) {
-                    if (candidate->ptu_PPCAddress == copy_pc && matchesPage(candidate, physical)) {
+                    if (candidate->ptu_PPCAddress == PowerPCMMU::unitKey(*ctx, copy_pc) && matchesPage(candidate, physical)) {
                         node = ppcVerifyUnit(candidate);
                         break;
                     }
@@ -196,7 +204,7 @@ void PPCMainLoop()
                 // look like a normal standalone return.
                 if (!node) { translationFailed(copy_pc); }
 #if EMU68_USE_LRU
-                if (pc == physical && !(GET_HOST_CTX()->MSR & BE32(MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
+                if (!(GET_HOST_CTX()->MSR & BE32(MSR_IR | MSR_DR))) { cache.insertBlock(pc, (uint32_t*)node->ptu_HostEntryPoint); }
 #endif
                 ctx = GET_HOST_CTX();
                 pc = BE32(ctx->PC);
@@ -204,11 +212,11 @@ void PPCMainLoop()
                 native_code = node->ptu_HostEntryPoint;
             }
         }
-        if (pc != physical || (ctx->MSR & BE32(MSR_DR))) { ppc_last_pc = UINT32_MAX; }
+        if (ctx->MSR & BE32(MSR_IR | MSR_DR)) { ppc_last_pc = UINT32_MAX; }
 #if EMU68_PPC_CHAINING
         // Translation may have evicted the originating unit. Check its
         // generation before dereferencing even the guest address in the slot.
-        if (slot && slot_epoch == ctx->JIT_EPOCH && !(ctx->MSR & BE32(MSR_DR))) {
+        if (slot && slot_epoch == ctx->JIT_EPOCH && !(ctx->MSR & BE32(MSR_IR | MSR_DR))) {
             auto* writable = reinterpret_cast<uint8_t*>(slot & ~UINT64_C(0x0000001000000000));
             // x86 instructions are variable-length, so the slot can be unaligned.
             uint32_t target;

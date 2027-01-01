@@ -32,6 +32,7 @@
 #include "mmu.h"
 #include "devicetree.h"
 #include "globals.h"
+#include <emu68/ppc/PPCCodeFetch.hpp>
 
 namespace Emu68::PPC {
 
@@ -53,6 +54,13 @@ extern LRUCache cache;
 extern JumpCache jump_cache;
 
 PPCLocalState *local_state;
+
+#if defined(__aarch64__)
+/* Recovery records for precise exceptions, see emu68/ppc/ppc_record.h */
+extern "C" uint32_t ppc_records_enabled;
+uint32_t ppc_records_enabled = 0;
+static uint32_t record_words;
+#endif
 
 uint32_t *ppc_high;
 uint32_t *ppc_low;
@@ -1474,7 +1482,7 @@ static inline int EMIT_Group_31(PPCTranslatorContext *tc, uint32_t opcode)
         case 0b0100111100: return Emit::xorx(tc, opcode);
         case 0b0101010011: return Emit::mfspr(tc, opcode);
         case 0b0101010111: return Emit::lhax(tc, opcode);
-        //case 0b0101110010: return EMIT_tlbia(tc, opcode);     // OEA, supervisor, optional
+        //case 0b0101110010: return EMIT_tlbia(tc, opcode);     // OEA, supervisor, optional - not in PowerPC 750
         case 0b0101110011: return Emit::mftb(tc, opcode);
         case 0b0101110111: return Emit::lhaux(tc, opcode);
         case 0b0110010111: return Emit::sthx(tc, opcode);
@@ -1549,8 +1557,11 @@ int EmitINSN(PPCTranslatorContext *tc)
     uint32_t* instruction = tc->getPC();
 #if defined(__x86_64__)
     instruction = tc->instructionAddress(instruction);
-#endif
     uint32_t opcode = cache_read_32_phys(ICACHE, (uint32_t)(uintptr_t)instruction);
+#else
+    uint32_t opcode = 0;
+    code_fetch.read((uint32_t)(uintptr_t)instruction, opcode);
+#endif
     uint8_t group = opcode >> 26;
     int count = -1;
 
@@ -1660,6 +1671,7 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
     local_translator.tc_FPUChecked = false;
     local_translator.resetTargetKnown();
     local_translator.tc_InsnCount = 0;
+    local_translator.recordsBegin(ppc_records_enabled != 0);
 
     uint32_t *last_rev_jump = (uint32_t *)0xffffffff;
 
@@ -1718,6 +1730,14 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         if (out_code - local_translator.tc_CodeStart + exit_words > PPC_MAX_UNIT_WORDS)
             break;
 
+        /* Translated code: a unit stays in its page. Also stops at code which cannot be read */
+        {
+            uint32_t next;
+
+            if (!code_fetch.read((uint32_t)(uintptr_t)in_code, next))
+                break;
+        }
+
         if (local_translator.tc_InsnCount && ((uintptr_t)local_translator.getPC() < (uintptr_t)local_state[local_translator.tc_InsnCount-1].pls_PPCPtr))
         {
             int found = -1;
@@ -1741,13 +1761,18 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
         }
 
         local_translator.putToLocalState(&local_state[local_translator.tc_InsnCount]);
+        local_translator.recordInsn();
 
         insn_consumed = EmitINSN(&local_translator);
 
-        if (local_translator.getPC() < ppc_low)
-            ppc_low = local_translator.getPC();
-        if (local_translator.getPC() + 4 > ppc_high)
-            ppc_high = local_translator.getPC() + 4;
+        /* The range of the CRC. Code outside the page of translated units is not a part of them */
+        if (code_fetch.contains((uint32_t)(uintptr_t)local_translator.getPC()))
+        {
+            if (local_translator.getPC() < ppc_low)
+                ppc_low = local_translator.getPC();
+            if (local_translator.getPC() + 4 > ppc_high)
+                ppc_high = local_translator.getPC() + 4;
+        }
 
         local_translator.tc_InsnCount += insn_consumed;
         
@@ -2051,6 +2076,33 @@ static inline uintptr_t PPC_Translate(uint32_t *PPCCodePtr, uint32_t *InsnCount)
     // Put a marker at the end of translation unit
     local_translator.emitStop();
 
+    /* Recovery records follow the code, they are found through the magic words */
+    record_words = local_translator.recordsFinish();
+
+    if (debug && record_words) {
+        const ppc_record *rec = ppc_record_find((uintptr_t)local_translator.tc_CodeStart, (uintptr_t)local_translator.tc_CodePtr);
+        kprintf("[PPC] Recovery records: %d instructions, %d registers, %d words\n", rec->count, rec->nregs, record_words);
+
+        for (uint32_t i = 0; i < rec->count; i++) {
+            const ppc_insn_record *r = &rec->insn[i];
+
+            kprintf("[PPC]   %08x @%04x #%d:", r->ppc, r->host_offset, r->insn_count);
+            for (uint32_t j = 0; j < r->nregs; j++) {
+                uint32_t e = ppc_record_regs(rec)[r->regs + j];
+                kprintf(" %s%d=%s%d", (e & PPC_RREG_FPR) ? "f" : "r", PPC_RREG_GUEST(e),
+                    (e & PPC_RREG_FPR) ? "d" : "w", PPC_RREG_HOST(e));
+                if (PPC_RREG_STORED(e) != PPC_RREG_NOT_STORED)
+                    kprintf("(stored @%04x)", PPC_RREG_STORED(e));
+            }
+            kprintf("\n");
+
+            /* The lookup has to find this record again, or a later one starting at the same place */
+            const ppc_insn_record *found = ppc_record_insn(rec, r->host_offset);
+            if (found == nullptr || found < r || found->host_offset != r->host_offset)
+                kprintf("[PPC]   Lookup of @%04x failed!\n", r->host_offset);
+        }
+    }
+
     if (InsnCount != nullptr)
         *InsnCount = local_translator.tc_InsnCount;
 
@@ -2086,7 +2138,8 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
     asm volatile("mrs %0, CNTPCT_EL0":"=r"(time_start));
     uint32_t insn_count = 0;
     uintptr_t line_length = PPC_Translate(ppccodeptr, &insn_count);
-    uintptr_t arm_insn_count = line_length/4 - 1;
+    /* Stop marker and recovery records are not instructions */
+    uintptr_t arm_insn_count = line_length/4 - 1 - record_words;
     uintptr_t unit_length = (line_length + 63 + sizeof(PPCTranslationUnit)) & ~63;
     asm volatile("mrs %0, CNTPCT_EL0":"=r"(time_end));
 
@@ -2153,13 +2206,14 @@ PPCTranslationUnit *PPC_GetTranslationUnit(uint32_t *ppccodeptr)
     unit->ptu_PPCInsnCnt = insn_count;
     unit->ptu_HostInsnCnt = arm_insn_count;
     
-    unit->ptu_PPCAddress = (uint32_t)(uintptr_t)orig_ppccodeptr;
+    /* Bits 0 and 1 of the address in the key: translated code (MSR[IR] = 1), made for user mode */
+    unit->ptu_PPCAddress = (uint32_t)(uintptr_t)orig_ppccodeptr | code_fetch.keyBits();
     unit->ptu_PPCLow = (uint32_t)(uintptr_t)ppc_low;
     unit->ptu_PPCHigh = (uint32_t)(uintptr_t)ppc_high;
-    unit->ptu_Fingerprint = cache_read_32_phys(ICACHE, unit->ptu_PPCAddress) ^ cache_read_32_phys(ICACHE, unit->ptu_PPCAddress + 4);
+    unit->ptu_Fingerprint = code_fetch.fingerprint((uint32_t)(uintptr_t)orig_ppccodeptr);
     
     asm volatile("mrs %0, CNTPCT_EL0":"=r"(time_start));
-    unit->ptu_CRC32 = CalcCRC32(ppc_low, ppc_high);
+    unit->ptu_CRC32 = code_fetch.crc(unit->ptu_PPCLow, unit->ptu_PPCHigh);
     asm volatile("mrs %0, CNTPCT_EL0":"=r"(time_end));
     unit->ptu_VerifyTime = time_end - time_start;
     #if 0
@@ -2235,8 +2289,19 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
     if (unit)
     {
         uint32_t crc = 0;
+        const uint32_t entry = unit->ptu_PPCAddress & ~3U;
+        const bool translated = unit->ptu_PPCAddress & 1;
+        const bool user = unit->ptu_PPCAddress & 2;
 
-        if (isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
+        /*
+            Read the code as when the unit was made. Translated code that is not there any more
+            (tlbie, segment register, IBAT) fails here, the unit is removed and the main loop
+            raises an ISI when it looks for a new one.
+        */
+        const bool readable = code_fetch.begin(GET_HOST_CTX(), entry, translated, user) == 0 &&
+                              code_fetch.keyBits() == (unit->ptu_PPCAddress & 3);
+
+        if (readable && !translated && isFirmwareROM(unit->ptu_PPCLow, unit->ptu_PPCHigh)) {
             /* Update EPOCH of the unit */
             unit->ptu_Epoch = GET_EPOCH();
 
@@ -2251,12 +2316,12 @@ PPCTranslationUnit *ppcVerifyUnit(PPCTranslationUnit *unit)
             First check fingerprint - if this one changed then there is no need to calculate CRC32
             of the whole block
         */
-        uint32_t fp = cache_read_32_phys(ICACHE, unit->ptu_PPCAddress) ^ cache_read_32_phys(ICACHE, unit->ptu_PPCAddress + 4);
+        uint32_t fp = readable ? code_fetch.fingerprint(entry) : ~unit->ptu_Fingerprint;
 
         /* If FP matches, calculate CRC32 */
         if (fp == unit->ptu_Fingerprint)
         {
-            crc = CalcCRC32((void *)(uintptr_t)unit->ptu_PPCLow, (void*)(uintptr_t)unit->ptu_PPCHigh);
+            crc = code_fetch.crc(unit->ptu_PPCLow, unit->ptu_PPCHigh);
         }
 
         /* In case of FP or CRC mismatch, remove the unit and reclaim memory */
