@@ -19,16 +19,18 @@
 
 __attribute__((aligned(4096)))
 #include "./emu68rom.h"
-#include "./devicetree.resource.h"
-#include "./unicam.resource.h"
-#include "./brcm-sdhc.device.h"
-#include "./brcm-emmc.device.h"
-#include "./68040.library.h"
-#include "./mailbox.resource.h"
-#include "./powerpc.library.h"
-#include "./gic400.library.h"
-#include "./arm-intc.library.h"
-#include "./cma.resource.h"
+
+/* Generated from binaries in the modules directory */
+#include "devicetree.resource.h"
+#include "unicam.resource.h"
+#include "brcm-sdhc.device.h"
+#include "brcm-emmc.device.h"
+#include "68040.library.h"
+#include "mailbox.resource.h"
+#include "powerpc.library.h"
+#include "gic400.library.h"
+#include "arm-intc.library.h"
+#include "cma.resource.h"
 
 static struct { 
     void *rom_base;
@@ -172,6 +174,7 @@ static void build_fdt()
     fdt.totalsize = sizeof(struct fdt_header) + 16;
     fdt.version = 17;
     fdt.last_comp_version = 16;
+    fdt.boot_cpuid_phys = fdt_orig->boot_cpuid_phys;
     fdt.size_dt_strings = strings_len;
     fdt.size_dt_struct = data_len * sizeof(uint32_t);
 
