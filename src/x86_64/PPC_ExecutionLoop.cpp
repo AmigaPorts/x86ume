@@ -11,6 +11,7 @@
 
 #include <emu68/List>
 #include <emu68/LRUCache>
+#include <cpuid.h>
 
 #include "PPC.h"
 #include <emu68/x86_64/PPC_MMU.hpp>
@@ -172,9 +173,9 @@ void PPCMainLoop()
 
         uint32_t physical = pc;
         if (ctx->MSR & BE32(MSR_IR)) {
-            slot = 0;
             auto fetch = PowerPCMMU::translate(*ctx, PowerPCMMU::Access::Fetch, pc);
             if (unlikely(fetch.fault != PowerPCMMU::Fault::None)) {
+                slot = 0;
                 pc = PowerPCMMU::storageException(*ctx, PowerPCMMU::Access::Fetch, fetch.fault, pc, pc);
                 physical = pc;
             } else {
@@ -216,7 +217,7 @@ void PPCMainLoop()
 #if EMU68_PPC_CHAINING
         // Translation may have evicted the originating unit. Check its
         // generation before dereferencing even the guest address in the slot.
-        if (slot && slot_epoch == ctx->JIT_EPOCH && !(ctx->MSR & BE32(MSR_IR | MSR_DR))) {
+        if (slot && slot_epoch == ctx->JIT_EPOCH) {
             auto* writable = reinterpret_cast<uint8_t*>(slot & ~UINT64_C(0x0000001000000000));
             // x86 instructions are variable-length, so the slot can be unaligned.
             uint32_t target;
@@ -263,6 +264,11 @@ extern "C" void InitPPC()
     auto* code = (uint8_t*)tlsf_malloc_aligned(tlsf, code_size, 64);
     if (!code) { startupFailure("Unable to allocate translation buffer"); }
     Emu68::PPC::local_translator.reset(code, code_size);
+    // Detect once on the CPU that runs the PPC translator. Unit resets keep this setting.
+    unsigned eax, ebx, ecx, edx;
+    __cpuid(1, eax, ebx, ecx, edx);
+    Emu68::PPC::local_translator.setMovbe((ecx & bit_MOVBE) != 0);
+
     kprintf("[PPC] Temporary code at %p\n", code);
     Emu68::PPC::local_state = (Emu68::PPC::PPCLocalState*)tlsf_malloc(tlsf,
         sizeof(Emu68::PPC::PPCLocalState) * (JCCB_INSN_DEPTH_MASK + 1) * 2);

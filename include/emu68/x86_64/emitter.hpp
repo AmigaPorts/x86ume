@@ -56,6 +56,10 @@ struct Fixup {
     size_t displacement;
 };
 
+struct ShortFixup {
+    size_t displacement;
+};
+
 // The emitter owns no memory. A failed emission invalidates the whole block;
 // callers must check good() before publishing or executing it. Host pointers
 // use 64-bit operands; guest handlers select their arithmetic operand widths.
@@ -885,6 +889,8 @@ public:
     void storeBE32(Register source, const Address& address) { moveBE(Width::LONG, 0xf1, source, address); }
     void loadBE16(Register dest, const Address& address) { moveBE(Width::WORD, 0xf0, dest, address); }
     void storeBE16(Register source, const Address& address) { moveBE(Width::WORD, 0xf1, source, address); }
+    void loadBE64(Register dest, const Address& address) { moveBE(Width::QUAD, 0xf0, dest, address); }
+    void storeBE64(Register source, const Address& address) { moveBE(Width::QUAD, 0xf1, source, address); }
 
     // LEA preserves flags. A LONG destination truncates the address to 32 bits.
     void address(Width width, Register dest, const Address& operand)
@@ -1112,6 +1118,31 @@ public:
         Fixup fixup{m_size};
         word32(0);
         return fixup;
+    }
+
+    // Only use rel8 around bounded instruction sequences.
+    ShortFixup jumpShort(Condition condition)
+    {
+        instruction();
+        byte(0x70 + condition);
+        ShortFixup fixup{m_size};
+        byte(0);
+        return fixup;
+    }
+
+    void bindShort(ShortFixup fixup, size_t target)
+    {
+        if (!good() || target > size() || fixup.displacement >= size() || size() > INT32_MAX) {
+            m_good = false;
+            return;
+        }
+
+        int32_t distance = int32_t(target) - int32_t(fixup.displacement + 1);
+        if (distance < INT8_MIN || distance > INT8_MAX) {
+            m_good = false;
+            return;
+        }
+        m_code[fixup.displacement] = uint8_t(distance);
     }
 
     // Encoded rel32 displacement, measured from the end of the instruction.

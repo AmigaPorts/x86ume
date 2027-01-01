@@ -124,8 +124,15 @@ int stwcx_dot(PPCTranslatorContext* tc, uint32_t opcode)
     return reservation(tc, opcode, true);
 }
 
+// SysV returns the fault indicator in RAX and the native value in RDX.
+// A load also writes the big-endian context, so the cached copy is clean.
+struct MappedResult {
+    uint64_t fault;
+    uint64_t value;
+};
+
 template<typename T, bool Store>
-static uint32_t mappedInteger(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
+static MappedResult mappedInteger(PPCState* state, uint32_t pc, uint32_t address, MappedOperands op)
 {
     unsigned reg = op.reg;
     unsigned update = op.update;
@@ -133,9 +140,10 @@ static uint32_t mappedInteger(PPCState* state, uint32_t pc, uint32_t address, Ma
 
     PPCDataAccess access;
     uint32_t fault = access.resolve<Store>(*state, pc, address, sizeof(T));
-    if (fault) { return fault; }
+    if (fault) { return {fault, 0}; }
 
     bool reverse = flags & 1;
+    uint32_t value = 0;
     T data = 0;
     if constexpr (Store) {
         data = BE32(state->GPR[reg]);
@@ -146,12 +154,12 @@ static uint32_t mappedInteger(PPCState* state, uint32_t pc, uint32_t address, Ma
         access.transfer<T, false>(data);
         if (!reverse && sizeof(T) == 2) { data = __builtin_bswap16(data); }
         if (!reverse && sizeof(T) == 4) { data = __builtin_bswap32(data); }
-        uint32_t value = flags & 2 ? uint32_t(int32_t(int16_t(data))) : uint32_t(data);
+        value = flags & 2 ? uint32_t(int32_t(int16_t(data))) : uint32_t(data);
         state->GPR[reg] = BE32(value);
     }
 
     if (update) { state->GPR[update] = BE32(address); }
-    return 0;
+    return {0, value};
 }
 
 template<bool Store>
@@ -206,7 +214,12 @@ static int mappedTransfer(PPCTranslatorContext* tc, uint32_t opcode, Width width
 {
     auto target = width == Width::BYTE ? mappedInteger<uint8_t, Store> :
                   width == Width::WORD ? mappedInteger<uint16_t, Store> : mappedInteger<uint32_t, Store>;
-    return emitMapped(tc, opcode, indexed, update, target, reverse | (sign << 1));
+    int count = emitMapped<true>(tc, opcode, indexed, update, target, reverse | (sign << 1));
+    if constexpr (!Store) {
+        // Bind only after generating the fault exit with the old rD.
+        tc->bindResult((opcode >> 21) & 31, RDX);
+    }
+    return count;
 }
 
 static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
@@ -259,6 +272,32 @@ static int loadIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width,
     return 1;
 }
 
+// Keep the source in native byte order, including when it is also rA
+// in an update store. Reverse-order stores already match the host.
+static void storeInteger(PPCTranslatorContext* tc, Width width, Register source, const Address& address)
+{
+    auto& e = tc->native();
+    if (width == Width::BYTE) {
+        e.store(width, source, address);
+    } else if (tc->useMovbe()) {
+        if (width == Width::WORD) {
+            e.storeBE16(source, address);
+        } else {
+            e.storeBE32(source, address);
+        }
+    } else {
+        GPR temporary = GPR::allocate();
+        Register value = nativeRegister(temporary);
+        e.mov32(value, source);
+        if (width == Width::WORD) {
+            e.shift(Shift::ROR, Width::WORD, value, 8);
+        } else {
+            e.swap32(value);
+        }
+        e.store(width, value, address);
+    }
+}
+
 static int storeIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width, bool reverse, bool update)
 {
     unsigned rs = (opcode >> 21) & 31;
@@ -280,14 +319,12 @@ static int storeIndexed(PPCTranslatorContext* tc, uint32_t opcode, Width width, 
     }
     Address address = ra ? Address(base, nativeRegister(offset), 0) : Address(index);
     auto& e = tc->native();
-    if (!reverse && width != Width::BYTE) {
-        GPR temporary = GPR::allocate();
-        Register value = nativeRegister(temporary);
-        e.mov32(value, source);
-        if (width == Width::WORD) { e.shift(Shift::ROR, Width::WORD, value, 8); }
-        else { e.swap32(value); }
-        e.store(width, value, address);
-    } else { e.store(width, source, address); }
+    if (reverse) {
+        e.store(width, source, address);
+    } else {
+        storeInteger(tc, width, source, address);
+    }
+
     if (update) { e.address(Width::LONG, base, Address(base, index, 0)); }
     tc->advancePC(4);
     return 1;
@@ -432,16 +469,7 @@ static int storeDisplacement(PPCTranslatorContext* tc, uint32_t opcode, Width wi
     Register base = ra ? nativeRegister(tc->mapGPRForRead(ra)) : NO_REGISTER;
     GPR temporary;
     Address address = displacementAddress(tc, base, int16_t(opcode), temporary);
-    auto& e = tc->native();
-    if (width == Width::BYTE) { e.store(width, source, address); }
-    else {
-        GPR value_reg = GPR::allocate();
-        Register value = nativeRegister(value_reg);
-        e.mov32(value, source);
-        if (width == Width::WORD) { e.shift(Shift::ROR, Width::WORD, value, 8); }
-        else { e.swap32(value); }
-        e.store(width, value, address);
-    }
+    storeInteger(tc, width, source, address);
     tc->advancePC(4);
     return 1;
 }
@@ -522,15 +550,7 @@ static int storeDisplacementUpdate(PPCTranslatorContext* tc, uint32_t opcode, Wi
     GPR address_reg;
     Address address = displacementAddress(tc, base, displacement, address_reg);
     auto& e = tc->native();
-    if (width == Width::BYTE) { e.store(width, source, address); }
-    else {
-        GPR temporary = GPR::allocate();
-        Register value = nativeRegister(temporary);
-        e.mov32(value, source);
-        if (width == Width::WORD) { e.shift(Shift::ROR, Width::WORD, value, 8); }
-        else { e.swap32(value); }
-        e.store(width, value, address);
-    }
+    storeInteger(tc, width, source, address);
     bool preindex = displacement >= -256 && displacement <= 255;
     if (displacement) { e.address(preindex ? Width::QUAD : Width::LONG, base, Address(base, displacement)); }
     tc->advancePC(4);
@@ -844,20 +864,16 @@ static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, 
     auto& e = tc->native();
     GPR base_reg = !ra ? GPR() : update ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForRead(ra);
     Register base = nativeRegister(base_reg);
-    GPR ea_reg;
-    Register ea = base;
+    Address address(base);
     if (indexed) {
         Register index = nativeRegister(tc->mapGPRForRead((opcode >> 11) & 31));
-        if (!ra) {
-            ea = index;
-        } else {
-            if (!update) { ea_reg = GPR::allocate(); ea = nativeRegister(ea_reg); }
-            e.address(Width::LONG, ea, Address(base, index, 0));
-        }
+        address = ra ? Address(base, index, 0) : Address(index);
     } else {
-        e.address(Width::LONG, ea, Address(base, int16_t(opcode)));
+        address.displacement = int16_t(opcode);
     }
 
+    // Keep the original base live across the faultable access, even if rA == rB.
+    address.address32 = true;
     GPR bits_reg = GPR::allocate();
     Register bits = nativeRegister(bits_reg);
     Width width = single ? Width::LONG : Width::QUAD;
@@ -872,13 +888,19 @@ static int transferFPR(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, 
         }
         e.vectorToInteger(width, bits, source);
         if (single) { e.swap32(bits); } else { e.swap64(bits); }
-        e.store(width, bits, Address(ea));
+        e.store(width, bits, address);
     } else {
         VectorRegister dest = static_cast<VectorRegister>(tc->mapFPRForWrite(fr).get());
-        e.load(width, bits, Address(ea));
+        e.load(width, bits, address);
         if (single) { e.swap32(bits); } else { e.swap64(bits); }
         e.integerToVector(width, dest, bits);
         if (single) { e.convertScalar(Precision::SINGLE, Precision::DOUBLE, dest, dest, dest); }
+    }
+
+    if (update && (indexed || address.displacement)) {
+        // A 32-bit LEA destination already truncates the sum.
+        address.address32 = false;
+        e.address(Width::LONG, base, address);
     }
     tc->advancePC(4);
     return 1;

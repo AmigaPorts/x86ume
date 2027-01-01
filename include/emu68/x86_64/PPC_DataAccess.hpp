@@ -76,9 +76,9 @@ struct MappedOperands {
     uint8_t reserved;
 };
 
-using MappedAccess = uint32_t (*)(PPCState*, uint32_t, uint32_t, MappedOperands);
-
-inline int emitMapped(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, bool update, MappedAccess target, unsigned flags)
+template<bool SeparateExit = false, typename Result>
+inline int emitMapped(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, bool update,
+                      Result (*target)(PPCState*, uint32_t, uint32_t, MappedOperands), unsigned flags)
 {
     using namespace Emu68::X86_64;
 
@@ -117,16 +117,35 @@ inline int emitMapped(PPCTranslatorContext* tc, uint32_t opcode, bool indexed, b
         uint8_t((opcode >> 21) & 31), uint8_t(update ? ra : 0), uint8_t(flags), 0
     };
     e.mov32(RCX, __builtin_bit_cast(uint32_t, operands));
-    e.address(Width::QUAD, RSP, Address(RSP, -8));
+    // All mappings are flushed. A single push aligns the SysV call and
+    // the matching pop only writes a dead argument register.
+    e.push(RCX);
     e.mov64(RAX, reinterpret_cast<uintptr_t>(target));
     e.call(RAX);
-    e.address(Width::QUAD, RSP, Address(RSP, 8));
+    e.pop(RCX);
 
-    e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, RAX, 0);
-    auto success = e.jump(EQUAL);
-    e.mov32(PPCTranslatorContext::NATIVE_PC, RAX);
-    tc->emitLocalExit(0);
-    e.bind(success, e.size());
+    auto emitFault = [&]() {
+        e.mov32(PPCTranslatorContext::NATIVE_PC, RAX);
+        tc->emitLocalExit(0);
+    };
+
+    // Keep successful integer transfers contiguous. Instructions with a
+    // privilege or FPU check already use the instruction's exit slot.
+    e.test(Width::LONG, RAX, RAX);
+    if constexpr (SeparateExit) {
+        auto& pending = tc->pending_exit;
+        pending.branches[0] = e.jump(NOT_EQUAL);
+        pending.branch_count = 1;
+        pending.start = e.size();
+        size_t count = e.instructionCount();
+        emitFault();
+        pending.instruction_count = e.instructionCount() - count;
+        pending.end = e.size();
+    } else {
+        auto success = e.jumpShort(EQUAL);
+        emitFault();
+        e.bindShort(success, e.size());
+    }
     tc->advancePC(4);
     return 1;
 }

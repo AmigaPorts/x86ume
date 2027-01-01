@@ -720,15 +720,29 @@ static int rotateImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool inser
     if (mb > me) { mask = (UINT32_MAX >> mb) | (UINT32_MAX << (31 - me)); }
     Register source = nativeRegister(tc->mapGPRForRead(rs));
     Register dest = nativeRegister(insert ? tc->mapGPRForReadAndWrite(ra) : tc->mapGPRForWrite(ra));
+    bool low_part = mask == 0xff || mask == 0xffff;
+    bool merge = insert && mask != UINT32_MAX && !low_part;
     GPR temporary;
     Register result = dest;
-    if (insert && mask != UINT32_MAX) {
+    if (merge) {
         temporary = GPR::allocate();
         result = nativeRegister(temporary);
     }
     auto& e = tc->native();
     bool flags_set = false;
-    if (!sh && (mask == 0xff || mask == 0xffff) && (insert || !(opcode & 1))) {
+    if (low_part && insert) {
+        if (sh) {
+            temporary = GPR::allocate();
+            Register rotated = nativeRegister(temporary);
+            e.mov32(rotated, source);
+            e.shift(Shift::ROL, Width::LONG, rotated, sh);
+            source = rotated;
+        }
+        // A partial move preserves the upper bits. Record forms test the full result below.
+        if (dest != source) {
+            e.mov(mask == 0xff ? Width::BYTE : Width::WORD, dest, source);
+        }
+    } else if (!sh && low_part && !(opcode & 1)) {
         // MOVZX combines the copy and mask. Keep AND when CR0 needs its flags.
         e.extend(mask == 0xff ? Width::BYTE : Width::WORD, Width::LONG, result, source, false);
     } else {
@@ -753,7 +767,7 @@ static int rotateImmediate(PPCTranslatorContext* tc, uint32_t opcode, bool inser
             }
         }
     }
-    if (insert && mask != UINT32_MAX) {
+    if (merge) {
         e.arithmeticImmediate(Arithmetic::AND, Width::LONG, dest, ~mask);
         e.arithmetic(Arithmetic::OR, Width::LONG, dest, result);
         flags_set = true;

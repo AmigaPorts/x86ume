@@ -11,6 +11,7 @@
 
 #include "PPC.h"
 #include "config.h"
+#include "support.h"
 
 namespace Emu68::PPC {
 
@@ -61,6 +62,7 @@ void PPCTranslatorContext::reset(uint8_t* start, size_t capacity)
     reg_ctx = 0xff;
     tc_PPCCodeStart = tc_PPCCodePtr = nullptr;
     fetch_offset = 0;
+    fetch_mode = 0;
     data_relocated = false;
 }
 
@@ -181,25 +183,39 @@ void PPCTranslatorContext::emitChainJump(uint32_t* target)
 {
     auto& e = native();
 #if EMU68_PPC_CHAINING
-    if (target && !data_relocated) {
+    // The dispatcher validated this instruction page on entry. Another
+    // effective page needs its own fetch, even on an identity mapping.
+    if (target && (!fetch_mode ||
+        (uintptr_t(target) ^ uintptr_t(tc_PPCCodeStart)) < TranslationLookasideBuffer::PAGE_BYTES)) {
+        // Never return a patchable slot across a change of translation mode.
+        // In particular, user and supervisor fetch permissions can differ.
+        if (fetch_mode || data_relocated) {
+            uint32_t mode = fetch_mode | (data_relocated ? MSR_DR : 0);
+            uint32_t mask = MSR_IR | MSR_DR | (fetch_mode ? MSR_PR : 0);
+            e.load32(RCX, NATIVE_CTX, offsetof(PPCState, MSR));
+            e.arithmeticImmediate(Arithmetic::AND, Width::LONG, RCX, BE32(mask));
+            e.arithmeticImmediate(Arithmetic::CMP, Width::LONG, RCX, BE32(mode));
+        } else {
+            e.testImmediate(Width::BYTE, Address(NATIVE_CTX, offsetof(PPCState, MSR) + 3), MSR_IR | MSR_DR);
+        }
+        auto changed = e.jumpShort(NOT_EQUAL);
+
         // The RIP-relative slot travels with its side exit. RAX returns the
         // slot on a miss, once all guest register mappings have been flushed.
         auto address = e.addressRelative(RAX);
         e.load64(RCX, NATIVE_CTX, offsetof(PPCState, JIT_EPOCH));
         e.arithmeticMemory(Arithmetic::CMP, Width::QUAD, Address(RAX, offsetof(ChainSlot, cs_Epoch)), RCX, false);
-        auto stale = e.jump(NOT_EQUAL);
+        auto stale = e.jumpShort(NOT_EQUAL);
         e.arithmeticMemoryImmediate(Arithmetic::CMP, Width::QUAD,
             Address(NATIVE_CTX, offsetof(PPCState, INT64)), 0, false);
-        auto interrupt = e.jump(NOT_EQUAL);
+        auto interrupt = e.jumpShort(NOT_EQUAL);
 
-        // A unit can also be found through an identity-mapped instruction page.
-        // In that case the next fetch must still go through the PPC MMU.
-        e.testImmediate(Width::BYTE, Address(NATIVE_CTX, offsetof(PPCState, MSR) + 3), MSR_IR | MSR_DR);
-        auto mapped = e.jump(NOT_EQUAL);
         e.jump(Address(RAX, offsetof(ChainSlot, cs_HostEntry)));
-        e.bind(stale, e.size());
-        e.bind(interrupt, e.size());
-        e.bind(mapped, e.size());
+        e.bindShort(stale, e.size());
+        e.bindShort(interrupt, e.size());
+        e.ret();
+        e.bindShort(changed, e.size());
+        e.mov32(RAX, 0u);
         e.ret();
 
         e.bind(address, e.size());

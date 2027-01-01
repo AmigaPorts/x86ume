@@ -29,6 +29,7 @@ class GPRAllocator {
     uint16_t m_fixed = 0;
     uint16_t* m_changed_mask;
     bool m_use_movbe = false;
+    bool m_retain_only = false;
 
     Register acquire(Register required, uint16_t excluded = 0);
     Register map(unsigned guest, bool load, bool dirty);
@@ -58,14 +59,20 @@ public:
     GPRAllocator& operator=(const GPRAllocator&) = delete;
 
     bool good() const { return m_emitter.good(); }
-    // Install an already live entry mapping before emitting the unit.
+    // Install a clean mapping when the native register already holds the value.
+    void bindGPR(unsigned guest, Register reg);
+    // Fixed entry mappings survive unit exits.
     void bindFixedGPR(unsigned guest, Register reg);
     bool hasFixedGPRs() const { return m_fixed != 0; }
     // Record a fixed mapping overwritten on every path with a 32-bit result.
     // Mapping it for another write discards this proof.
     void noteZeroExtended(Register reg);
     void finishFixedGPRs();
-    void setMovbe(bool enabled) { m_use_movbe = enabled; }
+    void setMovbe(bool enabled, bool retain_only = false)
+    {
+        m_use_movbe = enabled;
+        m_retain_only = retain_only;
+    }
     bool useMovbe() const { return m_use_movbe; }
     // Exclude native registers whose current values the caller must copy before
     // reserving them for an instruction with implicit operands.

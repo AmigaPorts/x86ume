@@ -54,6 +54,15 @@ public:
     ~PPCTranslatorContext();
     // Reuse a context only after its prior register mappings and snapshots ended.
     void reset(uint8_t* start, size_t capacity);
+    void setMovbe(bool enabled)
+    {
+        // PPC loop edges spill and immediately reload the same GPRs. MOVBE
+        // reloads cost more on Zen 3. Use it for retained stores where it
+        // avoids swapping a live register twice.
+        gpr.setMovbe(enabled, true);
+    }
+
+    bool useMovbe() const { return gpr.useMovbe(); }
 
     uint8_t allocARMRegister() override;
     // Reserve implicit instruction operands before mapping guest registers.
@@ -97,8 +106,9 @@ public:
     void emitChainJump(uint32_t* target);
     void emitIndirectJump();
     void emitUnitExit(bool inner_loop);
-    // Termination requests are metadata, never bytes in a native instruction stream.
+    uint32_t fetch_mode = 0;
     bool data_relocated = false;
+    // Termination requests are metadata, never bytes in a native instruction stream.
     bool target_known = false;
     bool stop_translation = false;
     bool soft_break = false;
@@ -129,6 +139,7 @@ public:
     FPR mapFPRForWrite(uint8_t reg) { return FPR(intMapFPR(reg, 0, 1)); }
     FPR tryGetFPR(uint8_t reg);
     GPR tryGetGPR(uint8_t reg);
+    void bindResult(uint8_t guest, X86_64::Register result) { gpr.bindGPR(guest, result); }
     void setDirtyGPR(uint8_t reg);
     void setDirtyFPR(uint8_t reg) { fpr.setDirtyFPR(reg); }
     void flushAllFPRs() { fpr.flushAllFPRs(); }

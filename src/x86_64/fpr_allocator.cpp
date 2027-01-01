@@ -64,8 +64,13 @@ void FPRAllocator::store(VectorRegister reg)
         // Bit transfers preserve NaN payloads, FP status and integer flags.
         // The cached FP value stays intact, also for a retaining store.
         m_emitter.vectorToInteger(Width::QUAD, scratch, reg);
-        m_emitter.swap64(scratch);
-        m_emitter.store64(scratch, m_gpr.m_context, m_offsets[m_state.guest[reg]]);
+        const Address slot(m_gpr.m_context, m_offsets[m_state.guest[reg]]);
+        if (m_gpr.useMovbe()) {
+            m_emitter.storeBE64(scratch, slot);
+        } else {
+            m_emitter.swap64(scratch);
+            m_emitter.store(Width::QUAD, scratch, slot);
+        }
         m_gpr.freeGPR(scratch);
     }
 }
@@ -118,8 +123,13 @@ VectorRegister FPRAllocator::map(unsigned guest, bool load, bool dirty)
         if (load) {
             Register scratch = m_gpr.allocGPR();
             if (scratch == NO_REGISTER) { return NO_VECTOR_REGISTER; }
-            m_emitter.load64(scratch, m_gpr.m_context, m_offsets[guest]);
-            m_emitter.swap64(scratch);
+            const Address slot(m_gpr.m_context, m_offsets[guest]);
+            if (m_gpr.useMovbe()) {
+                m_emitter.loadBE64(scratch, slot);
+            } else {
+                m_emitter.load(Width::QUAD, scratch, slot);
+                m_emitter.swap64(scratch);
+            }
             m_emitter.integerToVector(Width::QUAD, reg, scratch);
             m_gpr.freeGPR(scratch);
             if (!good()) { return NO_VECTOR_REGISTER; }

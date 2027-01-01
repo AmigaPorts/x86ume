@@ -44,7 +44,7 @@ Register GPRAllocator::tryGetGPR(unsigned guest) const
     return NO_REGISTER;
 }
 
-void GPRAllocator::bindFixedGPR(unsigned guest, Register reg)
+void GPRAllocator::bindGPR(unsigned guest, Register reg)
 {
     if (guest >= m_guest_count || reg >= NO_REGISTER || !(m_pool & (1u << reg)) ||
         (getTempAllocMask() & (1u << reg)) || tryGetGPR(guest) != NO_REGISTER) {
@@ -53,8 +53,13 @@ void GPRAllocator::bindFixedGPR(unsigned guest, Register reg)
     }
 
     m_state.guest[reg] = guest;
-    m_fixed |= 1u << reg;
     touch(reg);
+}
+
+void GPRAllocator::bindFixedGPR(unsigned guest, Register reg)
+{
+    bindGPR(guest, reg);
+    if (good()) { m_fixed |= 1u << reg; }
 }
 
 void GPRAllocator::touch(Register reg)
@@ -84,7 +89,7 @@ void GPRAllocator::store(Register reg, bool retain)
 {
     if (m_state.dirty & (1u << reg)) {
         changed(reg);
-        if (m_use_movbe) {
+        if (m_use_movbe && (retain || !m_retain_only)) {
             m_emitter.storeBE32(reg, m_context, m_offsets[m_state.guest[reg]]);
             return;
         }
@@ -146,7 +151,7 @@ Register GPRAllocator::map(unsigned guest, bool load, bool dirty)
         reg = acquire(NO_REGISTER);
         if (reg == NO_REGISTER) { return reg; }
         if (load) {
-            if (m_use_movbe) {
+            if (m_use_movbe && !m_retain_only) {
                 m_emitter.loadBE32(reg, m_context, m_offsets[guest]);
             } else {
                 m_emitter.load32(reg, m_context, m_offsets[guest]);

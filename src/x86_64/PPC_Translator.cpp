@@ -121,6 +121,25 @@ static void registerTarget(PPCTranslatorContext* tc, Register target, Register l
     }
 }
 
+static Condition testCRBit(PPCTranslatorContext* tc, uint8_t bi, bool set)
+{
+    auto& e = tc->native();
+    GPR cr = tc->tryGetGPR(CRn);
+    if (cr.isValid()) {
+        // TEST can fuse with the following conditional branch. CR6 and
+        // CR7 also fit in a byte, including when cached in a high GPR.
+        Width width = bi >= 24 ? Width::BYTE : Width::LONG;
+        e.testImmediate(width, nativeRegister(cr), 0x80000000u >> bi);
+        return set ? NOT_EQUAL : EQUAL;
+    }
+
+    // BI counts from the most significant bit. Test the big-endian byte
+    // directly when the CR isn't already cached in a native register.
+    Address byte(PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, CR) + (bi >> 3));
+    e.testImmediate(Width::BYTE, byte, 0x80u >> (bi & 7));
+    return set ? NOT_EQUAL : EQUAL;
+}
+
 // Emit exits for the path opposite the original branch prediction. For a
 // combined CR/CTR test, short circuit instead of constructing a host boolean.
 static PPCTranslatorContext::PendingExit branchCondition(PPCTranslatorContext* tc, uint8_t bo,
@@ -129,9 +148,7 @@ static PPCTranslatorContext::PendingExit branchCondition(PPCTranslatorContext* t
     PPCTranslatorContext::PendingExit result;
     bool decrement = !(bo & 4), test_cr = !(bo & 16);
     Register ctr = decrement ? nativeRegister(tc->mapGPRForReadAndWrite(CTRn)) : NO_REGISTER;
-    Register cr = test_cr ? nativeRegister(tc->mapGPRForRead(CRn)) : NO_REGISTER;
     Condition ctr_success = bo & 2 ? EQUAL : NOT_EQUAL;
-    Condition cr_success = bo & 8 ? BELOW : ABOVE_EQUAL;
     auto& e = tc->native();
     Fixup skip{};
     if (decrement) {
@@ -140,7 +157,7 @@ static PPCTranslatorContext::PendingExit branchCondition(PPCTranslatorContext* t
         else { result.branches[result.branch_count++] = e.jump(predicted ? Condition(ctr_success ^ 1) : ctr_success); }
     }
     if (test_cr) {
-        e.bit(Bit::TEST, Width::LONG, cr, uint8_t(31 - bi));
+        Condition cr_success = testCRBit(tc, bi, bo & 8);
         result.branches[result.branch_count++] = e.jump(predicted ? Condition(cr_success ^ 1) : cr_success);
     }
     if (!predicted && decrement && test_cr) { e.bind(skip, e.size()); }
@@ -184,21 +201,29 @@ int bcx(PPCTranslatorContext* tc, uint32_t opcode)
         Register link = nativeRegister(tc->mapGPRForWrite(LRn));
         tc->native().address(Width::LONG, link, Address(PC, pc_offset));
     }
-    tc->resetOffsetPC();
     if ((bo & 20) == 20) {
+        tc->resetOffsetPC();
         tc->setPC(absolute ? reinterpret_cast<uint32_t*>(uintptr_t(uint32_t(offset))) : old_pc + (offset >> 2));
         directTarget(tc, absolute, offset, pc_offset);
         checkInlineDistance(tc, old_pc);
     } else {
         auto branches = branchCondition(tc, bo, bi, predicted);
         BranchExit exit(tc, branches);
+        tc->resetOffsetPC();
         if (predicted) { tc->emitAddImmediate(PC, pc_offset); }
         else { directTarget(tc, absolute, offset, pc_offset); }
         auto* other_pc = predicted ? old_pc + 1 : reinterpret_cast<uint32_t*>(uintptr_t(target));
         exit.finish(tc->emitLocalExit(1, other_pc));
-        if (predicted) { directTarget(tc, absolute, offset, pc_offset); }
-        else { tc->emitAddImmediate(PC, pc_offset); }
-        tc->setPC(predicted ? reinterpret_cast<uint32_t*>(uintptr_t(target)) : old_pc + 1);
+
+        // BranchExit restores the pending displacement. A sequential
+        // continuation can fold it into the next PC update.
+        if (predicted) {
+            tc->resetOffsetPC();
+            directTarget(tc, absolute, offset, pc_offset);
+            tc->setPC(reinterpret_cast<uint32_t*>(uintptr_t(target)));
+        } else {
+            tc->advancePC(4);
+        }
         checkInlineDistance(tc, old_pc);
     }
     return 1;
@@ -215,10 +240,10 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
     uint32_t* last_pc = return_stack.pop(&success);
     int8_t pc_offset = 4;
     if (update_lr || (bo & 20) != 20) { tc->getOffsetPC(&pc_offset); }
-    tc->resetOffsetPC();
     Register target = nativeRegister(update_lr ? tc->mapGPRForReadAndWrite(LRn) : tc->mapGPRForRead(LRn));
     Register link = update_lr ? target : NO_REGISTER;
     if ((bo & 20) == 20) {
+        tc->resetOffsetPC();
         if (update_lr) { return_stack.push(old_pc + 1); }
         registerTarget(tc, target, link, pc_offset);
         if (success) { tc->setPC(last_pc); }
@@ -227,6 +252,7 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
         return_stack.reset();
         auto branches = branchCondition(tc, bo, bi, predicted);
         BranchExit exit(tc, branches);
+        tc->resetOffsetPC();
         if (predicted) {
             if (update_lr) { tc->native().address(Width::LONG, link, Address(PC, pc_offset)); }
             tc->emitAddImmediate(PC, pc_offset);
@@ -234,13 +260,13 @@ int bclrx(PPCTranslatorContext* tc, uint32_t opcode)
         else { registerTarget(tc, target, link, pc_offset); }
         exit.finish(tc->emitLocalExit(1, predicted ? old_pc + 1 : nullptr));
         if (predicted) {
+            tc->resetOffsetPC();
             registerTarget(tc, target, link, pc_offset);
             if (success) { tc->setPC(last_pc); }
             else { tc->emitStop(); }
         } else {
             if (update_lr) { tc->native().address(Width::LONG, link, Address(PC, pc_offset)); }
-            tc->emitAddImmediate(PC, pc_offset);
-            tc->setPC(old_pc + 1);
+            tc->advancePC(4);
         }
         // Keep the original translation-time push: on the fallthrough path
         // the original has advanced getPC() before constructing its exit.
@@ -259,7 +285,6 @@ int bcctrx(PPCTranslatorContext* tc, uint32_t opcode)
         tc->getOffsetPC(&offset);
         tc->resetOffsetPC();
         auto& e = tc->native();
-        Register cr = nativeRegister(tc->mapGPRForRead(CRn));
         Register ctr = nativeRegister(tc->mapGPRForRead(CTRn));
         GPR taken_reg = GPR::allocate();
         Register taken = nativeRegister(taken_reg);
@@ -267,8 +292,8 @@ int bcctrx(PPCTranslatorContext* tc, uint32_t opcode)
         e.arithmeticImmediate(Arithmetic::AND, Width::LONG, taken, ~3u);
         e.address(Width::LONG, PC, Address(PC, offset));
         if (opcode & 1) { e.mov32(nativeRegister(tc->mapGPRForWrite(LRn)), PC); }
-        e.bit(Bit::TEST, Width::LONG, cr, uint8_t(31 - bi));
-        e.conditionalMove(Width::LONG, PC, taken, bo & 8 ? BELOW : ABOVE_EQUAL);
+        Condition success = testCRBit(tc, bi, bo & 8);
+        e.conditionalMove(Width::LONG, PC, taken, success);
         tc->emitStop();
         return 1;
     }
@@ -496,7 +521,9 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
     }
     GPR::setContext(this);
     FPR::setContext(this);
-    data_relocated = (GET_HOST_CTX()->MSR & BE32(MSR_DR)) != 0;
+    uint32_t msr = BE32(GET_HOST_CTX()->MSR);
+    fetch_mode = (msr & MSR_IR) ? msr & (MSR_IR | MSR_PR) : 0;
+    data_relocated = (msr & MSR_DR) != 0;
     setPC(guest);
     setPCStart(guest);
     return_stack.reset();
