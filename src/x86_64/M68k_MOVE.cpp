@@ -54,16 +54,26 @@ static void copyIndirect(M68kTranslatorContext& tc, int size, uint8_t source_ea,
     unsigned src_mode = source_ea >> 3;
     unsigned dst_mode = dest_ea >> 3;
 
+    auto operand = [&](Register base, unsigned mode) {
+        if (mode == 5) {
+            // Consume source then destination extensions in instruction order.
+            uintptr_t extension = reinterpret_cast<uintptr_t>(tc.tc_M68kCodePtr++);
+            int16_t offset = static_cast<int16_t>(cache_read_16(ICACHE, extension));
+            return Emu68::M68k::guestMemoryAddress(Address(base, offset), size, true);
+        }
+        return Address(base, mode == 4 ? -size : 0);
+    };
+
     Register from = tc.gpr.mapGPRForRead(src);
-    e.load(width, value, Address(from, src_mode == 4 ? -size : 0));
-    if (src_mode != 2) {
+    e.load(width, value, operand(from, src_mode));
+    if (src_mode == 3 || src_mode == 4) {
         tc.gpr.setDirtyGPR(src);
         e.address(Width::QUAD, from, Address(from, src_mode == 4 ? -size : size));
     }
 
     Register to = tc.gpr.mapGPRForRead(dst);
-    e.store(width, value, Address(to, dst_mode == 4 ? -size : 0));
-    if (dst_mode != 2) {
+    e.store(width, value, operand(to, dst_mode));
+    if (dst_mode == 3 || dst_mode == 4) {
         tc.gpr.setDirtyGPR(dst);
         e.address(Width::QUAD, to, Address(to, dst_mode == 4 ? -size : size));
     }
@@ -188,9 +198,9 @@ uint32_t EMIT_move(struct TranslatorContext* ctx)
                 (0x48c0 | dest_ea)) { fused = 2; }
     }
     ++ctx->tc_M68kCodePtr;
-    if (!mask && size != 1 && source_ea >= 16 && source_ea < 40 && dest_ea >= 16 && dest_ea < 40) {
+    if (!mask && size != 1 && source_ea >= 16 && source_ea < 48 && dest_ea >= 16 && dest_ea < 48) {
         copyIndirect(tc, size, source_ea, dest_ea);
-        EMIT_AdvancePC(ctx, 2);
+        EMIT_AdvancePC(ctx, 2 * length);
         return 1;
     }
 

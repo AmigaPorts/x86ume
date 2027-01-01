@@ -74,6 +74,10 @@ static void load(M68kTranslatorContext& tc, uint8_t size, Register dest, const A
     if (!size) { address(tc, dest, operand); return; }
     auto& e = tc.native();
     Address memory = Emu68::M68k::guestMemoryAddress(operand, size, displacement_mode);
+    if (size == 4 && tc.gpr.useMovbe()) {
+        e.loadBE32(dest, memory);
+        return;
+    }
     if (size == 2 && (sign || partial) && tc.gpr.useMovbe()) {
         e.loadBE16(dest, memory);
         if (sign) { e.extend(Width::WORD, Width::LONG, dest, dest, true); }
