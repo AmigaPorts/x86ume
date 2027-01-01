@@ -14,6 +14,7 @@ struct PcAcpiTree {
     uint32_t devices;
     const struct PcAcpiRegister* registers;
     struct PcIommuWindow* iommus;
+    const struct PcAcpiSci* sci;
 };
 
 // Snapshot every Device, Processor, ThermalZone and PowerResource in the live
@@ -36,7 +37,8 @@ struct PcAcpiMadt;
 // A repeated publication replaces our previous snapshot atomically. A supplied
 // /acpi is not silently overwritten. Normalize fixed memory resources against
 // installed guest mappings, using the selected PCI aliases when supplied.
-// IRQ resources use the validated MADT and probed I/O APIC extents.
+// IRQ resources and the shared SCI on /acpi use the validated MADT and
+// probed I/O APIC extents. The SCI route says nothing about event enables.
 // This installs no mappings and programs no interrupts. Call before guest/secondary CPU startup.
 const char* pcPublishAcpiTree(struct PcAcpiTree* tree,
     const struct PcPciMemoryMapping* mappings, uint32_t count,

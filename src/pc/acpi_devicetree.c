@@ -8,6 +8,7 @@
 #include <uacpi/tables.h>
 #include <uacpi/uacpi.h>
 #include <uacpi/utilities.h>
+#include "emu68/pc/acpi_interrupt.h"
 #include "emu68/pc/pci_mapping.h"
 #include "emu68/pc/pci_resources.h"
 #include "emu68/pc/io_ports.h"
@@ -246,7 +247,7 @@ static void assignedResources(struct AcpiTreeBuilder* builder, of_node_t* node,
     const struct PcPciMemoryMapping* mappings, uint32_t mapping_count,
     const struct PcAcpiMadt* madt, const struct PcInterruptDomain* domains);
 
-static void resourceTemplate(struct AcpiTreeBuilder* builder, of_node_t* node,
+static void bufferProperty(struct AcpiTreeBuilder* builder, of_node_t* node,
     uacpi_namespace_node* source, const char* method, const char* name)
 {
     if (!hasObject(builder, node, source, method, name)) { return; }
@@ -255,9 +256,7 @@ static void resourceTemplate(struct AcpiTreeBuilder* builder, of_node_t* node,
     uacpi_status status = uacpi_eval_simple_buffer(source, method, &object);
     if (status == UACPI_STATUS_OK) { status = uacpi_object_get_buffer(object, &buffer); }
     if (status == UACPI_STATUS_OK) {
-        // ACPI's defined resource byte stream, not uACPI's native structures.
-        // Retain every descriptor, resource-source path, vendor byte and width;
-        // normalized register translations are published separately below.
+        // Preserve the ACPI wire bytes. Register translations are published separately.
         property(builder, node, name, buffer.const_data, buffer.length);
     } else { evaluationError(builder, node, name, status); }
     uacpi_object_unref(object);
@@ -273,6 +272,37 @@ static int hasPnpId(of_node_t* node, const char* property_name, const char* id)
         if (!strcmp(ids + i, id)) { return 1; }
     }
     return 0;
+}
+
+static int staticObject(struct AcpiTreeBuilder* builder, of_node_t* node,
+    uacpi_namespace_node* source, const char* path, const char* name, uacpi_object_type expected)
+{
+    uacpi_namespace_node* object;
+    uacpi_object_type type;
+    uacpi_status status = uacpi_namespace_node_find(source, path, &object);
+    if (status == UACPI_STATUS_NOT_FOUND) { return 0; }
+    if (status == UACPI_STATUS_OK) {
+        status = uacpi_namespace_node_type(object, &type);
+    }
+    if (status != UACPI_STATUS_OK) {
+        evaluationError(builder, node, name, status);
+        return 0;
+    }
+    return type == expected && !uacpi_namespace_node_is_alias(object);
+}
+
+static void eventDescriptions(struct AcpiTreeBuilder* builder, of_node_t* node, uacpi_namespace_node* source)
+{
+    // Snapshot only data objects. Some firmware implements _WDG as a method
+    // with side effects. A package-valued _GPE refers to a separate GPE block.
+    if ((hasPnpId(node, "acpi,hid", "PNP0C09") || hasPnpId(node, "acpi,cid", "PNP0C09")) &&
+        staticObject(builder, node, source, "_GPE", "acpi,gpe", UACPI_OBJECT_INTEGER)) {
+        number(builder, node, source, "_GPE", "acpi,gpe");
+    }
+    if ((hasPnpId(node, "acpi,hid", "PNP0C14") || hasPnpId(node, "acpi,cid", "PNP0C14")) &&
+        staticObject(builder, node, source, "_WDG", "acpi,wdg", UACPI_OBJECT_BUFFER)) {
+        bufferProperty(builder, node, source, "_WDG", "acpi,wdg");
+    }
 }
 
 static void hidDescriptorAddress(struct AcpiTreeBuilder* builder, of_node_t* node, uacpi_namespace_node* source)
@@ -410,21 +440,22 @@ static uacpi_iteration_decision describeDevice(void* context, uacpi_namespace_no
             textProperty(builder, node, "status", (state & 3) == 3 ? "okay" : "disabled");
             if (type == UACPI_OBJECT_DEVICE && (state & 3) == 3 && !uacpi_namespace_node_is_alias(source)) {
                 hidDescriptorAddress(builder, node, source);
+                eventDescriptions(builder, node, source);
             }
         }
     } else if (status != UACPI_STATUS_NOT_FOUND) {
         evaluationError(builder, node, "acpi,sta", status);
         textProperty(builder, node, "status", "fail");
     }
-    resourceTemplate(builder, node, source, "_CRS", "acpi,crs");
+    bufferProperty(builder, node, source, "_CRS", "acpi,crs");
     // Keep active fixed MMIO free for identity translation when placing high BARs.
     // Decode the snapshot without evaluating firmware a second time.
     if (type == UACPI_OBJECT_DEVICE && status == UACPI_STATUS_OK && (state & 3) == 3 &&
         !uacpi_namespace_node_is_alias(source)) {
         assignedResources(builder, node, NULL, 0, NULL, NULL);
     }
-    resourceTemplate(builder, node, source, "_PRS", "acpi,prs");
-    resourceTemplate(builder, node, source, "_DMA", "acpi,dma");
+    bufferProperty(builder, node, source, "_PRS", "acpi,prs");
+    bufferProperty(builder, node, source, "_DMA", "acpi,dma");
     ++builder->tree.devices;
 done:
     return builder->error ? UACPI_ITERATION_DECISION_BREAK : UACPI_ITERATION_DECISION_CONTINUE;
@@ -471,7 +502,8 @@ static void firmwareTables(struct AcpiTreeBuilder* builder)
 
 const char* pcReadAcpiTree(struct PcAcpiTree* result)
 {
-    if (!result || result->root || result->allocations || result->devices || result->registers || result->iommus) {
+    if (!result || result->root || result->allocations || result->devices ||
+        result->registers || result->iommus || result->sci) {
         return "Invalid ACPI device-tree snapshot request";
     }
     if (uacpi_get_current_init_level() != UACPI_INIT_LEVEL_NAMESPACE_INITIALIZED) {
@@ -481,6 +513,17 @@ const char* pcReadAcpiTree(struct PcAcpiTree* result)
     builder.tree.root = makeNode(&builder, NULL, "acpi");
     if (builder.tree.root) {
         textProperty(&builder, builder.tree.root, "compatible", "emu68,acpi-namespace");
+        // The SCI has its own defaults for bus-conforming MADT flags.
+        // Preserve the actual firmware route before releasing the interpreter.
+        const struct PcAcpiSci* sci = pcAcpiCurrentSci();
+        if (sci) {
+            struct PcAcpiSci* copy = allocate(&builder, sizeof(*copy));
+            if (copy) {
+                *copy = *sci;
+                builder.tree.sci = copy;
+            }
+        }
+
         uacpi_object_type_bits types = UACPI_OBJECT_DEVICE_BIT | UACPI_OBJECT_PROCESSOR_BIT |
             UACPI_OBJECT_THERMAL_ZONE_BIT | UACPI_OBJECT_POWER_RESOURCE_BIT;
         uacpi_status status = uacpi_namespace_for_each_child(uacpi_namespace_root(),
@@ -899,6 +942,22 @@ static const char* describeResources(struct PcAcpiTree* tree,
         uint32_t window[] = {__builtin_bswap32(pcIoPortBase()), __builtin_bswap32(65536)};
         property(&builder, tree->root, "acpi,io-port-window", window, sizeof(window));
     }
+    // Fixed events and FADT GPEs share the SCI. An EC's _GPE is a bit
+    // number within a block, never an independent I/O APIC input.
+    if (tree->sci) {
+        const struct PcAcpiSci* sci = tree->sci;
+        uint32_t controller, input;
+        const char* irq_error = pcResolveInterrupt(madt, domains, sci->gsi, &controller, &input);
+
+        if (irq_error) {
+            textProperty(&builder, tree->root, "acpi,interrupt-error", irq_error);
+        } else {
+            uint32_t sense = sci->active_low ? (sci->level_triggered ? 1 : 3) : (sci->level_triggered ? 2 : 0);
+            uint32_t cells[] = {BE32(controller), BE32(input), BE32(sense)};
+            property(&builder, tree->root, "interrupts-extended", cells, sizeof(cells));
+        }
+    }
+
     // Namespace ancestry is not a hardware bus topology. Normalized registers
     // are in the guest CPU address space; every namespace scope is identity.
     for (of_node_t* node = tree->root; node && !builder.error; node = nextNode(node, tree->root)) {

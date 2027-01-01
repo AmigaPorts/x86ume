@@ -6,6 +6,7 @@ extern "C" {
 #endif
 
 struct PcAcpi;
+struct PcAcpiSci;
 
 // Native firmware discovery only, after final relocation and intc_global_init,
 // before secondary startup. Begin/end on the BSP with IRQs masked and sources
@@ -19,6 +20,9 @@ const char* pcAcpiEndInterrupts(void);
 int pcAcpiInterruptsActive(void);
 int pcAcpiInInterrupt(void);
 int pcAcpiHasInterruptHandlers(void);
+
+// Borrowed only between successful Begin and End. Copy before shutdown.
+const struct PcAcpiSci* pcAcpiCurrentSci(void);
 
 // Native entry only. Firmware callbacks run with IRQs masked on the BSP.
 void pcServiceAcpiInterrupt(void);

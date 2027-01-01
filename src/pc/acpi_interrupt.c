@@ -29,6 +29,11 @@ static unsigned active, servicing;
 int pcAcpiInterruptsActive(void) { return active; }
 int pcAcpiInInterrupt(void) { return servicing != 0; }
 
+const struct PcAcpiSci* pcAcpiCurrentSci(void)
+{
+    return active ? &sci : NULL;
+}
+
 int pcAcpiHasInterruptHandlers(void)
 {
     for (struct AcpiInterrupt* entry = interrupts; entry; entry = entry->next) {
