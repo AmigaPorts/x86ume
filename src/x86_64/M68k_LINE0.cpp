@@ -648,8 +648,9 @@ uint32_t EMIT_CAS(struct TranslatorContext* ctx, uint16_t opcode)
         Fixup success = e.jump();
         e.bind(first_failed, e.size());
         e.bind(second_failed, e.size());
-        e.mov(width, dc1, val1);
+        // If both registers are the same, memory operand 1 wins.
         e.mov(width, dc2, val2);
+        e.mov(width, dc1, val1);
         e.bind(success, e.size());
         e.memoryFence();
         flags.finish();

@@ -34,9 +34,9 @@ uint32_t EMIT_JSR(struct TranslatorContext* ctx, uint16_t opcode)
     Register sp = static_cast<Register>(RA_MapM68kRegisterForWrite(ctx, 15));
     uint8_t ea = 0xff, ext_words = 0;
     int32_t displacement = 0;
-    // (d16,A7) uses the stack pointer before the return address is pushed.
-    tc.loadJumpAddress(opcode & 0x3f, &ea, &ext_words, true,
-        (opcode & 0x3f) == 0x2f ? nullptr : &displacement);
+    // Resolve (A7) and (d16,A7) before pushing the return address.
+    uint8_t mode = opcode & 0x3f;
+    tc.loadJumpAddress(mode, &ea, &ext_words, mode != 0x17, mode == 0x2f ? nullptr : &displacement);
     if (ea == M68kTranslatorContext::NATIVE_PC) {
         // The effective address is relative to the old PC. After the push the
         // PC register holds the sequential return address.
@@ -47,8 +47,6 @@ uint32_t EMIT_JSR(struct TranslatorContext* ctx, uint16_t opcode)
     EMIT_AdvancePC(ctx, 2 * (ext_words + 1));
     EMIT_FlushPC(ctx);
     tc.pushReturnPC(sp, 0);
-    // Keep the original alias behavior: for JSR (A7), ea is the same cached
-    // register as sp and the target is therefore the decremented stack pointer.
     if (displacement) {
         e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC, Address(static_cast<Register>(ea), displacement));
     } else if (ea != M68kTranslatorContext::NATIVE_PC) {

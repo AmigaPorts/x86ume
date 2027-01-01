@@ -22,29 +22,18 @@ __attribute__((aligned(4096)))
 #else
 #include "./emu68rom.h"
 #endif
-#ifdef __x86_64__
-#include <devicetree.resource.h>
-#else
-#include "./devicetree.resource.h"
-#endif
+
+#include "devicetree.resource.h"
+#include "68040.library.h"
+#include "powerpc.library.h"
 #ifdef __aarch64__
-#include "./unicam.resource.h"
-#include "./brcm-sdhc.device.h"
-#include "./brcm-emmc.device.h"
-#endif
-#include "./68040.library.h"
-#ifdef __aarch64__
-#include "./mailbox.resource.h"
-#endif
-#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-#include <powerpc.library.h>
-#else
-#include "./powerpc.library.h"
-#endif
-#ifdef __aarch64__
-#include "./gic400.library.h"
-#include "./arm-intc.library.h"
-#include "./cma.resource.h"
+#include "unicam.resource.h"
+#include "brcm-sdhc.device.h"
+#include "brcm-emmc.device.h"
+#include "mailbox.resource.h"
+#include "gic400.library.h"
+#include "arm-intc.library.h"
+#include "cma.resource.h"
 #elif defined(__x86_64__)
 #include "emu68/pc/rom.h"
 #include <interrupt.library.h>
@@ -370,6 +359,7 @@ static void build_fdt(uint64_t excluded_start, uint64_t excluded_end)
     fdt.totalsize = sizeof(struct fdt_header) + 16;
     fdt.version = 17;
     fdt.last_comp_version = 16;
+    fdt.boot_cpuid_phys = BE32(fdt_orig->boot_cpuid_phys);
     fdt.size_dt_strings = strings_len;
     fdt.size_dt_struct = data_len * sizeof(uint32_t);
 

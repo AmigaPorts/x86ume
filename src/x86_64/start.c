@@ -512,6 +512,12 @@ void boot(void *dtree)
                 {
                     top_of_ram = sys_memory[block].mb_Base + size;
                 }
+
+                sys_memory[block].mb_SizeMapped = size;
+            }
+            else
+            {
+                sys_memory[block].mb_SizeMapped = 0;
             }
         }
 

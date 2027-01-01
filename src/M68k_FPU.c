@@ -184,7 +184,8 @@ packed_t DoubleToPacked(double value, int k)
         ret.c[1] = 0xff;
         if (mant)
         {
-            ret.i[1] = BE32(0x80000000 | (uint32_t)(mant >> 21));
+            /* A signalling NaN is stored quiet, below the explicit integer bit. */
+            ret.i[1] = BE32(0xc0000000 | (uint32_t)(mant >> 21));
             ret.i[2] = BE32((uint32_t)(mant << 11));
         }
         return ret;
