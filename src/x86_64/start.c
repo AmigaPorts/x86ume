@@ -17,6 +17,7 @@
 #include "mmu.h"
 #include "tlsf.h"
 #include "devicetree.h"
+#include "guest_tree.h"
 #include "M68k.h"
 #include "ElfLoader.h"
 #include "image.h"
@@ -637,6 +638,9 @@ void boot(void *dtree)
     }
 
     platform_post_init();
+
+    guestTreeSetMemory();
+    guestTreeMarkComplete();
 
 #ifndef FORCE_ROM_BOOT
     if (initramfs_loc != NULL && initramfs_size != 0)
