@@ -145,7 +145,7 @@ uint32_t EMIT_RTS(struct TranslatorContext* ctx, uint16_t)
             static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ret_addr)));
         host_flags = 0;
         auto continuation = e.jump(EQUAL);
-        ctx->tc_M68kCodePtr = ret_addr;
+        tc.followBranch(ret_addr);
         auto saved = tc.save();
         tc.conditionalExit(1);
         tc.restore(saved, true);

@@ -600,13 +600,32 @@ bool M68kTranslatorContext::translate(uint16_t* guest, M68KLocalState* local_sta
         state.mls_PCRel = _pc_rel;
         gpr.putToLocalState(state.mls_RegMap);
 
+        // As in EmitINSN, an odd instruction address faults before the
+        // opcode fetch. This also covers a branch followed within the unit.
+        uint32_t pc = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(in_code));
+        if (unlikely(pc & 1)) {
+            EMIT_FlushPC(this);
+            EMIT_Exception(this, VECTOR_ADDRESS_ERROR, 2, pc);
+            stop_translation = true;
+            if (!insn_count) {
+                result.high = guest;
+            }
+            ++insn_count;
+            break;
+        }
+
         uint16_t consumed = EMIT_Instruction(this);
         if (!good()) { break; }
         if (!consumed) { e.invalidate(); break; }
-        if (reinterpret_cast<uintptr_t>(tc_M68kCodePtr) < reinterpret_cast<uintptr_t>(result.low)) {
+        // A branch can leave the decoder at an odd address. Fault on entry
+        // to that address without including it in this unit's checksum.
+        const uintptr_t next_pc = reinterpret_cast<uintptr_t>(tc_M68kCodePtr);
+        if (unlikely(next_pc & 1)) {
+            stop_translation = true;
+            stop_target = static_cast<uint32_t>(next_pc);
+        } else if (next_pc < reinterpret_cast<uintptr_t>(result.low)) {
             result.low = tc_M68kCodePtr;
-        }
-        if (reinterpret_cast<uintptr_t>(tc_M68kCodePtr) > reinterpret_cast<uintptr_t>(result.high)) {
+        } else if (next_pc > reinterpret_cast<uintptr_t>(result.high)) {
             result.high = tc_M68kCodePtr;
         }
         insn_count += consumed;
@@ -879,7 +898,9 @@ M68KTranslationUnit* M68K_GetTranslationUnit(uint16_t* guest)
     unit->mt_FetchCount = 0;
     unit->mt_LocalState = nullptr;
     unit->mt_M68kAddress = address;
-    unit->mt_Fingerprint = cache_read_32(ICACHE, address) ^ cache_read_32(ICACHE, address + 4);
+    // An address-error unit has no instruction bytes to fingerprint.
+    unit->mt_Fingerprint = (address & 1) ? 0 :
+        cache_read_32(ICACHE, address) ^ cache_read_32(ICACHE, address + 4);
     unit->mt_CRC32 = CalcCRC32(reinterpret_cast<void*>(static_cast<uintptr_t>(unit->mt_M68kLow)),
         reinterpret_cast<void*>(static_cast<uintptr_t>(unit->mt_M68kHigh)));
     unit->mt_JIT_CONTROL = BE32(__m68k_state->JIT_CONTROL);

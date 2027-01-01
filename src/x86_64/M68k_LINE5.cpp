@@ -64,7 +64,7 @@ uint32_t EMIT_DBcc(struct TranslatorContext* ctx, uint16_t opcode)
     if (target_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, target_offset)); }
     uint16_t* following = ctx->tc_M68kCodePtr;
-    ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(relative + displacement);
+    tc.followBranch(reinterpret_cast<uint16_t*>(relative + displacement));
 
     auto saved = tc.save();
     auto start = e.position();

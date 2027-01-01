@@ -59,7 +59,7 @@ uint32_t EMIT_BRA(struct TranslatorContext* ctx, uint16_t opcode)
     if (reinterpret_cast<uintptr_t>(ctx->tc_M68kCodePtr) >= 0x00f00000 &&
         displacement >= -inline_range && displacement <= inline_range) {
         if (opcode & 0x100) { M68K_PushReturnAddress(ctx->tc_M68kCodePtr); }
-        ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(target);
+        tc.followBranch(reinterpret_cast<uint16_t*>(target));
     } else {
         tc.stop_translation = true;
         tc.stop_target = static_cast<uint32_t>(target);
@@ -94,11 +94,6 @@ static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, uint8
 
     intptr_t target = relative + displacement;
     intptr_t following = reinterpret_cast<intptr_t>(ctx->tc_M68kCodePtr);
-    if (flag && following > reinterpret_cast<intptr_t>(tc.result.high)) {
-        // A fused backward branch skips the builder's intermediate PC update.
-        // Keep its opcode and displacement inside the verified guest range.
-        tc.result.high = ctx->tc_M68kCodePtr;
-    }
 #if EMU68_DEF_BRANCH_AUTO
     bool take_branch = target < following && following - target < EMU68_DEF_BRANCH_AUTO_RANGE;
 #else
@@ -132,7 +127,9 @@ static uint32_t emitBranch(struct TranslatorContext* ctx, uint16_t opcode, uint8
     int32_t exit_offset = take_branch ? following_offset : taken_offset;
     if (main_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, main_offset)); }
-    if (take_branch) { ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(target); }
+    if (take_branch) {
+        tc.followBranch(reinterpret_cast<uint16_t*>(target));
+    }
 
     auto saved = tc.save();
     auto start = e.position();

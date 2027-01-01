@@ -265,7 +265,7 @@ uint32_t EMIT_FDBcc(struct TranslatorContext* ctx, uint16_t opcode)
     if (target_offset) { e.address(Width::LONG, M68kTranslatorContext::NATIVE_PC,
         Address(M68kTranslatorContext::NATIVE_PC, target_offset)); }
     uint16_t* following = ctx->tc_M68kCodePtr;
-    ctx->tc_M68kCodePtr = reinterpret_cast<uint16_t*>(relative + displacement);
+    tc.followBranch(reinterpret_cast<uint16_t*>(relative + displacement));
 
     auto saved = tc.save();
     auto start = e.position();
@@ -334,7 +334,7 @@ uint32_t EMIT_FBcc(struct TranslatorContext* ctx, uint16_t opcode)
     uint16_t* other_pc = reinterpret_cast<uint16_t*>(relative + displacement);
     if (take_branch) {
         uint16_t* following = ctx->tc_M68kCodePtr;
-        ctx->tc_M68kCodePtr = other_pc;
+        tc.followBranch(other_pc);
         other_pc = following;
     }
 

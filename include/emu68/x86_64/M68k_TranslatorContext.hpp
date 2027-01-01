@@ -117,6 +117,18 @@ public:
     X86_64::Emitter& native() { return emitter; }
     bool good() const { return emitter.good(); }
     void endInstruction() { gpr.endInstruction(); fpr.endInstruction(); }
+
+    void followBranch(uint16_t* target)
+    {
+        // Record the entire instruction, including any displacement, before
+        // a backward branch moves the decoder away from its sequential end.
+        if (reinterpret_cast<uintptr_t>(tc_M68kCodePtr) > reinterpret_cast<uintptr_t>(result.high)) {
+            result.high = tc_M68kCodePtr;
+        }
+
+        tc_M68kCodePtr = target;
+    }
+
     void pushReturnPC(X86_64::Register sp, int32_t offset);
     void loadJumpAddress(uint8_t ea, uint8_t* reg, uint8_t* ext_words, bool read_only,
         int32_t* displacement);
