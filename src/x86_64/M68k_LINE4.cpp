@@ -12,6 +12,8 @@
 
 #include "emu68/x86_64/M68k_CC.hpp"
 #include "RegisterAllocator.h"
+#include "emu68/pc/amiga.h"
+#include "emu68/jit_control.h"
 #include "cache.h"
 #include "emu68/x86_64/mmu.h"
 #include "emu68/x86_64/M68k_Cache.h"
@@ -1552,8 +1554,24 @@ uint32_t EMIT_MOVEC(struct TranslatorContext* ctx, uint16_t opcode)
             e.bit(Bit::TEST, Width::LONG, reg, 29); auto keep_arm = e.jump(ABOVE_EQUAL);
             e.storeImmediate(Width::BYTE, Address(M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, INTF.ARM)), 0);
             e.bind(keep_arm, e.size());
-            e.mov32(value, reg); e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 0x1fffffff);
-            e.swap32(value); e.store32(value, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, JIT_CONTROL2));
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+            Register old = tc.gpr.allocGPR();
+            e.load32(old, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, JIT_CONTROL2));
+#endif
+            e.mov32(value, reg);
+            e.arithmeticImmediate(Arithmetic::AND, Width::LONG, value, 0x1fffffff);
+            e.swap32(value);
+            e.store32(value, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, JIT_CONTROL2));
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+            // A pending level must move even if no new request arrives.
+            e.arithmetic(Arithmetic::XOR, Width::LONG, old, value);
+            e.swap32(old);
+            e.bit(Bit::TEST, Width::LONG, old, JC2B_DISOWN_IPL);
+            tc.gpr.freeGPR(old);
+            auto unchanged = e.jump(ABOVE_EQUAL);
+            callControl(tc, reinterpret_cast<uintptr_t>(&pcRefreshIPL), NO_REGISTER, false);
+            e.bind(unchanged, e.size());
+#endif
         } else {
             e.load32(reg, M68kTranslatorContext::NATIVE_CTX, offsetof(M68KState, JIT_CONTROL2)); e.swap32(reg);
             e.arithmeticImmediate(Arithmetic::AND, Width::LONG, reg, ~0x60000000u);

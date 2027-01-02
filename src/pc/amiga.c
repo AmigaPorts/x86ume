@@ -9,6 +9,8 @@
     PiStorm interrupt handshake and unmapped Z3 read pattern from src/aarch64/vectors.c.
 */
 #include "emu68/pc/amiga.h"
+#include "emu68/jit_control.h"
+#include "support.h"
 #include "emu68/pc/io_ports.h"
 #include "mmu.h"
 #include "M68k.h"
@@ -29,7 +31,7 @@ enum {
     INTERRUPT_PORTS = 0x0008
 };
 
-static void updateInterrupts(struct M68KState* context)
+static void publishIPL(struct M68KState* context)
 {
     if (!context) {
         return;
@@ -52,7 +54,30 @@ static void updateInterrupts(struct M68KState* context)
         level = 1;
     }
 
-    context->INTF.IPL = level;
+    volatile uint8_t* ppc = context->PPC_IPL_FLAG;
+    int redirect = ppc && (BE32(context->JIT_CONTROL2) & JC2F_DISOWN_IPL);
+
+    context->INTF.IPL = redirect ? 0 : level;
+    if (ppc) {
+        *ppc = redirect ? level : 0;
+    }
+}
+
+void pcRefreshIPL(void)
+{
+    if (active) {
+        publishIPL(__m68k_state);
+    }
+}
+
+static void updateInterrupts(struct M68KState* context)
+{
+    if (!context) {
+        return;
+    }
+
+    // Only the Amiga level changes owner. Native notification stays on 68k.
+    publishIPL(context);
     context->INTF.ARM = native_pending &&
         (interrupt_enable & (INTERRUPT_MASTER | INTERRUPT_EXTER)) == (INTERRUPT_MASTER | INTERRUPT_EXTER);
 }

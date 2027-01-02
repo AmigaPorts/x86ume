@@ -574,16 +574,19 @@ bool PPCTranslatorContext::translate(uint32_t* guest, PPCLocalState* states)
         endInstruction();
         if (!exits.collect()) { break; }
         if (print_disasm) { *row++ = {in_code, out_code, e.size() - out_code, uint32_t(consumed)}; }
+        // Extend the checksum only for instructions we actually translated.
+        // A branch target is included if translation continues there.
+        if (reinterpret_cast<uintptr_t>(in_code) < reinterpret_cast<uintptr_t>(result.low)) {
+            result.low = in_code;
+        }
+        if (reinterpret_cast<uintptr_t>(in_code + consumed) > reinterpret_cast<uintptr_t>(result.high)) {
+            result.high = in_code + consumed;
+        }
+
         // The next page may be inaccessible, even for an inlined branch.
         // Leave its first fetch to the dispatcher and keep it out of the CRC.
         if ((reinterpret_cast<uintptr_t>(getPC()) ^ address) >= TranslationLookasideBuffer::PAGE_BYTES) {
             break;
-        }
-        if (reinterpret_cast<uintptr_t>(getPC()) < reinterpret_cast<uintptr_t>(result.low)) {
-            result.low = getPC();
-        }
-        if (reinterpret_cast<uintptr_t>(getPC() + 4) > reinterpret_cast<uintptr_t>(result.high)) {
-            result.high = getPC() + 4;
         }
         if (reinterpret_cast<uintptr_t>(in_code) >= reinterpret_cast<uintptr_t>(getPC())) {
             if (last_rev_jump == getPC()) {

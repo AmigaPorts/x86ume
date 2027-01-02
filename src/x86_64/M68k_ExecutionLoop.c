@@ -34,6 +34,7 @@ void reset_hardware(void)
 #endif
     ctx->INTF.ARM = 0;
     ctx->INTF.ARM_err = 0;
+    ctx->INTF.NMI = 0;
 }
 
 void do_reset(void)
@@ -175,14 +176,15 @@ void MainLoop(void)
         }
         if (unlikely(ctx->INT64 != 0)) {
             int level = 0;
-            if (ctx->INTF.ARM_err) {
+            if (ctx->INTF.ARM_err || ctx->INTF.NMI) {
+                ctx->INTF.NMI = 0;
                 level = 7;
                 ctx->INTF.ARM_err = 0;
             } else if (ctx->INTF.ARM) { level = 6; }
             // Keep the PPC request pending until Exec can service PORTS.
             else if (ctx->INTF.PPC && pcAmigaPortsEnabled()) { level = 2; }
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
-            if (ctx->INTF.IPL > level) {
+            if (ctx->INTF.IPL != 7 && ctx->INTF.IPL > level) {
                 level = ctx->INTF.IPL;
             }
 #endif

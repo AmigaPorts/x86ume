@@ -18,6 +18,8 @@
 #include "config.h"
 #include "support.h"
 #include <emu68/ppc/PPCFirmware.hpp>
+#include "emu68/jit_control.h"
+#include "emu68/pc/amiga.h"
 #include "tlsf.h"
 #include "spinlock.h"
 #include "mmu.h"
@@ -150,15 +152,21 @@ void PPCMainLoop()
             uint32_t msr = BE32(ctx->MSR);
             // Preserve the original priority: a pending external interrupt
             // prevents checking DEC even when EE masks both sources.
-            if (ctx->INT.EXT) {
-                if (msr & MSR_EE) { vector = 0x500; }
+            const uint8_t ext = ctx->INT.EXT;
+            if (ext || ctx->INT.IPL) {
+                if (msr & MSR_EE) {
+                    // Only the doorbell clears on delivery. IPL is a level.
+                    if (ext) {
+                        ctx->INT.EXT = 0;
+                    }
+                    vector = 0x500;
+                }
             } else if (ctx->INT.DEC) {
                 if (msr & MSR_EE) {
                     ctx->INT.DEC = 0;
                     vector = 0x900;
                 }
             }
-            if (vector == 0x500) { ctx->INT.EXT = 0; }
             if (vector) {
                 slot = 0;
                 // A task entered through the interrupt must not inherit LWARX.
@@ -299,6 +307,11 @@ static uint32_t g_ppc_hold = 0u;
 
 extern "C" void PPC_PauseForReset(void)
 {
+    // Give the interrupt lines back to the 68k before rebooting.
+    if (__m68k_state) {
+        __m68k_state->JIT_CONTROL2 &= ~BE32(JC2F_DISOWN_IPL);
+    }
+
     /* From now on the PPC core will not enter its main loop */
     __atomic_store_n(&g_ppc_hold, 1u, __ATOMIC_SEQ_CST);
 
@@ -418,7 +431,14 @@ extern "C" void StartupPPC()
 
         if (__m68k_state) {
             __m68k_state->PPC_EE_FLAG = &ppc.INT.EXT;
+            __m68k_state->PPC_IPL_FLAG = &ppc.INT.IPL;
             ppc.M68K_FLAG = &__m68k_state->INTF.PPC;
+#if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
+            // Ownership may have changed before the PPC was started.
+            if (BE32(__m68k_state->JIT_CONTROL2) & JC2F_DISOWN_IPL) {
+                pcRefreshIPL();
+            }
+#endif
         }
 
         __asm__ volatile("sti" : : : "memory");

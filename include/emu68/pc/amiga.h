@@ -12,6 +12,7 @@ struct M68KState;
 // Internal platform address-space policy, not a guest library interface.
 // Activate only after the Amiga motherboard window has been unmapped.
 void pcInitAmigaAbsent(void);
+void pcRefreshIPL(void);
 int pcIsAmigaAbsentAccess(uint64_t address, unsigned size);
 int pcReadAmigaAbsent(uint64_t* value, uint64_t* second, uint64_t address, unsigned size);
 int pcWriteAmigaAbsent(uint64_t value, uint64_t second, uint64_t address, unsigned size);
