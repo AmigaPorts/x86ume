@@ -46,9 +46,18 @@ set(M68K_SAVED_TEMPS
          -fcall-saved-x8 -fcall-saved-x9 -fcall-saved-x10 -fcall-saved-x11"
 )
 
-set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt")
+set(SUPPORTED_TARGETS "raspi64" "bcm2712" "pbpro" "rockpro64" "virt" "q35")
 set(TARGET "raspi64" CACHE STRING "One of target machines: ${SUPPORTED_TARGETS}")
 set_property(CACHE TARGET PROPERTY STRINGS ${SUPPORTED_TARGETS})
+
+if("${TARGET}" STREQUAL "q35")
+    set(TARGET_ARCH "x86_64")
+else()
+    set(TARGET_ARCH "aarch64")
+    if(FORCE_ROM_BOOT OR AMIGA_MEMORY_LAYOUT OR PC_ROM_USB)
+        message(FATAL_ERROR "Amiga ROM test memory layouts are only supported on Q35")
+    endif()
+endif()
 
 set(SUPPORTED_VARIANTS "none" "pistorm" "pistorm-classic")
 set(VARIANT "none" CACHE STRING "Compilation variant: ${SUPPORTED_VARIANTS}")
@@ -93,6 +102,7 @@ set(INTERPRETER_FILES
 
 set(EMU68_FILES
     src/M68k_Translator.c
+    src/M68k_FPU.c
     src/M68k_SR.c
     src/M68k_MULDIV.c
     src/M68k_MOVE.c
@@ -203,6 +213,7 @@ set(OVERLAY_FILES
 
 build_devicetree(OVERLAY_FILES)
 
+if(TARGET_ARCH STREQUAL "aarch64")
 # Called from translated code. If an access faults with 68040 MMU active, the calling unit is found by x30
 set_source_files_properties(src/math/96bit.c PROPERTIES COMPILE_FLAGS 
     "${M68K_SAVED_TEMPS} ${M68K_FIXED_REGS} -ffixed-x30" ${CONTEXT_RESERVE_FLAGS})
@@ -276,6 +287,8 @@ set_source_files_properties(src/M68k_ExceptionEntry.c PROPERTIES COMPILE_FLAGS
 set_source_files_properties(src/aarch64/vectors.c PROPERTIES COMPILE_FLAGS 
      "-ffixed-x19 -ffixed-x20 -ffixed-x21 -ffixed-x22 -ffixed-x23 -ffixed-x24 -ffixed-x25 -ffixed-x26 \
       -ffixed-x27 -ffixed-x28 -ffixed-x29" ${CONTEXT_RESERVE_FLAGS})
+
+endif()
 
 if (${TARGET} IN_LIST SUPPORTED_TARGETS)
     message("-- Selected target machine: ${TARGET}")
@@ -366,9 +379,10 @@ if (${TARGET} IN_LIST SUPPORTED_TARGETS)
             src/virt/support_virt.c
         )
         install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
+    elseif(${TARGET} STREQUAL "q35")
+        include(cmake/q35.cmake)
+        install(FILES ${CMAKE_BINARY_DIR}/Emu68.img.gz DESTINATION .)
     endif()
-
-    set(TARGET_ARCH "aarch64")
 else()
     message(FATAL_ERROR "Wrong target machine specified: ${TARGET}")
 endif()
@@ -440,6 +454,7 @@ else()
     message(FATAL_ERROR "Wrong variant selected: ${VARIANT}")
 endif()
 
+if(TARGET_ARCH STREQUAL "aarch64")
 list(APPEND ARCH_FILES
     src/aarch64/start.c
     src/aarch64/mmu.c
@@ -498,8 +513,10 @@ target_compile_definitions(interpreter_mmu PRIVATE EMU68_MMU_INTERPRETER=1 Inter
 target_compile_options(interpreter_mmu PRIVATE -fno-rtti -fno-exceptions)
 target_include_directories(interpreter_mmu PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/include)
 
+list(APPEND EMU68_FILES $<TARGET_OBJECTS:interpreter_mmu>)
+endif()
+
 add_executable(Emu68.elf
-    $<TARGET_OBJECTS:interpreter_mmu>
     ${ARCH_FILES}
     ${TARGET_FILES}
     ${BASE_FILES}
@@ -534,8 +551,13 @@ add_custom_command(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+if(TARGET_ARCH STREQUAL "x86_64")
+    target_q35(Emu68.elf)
+endif()
+
 add_subdirectory(external)
 
+set_property(TARGET Emu68.elf APPEND PROPERTY LINK_DEPENDS ${LINKER_SCRIPT})
 target_link_libraries(Emu68.elf libdeflate_static)
 target_include_directories(Emu68.elf PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/external/capstone/include)
 target_include_directories(Emu68.elf PRIVATE ${CMAKE_BINARY_DIR}/include)

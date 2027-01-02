@@ -33,6 +33,11 @@ options_t Options = {
 };
 #endif
 
+#if defined(__x86_64__)
+const int debug_cnt = 0;
+#endif
+
+#if defined(__aarch64__)
 static inline int globalDebug() {
     return globals.debug;
 }
@@ -161,6 +166,8 @@ uint32_t EMIT_lineA(struct TranslatorContext *ctx)
     return 1;
 }
 
+#endif
+
 static uint32_t (*line_array[16])(struct TranslatorContext *ctx) = {
     EMIT_line0,
     EMIT_move,
@@ -179,6 +186,15 @@ static uint32_t (*line_array[16])(struct TranslatorContext *ctx) = {
     EMIT_lineE,
     EMIT_lineF
 };
+
+#if defined(__x86_64__)
+// Keep the original top-level opcode table here for both native backends.
+uint16_t EMIT_InstructionPrefix(struct TranslatorContext *ctx);
+uint32_t EMIT_Instruction(struct TranslatorContext *ctx)
+{
+    return line_array[EMIT_InstructionPrefix(ctx) >> 12](ctx);
+}
+#else
 
 extern struct M68KState *__m68k_state;
 
@@ -2148,3 +2164,5 @@ void EMIT_InjectDebugString(struct TranslatorContext *ctx, const char * restrict
     EMIT_InjectDebugStringV(ctx, format, v);
     va_end(v);
 }
+
+#endif

@@ -22,6 +22,12 @@
 #include "EmuFeatures.h"
 #include "RegisterAllocator.h"
 
+/* The headless virt platform supplies no framebuffer to standalone programs. */
+void *framebuffer;
+uint32_t pitch;
+uint32_t fb_width;
+uint32_t fb_height;
+
 void platform_init()
 {
     /*

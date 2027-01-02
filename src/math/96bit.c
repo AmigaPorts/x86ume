@@ -1,8 +1,6 @@
 #include <stdint.h>
 #include <emu68/m68k/fpu.h>
-
-#define likely(x)      __builtin_expect(!!(x), 1)
-#define unlikely(x)    __builtin_expect(!!(x), 0)
+#include "support.h"
 
 /* Handles all values. Kept out of line, so that the common case does not need to save registers */
 static __attribute__((noinline)) uint64_t Load96bitAny(uint32_t exp, uint64_t mant)
@@ -73,8 +71,8 @@ uint64_t Load96bit(uintptr_t __ignore, uintptr_t base)
 {
     (void)__ignore;
 
-    const uint32_t exp = *(uint16_t *)base;
-    const uint64_t mant = *(uint64_t *)(base + 4);
+    const uint32_t exp = BE16(*(uint16_t *)base);
+    const uint64_t mant = BE64(*(uint64_t *)(base + 4));
     const uint32_t e = (exp & 0x7fff) - 0x3fff + 0x3ff;
 
     /*
@@ -97,7 +95,7 @@ static __attribute__((noinline)) void Store96bitAny(uint64_t value, uintptr_t ba
     /* Store zero, positive or negative */
     if (unlikely((value & 0x7fffffffffffffffULL) == 0))
     {
-        *(uint64_t *)base = value;
+        *(uint64_t *)base = BE64(value);
         *(uint32_t *)(base + 8) = 0;
         return;
     }
@@ -105,7 +103,7 @@ static __attribute__((noinline)) void Store96bitAny(uint64_t value, uintptr_t ba
     /* Store plus/minus infinity */
     if (unlikely((value & 0x7fffffffffffffffULL) == 0x7ff0000000000000ULL))
     {
-        *(uint64_t *)base = value | 0x000f000000000000ULL;
+        *(uint64_t *)base = BE64(value | 0x000f000000000000ULL);
         *(uint32_t *)(base + 8) = 0;
         return;
     }
@@ -113,8 +111,8 @@ static __attribute__((noinline)) void Store96bitAny(uint64_t value, uintptr_t ba
     /* Store NaN, keeping the fraction bits (the quiet bit included) */
     if (unlikely((value & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL && (value & 0x000fffffffffffff) != 0))
     {
-        *(uint32_t *)base = ((value >> 32) | 0x000f0000ULL) & 0xffff0000;
-        *(uint64_t *)(base + 4) = mant | ((value & 0x000fffffffffffffULL) << 11);
+        *(uint32_t *)base = BE32(((value >> 32) | 0x000f0000ULL) & 0xffff0000);
+        *(uint64_t *)(base + 4) = BE64(mant | ((value & 0x000fffffffffffffULL) << 11));
         return;
     }
 
@@ -124,16 +122,16 @@ static __attribute__((noinline)) void Store96bitAny(uint64_t value, uintptr_t ba
         uint64_t frac = value & 0x000fffffffffffffULL;
         int lz = __builtin_clzll(frac);
 
-        *(uint32_t *)base = exp | ((uint32_t)(0x3fff - 0x3ff + 1 + 11 - lz) << 16);
-        *(uint64_t *)(base + 4) = frac << lz;
+        *(uint32_t *)base = BE32(exp | ((uint32_t)(0x3fff - 0x3ff + 1 + 11 - lz) << 16));
+        *(uint64_t *)(base + 4) = BE64(frac << lz);
         return;
     }
 
     exp |= (((value >> 52) & 0x7ff) - 0x3ff + 0x3fff) << 16;
     mant |= (value & 0x000fffffffffffffULL) << 11;
 
-    *(uint32_t *)base = exp;
-    *(uint64_t *)(base + 4) = mant;
+    *(uint32_t *)base = BE32(exp);
+    *(uint64_t *)(base + 4) = BE64(mant);
 }
 
 void Store96bit(uint64_t value, uintptr_t base)
@@ -142,8 +140,8 @@ void Store96bit(uint64_t value, uintptr_t base)
 
     /* Common case: normalized double, neither zero, subnormal, infinity nor NaN */
     if (likely(e != 0 && e != 0x7ff)) {
-        *(uint64_t *)(base + 4) = 0x8000000000000000ULL | (value << 11);
-        *(uint32_t *)base = (((uint32_t)(value >> 63) << 15) | (e - 0x3ff + 0x3fff)) << 16;
+        *(uint64_t *)(base + 4) = BE64(0x8000000000000000ULL | (value << 11));
+        *(uint32_t *)base = BE32((((uint32_t)(value >> 63) << 15) | (e - 0x3ff + 0x3fff)) << 16);
         return;
     }
 

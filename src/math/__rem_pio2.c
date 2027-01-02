@@ -113,7 +113,11 @@ medium:
 		/* rint(x/(pi/2)) in round-to-nearest, whatever the rounding mode of FPCR: adding and
 		   subtracting 0x1.8p52 rounds in the current mode, so a directed mode could pick the
 		   next quadrant and leave |y| above pi/4 for the kernels */
+#ifdef __x86_64__
+		fn = __builtin_roundeven(x*invpio2);
+#else
 		__asm__("frintn %d0, %d1" : "=w"(fn) : "w"(x*invpio2));
+#endif
 		n = (int32_t)fn;
 		r = x - fn*pio2_1;
 		w = fn*pio2_1t;  /* 1st round, good to 85 bits */

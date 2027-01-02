@@ -1,7 +1,12 @@
-# Emu68
-M68K emulation for ARM
+# x86ume
 
+The PC port of [Emu68](https://github.com/michalsc/Emu68) runs 68k and
+PowerPC code on x86_64. Download **x86ume-pc.zip** from
+[Releases](https://github.com/AmigaPorts/x86ume/releases) and follow the
+[PC boot guide](docs/tutorials/PC_Boot.md) for standalone SysInfo or AmigaOS
+on a USB stick or QEMU. The guide covers macOS, Linux and Windows.
 
+The original ARM build instructions follow.
 
 # Building instructions
 

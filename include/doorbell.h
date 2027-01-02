@@ -15,6 +15,7 @@ extern "C" {
 #endif
 
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef struct {
     volatile uint32_t val;
@@ -25,8 +26,10 @@ static inline void doorbell_init(doorbell_t *d) {
 }
 
 static inline uint32_t doorbell_wait(doorbell_t *d) {
-    uint32_t msg, fail;
+    uint32_t msg;
 
+#if defined(__aarch64__)
+    uint32_t fail;
     __asm__ __volatile__(
         "1: ldaxr   %w0, [%2]       \n"
         "   cbnz    %w0, 2f         \n"
@@ -37,6 +40,17 @@ static inline uint32_t doorbell_wait(doorbell_t *d) {
         : "=&r"(msg), "=&r"(fail)
         : "r"(&d->val)
         : "memory");
+#else
+    do {
+        while ((msg = __atomic_load_n(&d->val, __ATOMIC_ACQUIRE)) == 0) {
+            __asm__ __volatile__("pause");
+        }
+        // Try to reset to 0 and claim the message
+    } while (!__atomic_compare_exchange_n(&d->val, &msg, 0,
+                                          true,
+                                          __ATOMIC_ACQUIRE,
+                                          __ATOMIC_RELAXED));
+#endif
 
     return msg;
 }

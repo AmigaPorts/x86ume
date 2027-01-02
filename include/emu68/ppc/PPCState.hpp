@@ -12,6 +12,10 @@
 #include <stdint.h>
 #include <emu68/jit_control.h>
 
+#if defined(__x86_64__)
+#include <emu68/x86_64/PPC_TLB.hpp>
+#endif
+
 namespace Emu68::PPC {
 
 struct JumpTarget;
@@ -109,6 +113,11 @@ struct PPCState
         what the m68k reads through MOVEC 0x0e1/0x0e2.
     */
     uint64_t TB_OFFSET;
+
+#if defined(__x86_64__)
+    TranslationLookasideBuffer tlb;
+    uint32_t HID0;
+#endif
 };
 
 #define MSR_LE      0x000001

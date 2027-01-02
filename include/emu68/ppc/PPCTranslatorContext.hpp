@@ -9,6 +9,10 @@
 
 #pragma once
 
+#if defined(__x86_64__)
+#include "emu68/x86_64/PPC_TranslatorContext.hpp"
+#else
+
 #include <cstdint>
 
 #include <emu68/TranslatorContext>
@@ -196,3 +200,4 @@ inline void PPCTranslatorContext::flushPC()
 }
 
 } // namespace Emu68::PPC
+#endif

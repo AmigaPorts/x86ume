@@ -12,6 +12,8 @@
 
 #if defined(__aarch64__)
 #include <emu68/aarch64/support.h>
+#elif defined(__x86_64__)
+#include <emu68/x86_64/support.h>
 #endif
 
 #include <emu68/support.h>
