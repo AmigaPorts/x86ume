@@ -105,6 +105,14 @@ struct PPCState
     */
     uint32_t KSCRATCH[2];
 
+    /*
+        Time base = CNTPCT_EL0 + TB_OFFSET. mttbl/mttbu (SPR 284/285) change the offset, so that a
+        guest can set the time base (the OS4 HAL writes 0 and reads it back after 50 ms to find the
+        decrementer frequency). Cleared on reset: the time base starts as CNTPCT_EL0, which is also
+        what the m68k reads through MOVEC 0x0e1/0x0e2.
+    */
+    uint64_t TB_OFFSET;
+
 #if defined(__x86_64__)
     TranslationLookasideBuffer tlb;
     uint32_t HID0;

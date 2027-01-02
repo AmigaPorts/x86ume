@@ -22,7 +22,6 @@
 #include "DuffCopy.h"
 #include "config.h"
 #include "support.h"
-#include <emu68/ppc/PPCFirmware.hpp>
 #include "tlsf.h"
 #include "spinlock.h"
 #include "doorbell.h"
@@ -33,6 +32,7 @@
 #include <emu68/ppc/ppc_mmu750.h>
 #include <emu68/ppc/ppc_mmu.h>
 #include <emu68/ppc/PPCCodeFetch.hpp>
+#include <emu68/ppc/PPCFirmware.hpp>
 #include "devicetree.h"
 #include "globals.h"
 
@@ -114,6 +114,7 @@ LRUCache __used__ cache __attribute__((aligned(64)));
 JumpCache jump_cache;
 
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
+__attribute__((aligned(4096))) uint8_t ppc_vectors[PPC_VECTOR_SIZE];    /* PPCFirmware.hpp */
 __attribute__((aligned(4096))) 
 #include "boards/ppc_rom.h"
 
@@ -889,6 +890,9 @@ extern "C" void StartupPPC()
             leave there an old one which the PPC has not taken before the reset.
         */
         bzero(Emu68::PPC::ppc_tmp_stack, sizeof(Emu68::PPC::ppc_tmp_stack));
+
+        /* Vectors a guest installed at 0xfff00000 do not survive into the next boot (PPCFirmware.hpp) */
+        Emu68::PPC::reloadPPCVectors(Emu68::PPC::ppc_rom_img);
 
         /* Parked: PauseForReset may return now. The next round waits in PPC_EnterRunning() */
         __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);

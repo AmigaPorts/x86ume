@@ -32,6 +32,7 @@ LRUCache __used__ cache __attribute__((aligned(64)));
 JumpCache jump_cache;
 #endif
 __attribute__((aligned(4096))) uint8_t ppc_tmp_stack[65536];
+__attribute__((aligned(4096))) uint8_t ppc_vectors[PPC_VECTOR_SIZE];
 __attribute__((aligned(4096)))
 #if defined(AMIGA_MEMORY_LAYOUT) || defined(FORCE_ROM_BOOT)
 #include <ppc_rom.h>
@@ -442,6 +443,9 @@ extern "C" void StartupPPC()
 
         // Discard any powerpc.library base left in the boot stack before parking.
         bzero(Emu68::PPC::ppc_tmp_stack, sizeof(Emu68::PPC::ppc_tmp_stack));
+
+        // Restore the firmware vectors before the next PPC boot.
+        Emu68::PPC::reloadPPCVectors(Emu68::PPC::ppc_rom_img);
 
         __atomic_store_n(&g_ppc_run_state, PPC_PARKED, __ATOMIC_RELEASE);
     }

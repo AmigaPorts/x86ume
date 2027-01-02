@@ -66,7 +66,7 @@ static void readTimeBase(PPCTranslatorContext* tc, Register ticks, Register valu
 {
     callTimer(tc, reinterpret_cast<uintptr_t>(pcTimerCount), ticks);
     auto& e = tc->native();
-    e.load64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+    e.load64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_OFFSET));
     e.swap64(value);
     e.arithmetic(Arithmetic::ADD, Width::QUAD, value, ticks);
 }
@@ -94,7 +94,7 @@ static void writeTimeBase(PPCTranslatorContext* tc, Register source, bool upper)
     e.arithmetic(Arithmetic::OR, Width::QUAD, value, half);
     e.arithmetic(Arithmetic::SUB, Width::QUAD, value, ticks);
     e.swap64(value);
-    e.store64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+    e.store64(value, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_OFFSET));
 }
 
 static bool isReadableSPR(uint32_t spr)
@@ -201,7 +201,7 @@ int mftb(PPCTranslatorContext* tc, uint32_t opcode)
 
     if (tbr == 268) {
         // TBL is a modulo-32-bit sum. The upper counter word cannot affect it.
-        e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset) + 4);
+        e.load32(dest, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_OFFSET) + 4);
         e.swap32(dest);
         e.load32(address, address);
         e.add32(dest, address);
@@ -210,7 +210,7 @@ int mftb(PPCTranslatorContext* tc, uint32_t opcode)
         GPR sample = GPR::allocate();
         Register origin = nativeRegister(offset);
         Register low = nativeRegister(sample);
-        e.load64(origin, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_offset));
+        e.load64(origin, PPCTranslatorContext::NATIVE_CTX, offsetof(PPCState, TB_OFFSET));
         e.swap64(origin);
 
         // TBU needs a coherent pair only when the programmed offset can
